@@ -367,13 +367,13 @@ async def test_a_close_between_first_touchs_two_checkouts_leaves_no_connection(
 
 
 async def test_no_verb_shows_a_kernel_table(tmp_path: pathlib.Path) -> None:
-    """Guards a kernel table that a listing, a glob or the ``/.vfs`` view reads as entries of the mount."""
+    """Guards a kernel table that a listing, a glob or the ``/trash`` view reads as entries of the mount."""
     fs = _file_kernel(tmp_path)
     for path in ("/a.txt", "/docs/b.md"):
         assert (await fs.write(path=path, content="kept", parents=True)).success
 
     async def shown() -> list[tuple[str, ...]]:
-        results = [await fs.tree("/"), await fs.glob("**"), await fs.ls("/.vfs")]
+        results = [await fs.tree("/"), await fs.glob("**"), await fs.ls("/trash"), await fs.ls("/.vfs")]
         return [tuple(str(path) for path in result.paths) for result in results]
 
     before = await shown()

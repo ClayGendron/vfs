@@ -1,0 +1,11 @@
+--- python run 1: exit 0, ticks across the whole run 10223
+    digest of MANIFEST (66,851 bytes): thread MainThread, ticks during it 0
+    digest of python-snapshot.wasm (118,592,564 bytes): thread MainThread, ticks during it 0
+    digest of python-stdlib.zip (78,545,909 bytes): thread MainThread, ticks during it 0
+    load_pre_module of python-snapshot.wasm: thread MainThread, ticks during it 0
+--- python run 2: exit 0, ticks across the whole run 10717
+    digest of MANIFEST (66,851 bytes): thread MainThread, ticks during it 0
+    digest of python-snapshot.wasm (118,592,564 bytes): thread MainThread, ticks during it 0
+    digest of python-stdlib.zip (78,545,909 bytes): thread MainThread, ticks during it 0
+    load_pre_module of python-snapshot.wasm: thread MainThread, ticks during it 0
+the loop's thread: MainThread

@@ -23,6 +23,8 @@ uv pip install --group dev
 
 This installs vfs with all optional extras plus the development tools (pytest, ruff, ty, etc.).
 
+On Windows, clone with `git clone -c core.longpaths=true -c core.autocrlf=false https://github.com/ClayGendron/vfs.git`: some paths are longer than Windows allows by default.
+
 ### Verify your setup
 
 ```bash
@@ -75,6 +77,13 @@ uv run pytest
 ```
 
 The full CI-parity matrix (lint, format, types, and coverage across every supported Python) runs via `scripts/ci.sh`.
+
+The gate also downloads the programs that VFS runs, such as Python and `jq`: 443 MB the first time, from wasiverse's release on GitHub, and nothing once they are in place. The downloader does not read the machine's own certificates, so behind a proxy that opens TLS it stops with `invalid peer certificate: UnknownIssuer`, and the gate fails at its `programs` step. There are two ways round it:
+
+- **From a folder.** Fetch the files of the release with a tool that trusts the proxy, such as `curl`, into one folder, and run `uv run wasiverse download --all --from <folder>` once. The release is the `release_tag` that `uv run wasiverse catalog --json` prints, and a file that is missing from the folder is named in the error. The gate then finds the programs in place and downloads nothing.
+- **From a mirror.** Set `WASIVERSE_BASE_URL` to a mirror of the release that is reached without that proxy, over HTTPS or plain HTTP. Each file is asked for at `<mirror>/<release_tag>/<file>`.
+
+Every file is checked against the pin in wasiverse either way. A plain `uv run pytest` needs none of this: it leaves out the tests of a program that is not downloaded.
 
 ### Writing tests
 

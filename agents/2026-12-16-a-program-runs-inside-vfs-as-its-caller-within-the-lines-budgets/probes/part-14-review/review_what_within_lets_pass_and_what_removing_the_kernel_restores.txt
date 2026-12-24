@@ -1,0 +1,4 @@
+A plain: exit 126 | policy calls ['exec /w/outer.sh', 'exec /w/inner.sh'] | secret.txt stored False
+A inside within: exit 0 | policy calls [] | secret.txt stored True
+B a context copied inside within, the write made as a task in a copy of it: write success True | policy calls []
+C the same with the kernel removed from inner: write success False | policy calls ["write ('/w/secret3.txt',)"]

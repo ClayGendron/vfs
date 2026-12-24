@@ -185,7 +185,7 @@ async def test_reads_skip_step_build_under_mutation_policies(monkeypatch: pytest
     storage = BindableStorage()
     runner = RunnerStorage()
     fs = AsyncVirtualFileSystem(storage=storage, policies=[mut_only])
-    await fs.add_mount(runner, "/bin", authority=SYSTEM)
+    await fs.add_mount(runner, "/runners", authority=SYSTEM)
     storage.calls.clear()
 
     await fs.read("/a.md", authority=ALICE)
@@ -197,7 +197,7 @@ async def test_reads_skip_step_build_under_mutation_policies(monkeypatch: pytest
     await fs.search("x", authority=ALICE)
     await fs.traverse("outbound", "/a.md", authority=ALICE)
     await fs.grants("/", authority=ALICE)
-    await fs.exec("/bin/tool", authority=ALICE)
+    await fs.exec("/runners/tool", authority=ALICE)
 
     assert policy_calls == 0
     assert build_calls == 0
@@ -326,9 +326,9 @@ async def test_a_change_the_caller_may_not_make_reaches_no_policy() -> None:
         await fs.chmod(path="/a.txt", executable=True, authority=ALICE),
         await fs.mkdir(path="/d", authority=ALICE),
         await fs.delete(path="/a.txt", authority=ALICE),
-        await fs.restore(path="/.vfs/trash/del.txt", authority=ALICE),
-        await fs.destroy(path="/.vfs/trash/del.txt", authority=ALICE),
-        await fs.destroy(path="/.vfs/trash", authority=ALICE),
+        await fs.restore(path="/trash/del.txt", authority=ALICE),
+        await fs.destroy(path="/trash/del.txt", authority=ALICE),
+        await fs.destroy(path="/trash", authority=ALICE),
         await fs.move(src="/a.txt", dest="/m.txt", authority=ALICE),
         await fs.copy(src="/a.txt", dest="/c.txt", authority=ALICE),
         await fs.mkedge(source="/a.txt", target="/b.txt", edge_type="k", authority=ALICE),
@@ -412,24 +412,11 @@ async def test_a_cross_mount_copy_the_destination_refuses_reaches_no_policy() ->
     assert seen == []
 
 
-async def test_a_cross_mount_copy_onto_a_path_no_file_takes_reaches_no_policy() -> None:
-    plain, guarded, seen = await _cross_copy_parity(lambda fs: fs.copy("/d/a.txt", "/m2/.agents", authority=BOB))
-    assert plain.success is False and [(e.kind, e.path) for e in plain.errors] == [
-        (ErrorKind.invalid, Path("/m2/.agents"))
-    ]
-    assert guarded.errors == plain.errors
-    assert seen == []
-
-
 _STALE = "0" * 20
 _REFUSED_WITH_A_STALE_SOURCE: dict[str, tuple[Callable[[AsyncVirtualFileSystem], Any], Path]] = {
     "the_destination_refuses": (
         lambda fs: fs.copy("/m2/d/z.txt", "/d/new.txt", if_vid=_STALE, authority=BOB),
         Path("/m2/d/z.txt"),
-    ),
-    "the_destination_takes_no_file": (
-        lambda fs: fs.copy("/d/a.txt", "/m2/.agents", if_vid=_STALE, authority=BOB),
-        Path("/d/a.txt"),
     ),
     "a_batch_the_destination_refuses": (
         lambda fs: fs.copy(
@@ -1343,7 +1330,7 @@ async def test_the_system_authority_is_shown_to_no_policy(caplog: pytest.LogCapt
     with caplog.at_level(logging.WARNING, logger="vfs.authority"):
         fs = AsyncVirtualFileSystem(storage=storage, default_authority=SYSTEM, policies=[deny_everything])
     assert any("and is shown to no policy" in r.message for r in caplog.records)
-    await fs.add_mount(runner, "/bin", authority=SYSTEM)
+    await fs.add_mount(runner, "/runners", authority=SYSTEM)
     storage.calls.clear()
 
     invocations: dict[Op, Any] = {
@@ -1352,7 +1339,7 @@ async def test_the_system_authority_is_shown_to_no_policy(caplog: pytest.LogCapt
         "edit": fs.edit(path="/a.txt", old="x", new="y", authority=SYSTEM),
         "delete": fs.delete(path="/a.txt", authority=SYSTEM),
         "restore": fs.restore(path="/a.txt", authority=SYSTEM),
-        "destroy": fs.destroy(path="/.vfs/trash", authority=SYSTEM),
+        "destroy": fs.destroy(path="/trash", authority=SYSTEM),
         "accept_body": fs.accept_body("/a.txt", authority=SYSTEM),
         "stat": fs.stat("/a.txt", authority=SYSTEM),
         "versions": fs.versions("/a.txt", authority=SYSTEM),
@@ -1368,7 +1355,7 @@ async def test_the_system_authority_is_shown_to_no_policy(caplog: pytest.LogCapt
         "grep": fs.grep("x", authority=SYSTEM),
         "search": fs.search("x", authority=SYSTEM),
         "traverse": fs.traverse("outbound", "/a", authority=SYSTEM),
-        "exec": fs.exec("/bin/tool", authority=SYSTEM),
+        "exec": fs.exec("/runners/tool", authority=SYSTEM),
         "grant": fs.grant("/", "alice", "read", authority=SYSTEM),
         "revoke": fs.revoke("/", "alice", authority=SYSTEM),
         "grants": fs.grants("/", authority=SYSTEM),
@@ -2103,7 +2090,7 @@ async def test_trash_restore_shows_policy_the_original_path() -> None:
 
     fs = await _seed_deleted_contract([freeze_mutations])
     try:
-        restored = await fs.restore("/.vfs/trash/contracts/old.md", authority=ALICE)
+        restored = await fs.restore("/trash/contracts/old.md", authority=ALICE)
         assert restored.success is False
         assert [e.kind for e in restored.errors] == [ErrorKind.policy_denied]
     finally:
@@ -2119,7 +2106,7 @@ async def test_trash_read_shows_policy_the_original_path() -> None:
 
     fs = await _seed_deleted_contract([block_reads])
     try:
-        r_read = await fs.read("/.vfs/trash/contracts/old.md", authority=ALICE)
+        r_read = await fs.read("/trash/contracts/old.md", authority=ALICE)
         assert r_read.success is False and [e.kind for e in r_read.errors] == [ErrorKind.policy_denied]
     finally:
         await fs.close()
@@ -2134,7 +2121,7 @@ async def test_trash_stat_shows_policy_the_original_path() -> None:
 
     fs = await _seed_deleted_contract([block_stats])
     try:
-        r_stat = await fs.stat("/.vfs/trash/contracts/old.md", authority=ALICE)
+        r_stat = await fs.stat("/trash/contracts/old.md", authority=ALICE)
         assert r_stat.success is False and [e.kind for e in r_stat.errors] == [ErrorKind.policy_denied]
     finally:
         await fs.close()
@@ -2149,7 +2136,7 @@ async def test_trash_destroy_shows_policy_the_original_path() -> None:
 
     fs = await _seed_deleted_contract([guard_folder])
     try:
-        destroyed = await fs.destroy("/.vfs/trash/contracts/old.md", authority=ALICE)
+        destroyed = await fs.destroy("/trash/contracts/old.md", authority=ALICE)
         assert destroyed.success is False and [e.kind for e in destroyed.errors] == [ErrorKind.policy_denied]
     finally:
         await fs.close()
@@ -2167,7 +2154,7 @@ async def test_a_batch_naming_a_trash_address_reaches_the_original_path_which_it
         shown.append(step)
         return Decision.deny("contracts guarded") if step.touches("/contracts") else Decision.allow()
 
-    trash, original = Path("/.vfs/trash/contracts/old.md"), Path("/contracts/old.md")
+    trash, original = Path("/trash/contracts/old.md"), Path("/contracts/old.md")
     fs = await _seed_deleted_contract([guard_folder])
     try:
         answer = await getattr(fs, verb)(paths=[str(trash)], authority=ALICE)
@@ -2203,7 +2190,7 @@ async def test_bare_trash_root_listing_is_judged_as_the_same_listing_of_the_root
     fs = await _seed_deleted_contract([guard_folder])
     try:
         at_root = await _listing(fs, verb, "/")
-        at_trash = await _listing(fs, verb, "/.vfs/trash")
+        at_trash = await _listing(fs, verb, "/trash")
         assert [e.kind for e in at_root.errors] == [ErrorKind.policy_denied]
         assert [e.kind for e in at_trash.errors] == [ErrorKind.policy_denied]
         assert at_trash.rows == ()
@@ -2221,7 +2208,7 @@ async def test_bare_trash_root_stat_is_judged_as_a_stat_of_the_root() -> None:
     fs = await _seed_deleted_contract([guard_folder])
     try:
         assert (await fs.stat("/", authority=ALICE)).success is True
-        assert (await fs.stat("/.vfs/trash", authority=ALICE)).success is True
+        assert (await fs.stat("/trash", authority=ALICE)).success is True
     finally:
         await fs.close()
 
@@ -2273,7 +2260,7 @@ _MOUNTS_WITH_TRASH = pytest.mark.parametrize("mount", ["/work", "/work/deep"])
 async def test_trash_address_on_a_mount_shows_policy_the_original_path(mount: str, verb: str) -> None:
     fs = await _seed_deleted_contracts_on_mounts()
     try:
-        answer = await getattr(fs, verb)(f"{mount}/.vfs/trash/contracts/old.md", authority=ALICE)
+        answer = await getattr(fs, verb)(f"/trash{mount}/contracts/old.md", authority=ALICE)
         assert answer.success is False and [e.kind for e in answer.errors] == [ErrorKind.policy_denied]
         assert answer.rows == ()
     finally:
@@ -2284,7 +2271,7 @@ async def test_trash_address_on_a_mount_shows_policy_the_original_path(mount: st
 async def test_restore_to_from_a_mounts_trash_shows_policy_the_original_path(mount: str) -> None:
     fs = await _seed_deleted_contracts_on_mounts()
     try:
-        source = f"{mount}/.vfs/trash/contracts/old.md"
+        source = f"/trash{mount}/contracts/old.md"
         moved = await fs.restore(source, to=f"{mount}/open/out.md", authority=ALICE)
         assert moved.success is False and [e.kind for e in moved.errors] == [ErrorKind.policy_denied]
         assert (await fs.stat(f"{mount}/open/out.md", authority=SYSTEM)).success is False
@@ -2299,7 +2286,7 @@ async def test_bare_trash_root_of_a_mount_is_judged_as_the_mounts_root(verb: str
     fs = await _seed_deleted_contracts_on_mounts()
     try:
         at_root = await _listing(fs, verb, mount)
-        at_trash = await _listing(fs, verb, f"{mount}/.vfs/trash")
+        at_trash = await _listing(fs, verb, f"/trash{mount}")
         assert [e.kind for e in at_root.errors] == [ErrorKind.policy_denied]
         assert [e.kind for e in at_trash.errors] == [ErrorKind.policy_denied]
         assert at_trash.rows == ()
@@ -2312,7 +2299,7 @@ async def test_bare_trash_root_stat_on_a_mount_is_judged_as_a_stat_of_the_mounts
     fs = await _seed_deleted_contracts_on_mounts()
     try:
         assert (await fs.stat(mount, authority=ALICE)).success is True
-        assert (await fs.stat(f"{mount}/.vfs/trash", authority=ALICE)).success is True
+        assert (await fs.stat(f"/trash{mount}", authority=ALICE)).success is True
     finally:
         await fs.close()
 
@@ -2322,9 +2309,9 @@ async def test_bare_trash_root_stat_on_a_mount_is_judged_as_a_stat_of_the_mounts
 async def test_bare_trash_root_listing_with_no_policy_lists_the_deleted_file(verb: str, mount: str) -> None:
     fs = await _seed_deleted_contracts_on_mounts(closed=False)
     try:
-        listed = await _listing(fs, verb, f"{mount}/.vfs/trash")
+        listed = await _listing(fs, verb, f"/trash{mount}")
         assert listed.success is True
-        assert f"{mount}/.vfs/trash/contracts/old.md" in [row.path for row in listed.rows]
+        assert f"/trash{mount}/contracts/old.md" in [row.path for row in listed.rows]
     finally:
         await fs.close()
 
@@ -2339,7 +2326,7 @@ async def test_trash_text_in_a_live_path_no_mount_heads_is_not_a_trash_address()
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=[guard_folder])
     try:
         assert (await fs.set_posture("/", "read_write", authority=SYSTEM)).success
-        live = "/a/.vfs/trash/contracts/x.md"
+        live = "/a/trash/contracts/x.md"
         assert (await fs.write(path=live, content="plain", parents=True, authority=SYSTEM)).success
         got = await fs.read(live, authority=ALICE)
         assert got.success is True and got.rows[0].content == "plain"
@@ -2350,9 +2337,9 @@ async def test_trash_text_in_a_live_path_no_mount_heads_is_not_a_trash_address()
 async def test_a_step_built_after_a_close_reads_trash_addresses_in_the_root_mount() -> None:
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     await fs.add_mount(InMemoryStorage(), "/work", authority=SYSTEM)
-    assert fs._mount_path_of(Path("/work/.vfs/trash/a.md")) == "/work"
+    assert fs._mount_path_of(Path("/trash/work/a.md")) == "/work"
     await fs.close()
-    assert fs._mount_path_of(Path("/work/.vfs/trash/a.md")) == "/"
+    assert fs._mount_path_of(Path("/trash/work/a.md")) == "/"
 
 
 async def test_restore_to_is_judged_and_refused_by_policy() -> None:
@@ -2364,7 +2351,7 @@ async def test_restore_to_is_judged_and_refused_by_policy() -> None:
 
     fs = await _seed_deleted_contract([guard_dest])
     try:
-        denied = await fs.restore("/.vfs/trash/contracts/old.md", to="/archive/old.md", parents=True, authority=ALICE)
+        denied = await fs.restore("/trash/contracts/old.md", to="/archive/old.md", parents=True, authority=ALICE)
         assert denied.success is False and [e.kind for e in denied.errors] == [ErrorKind.policy_denied]
     finally:
         await fs.close()
@@ -2390,7 +2377,7 @@ async def test_a_denied_restore_to_shows_the_callers_step_and_lands_nothing() ->
     seen: list[Step] = []
     fs = await _seed_deleted_contract([_recording(seen, Decision.deny("closed"))])
     try:
-        denied = await fs.restore("/.vfs/trash/contracts/old.md", to="/archive/old.md", parents=True, authority=ALICE)
+        denied = await fs.restore("/trash/contracts/old.md", to="/archive/old.md", parents=True, authority=ALICE)
         assert denied.success is False and [e.kind for e in denied.errors] == [ErrorKind.policy_denied]
         assert list(denied.rows) == []
         assert [(type(step), step.authority) for step in seen] == [(RestoreStep, ALICE)]
@@ -2398,13 +2385,13 @@ async def test_a_denied_restore_to_shows_the_callers_step_and_lands_nothing() ->
             (Path("/archive/old.md"), True)
         ]
         assert set(seen[0].reach) == {
-            Path("/.vfs/trash/contracts/old.md"),
+            Path("/trash/contracts/old.md"),
             Path("/contracts/old.md"),
             Path("/archive/old.md"),
         }
         assert (await fs.stat("/archive/old.md", authority=SYSTEM)).success is False
         assert (await fs.stat("/archive", authority=SYSTEM)).success is False
-        assert (await fs.stat("/.vfs/trash/contracts/old.md", authority=SYSTEM)).success is True
+        assert (await fs.stat("/trash/contracts/old.md", authority=SYSTEM)).success is True
     finally:
         await fs.close()
 
@@ -2415,7 +2402,7 @@ async def test_an_allowed_restore_to_lands_as_it_does_with_no_policy() -> None:
     fs_guarded = await _seed_deleted_contract([_recording(seen, Decision.allow())])
     try:
         plain, guarded = [
-            await fs.restore("/.vfs/trash/contracts/old.md", to="/archive/old.md", parents=True, authority=ALICE)
+            await fs.restore("/trash/contracts/old.md", to="/archive/old.md", parents=True, authority=ALICE)
             for fs in (fs_plain, fs_guarded)
         ]
         assert plain.success is True and [row.path for row in plain.rows] == [Path("/archive/old.md")]
@@ -2663,9 +2650,19 @@ async def test_meta_root_path_cannot_bypass_folder_policy_for_trashed_files(moun
         assert (await fs.write(path=target, content="SECRET_TOKEN", parents=True, authority=SYSTEM)).success
         assert (await fs.delete(path=target, authority=SYSTEM)).success
         meta = f"{mount_prefix}/.vfs"
-        r_grep = await fs.grep("SECRET_TOKEN", paths=[meta], globs=("trash/contracts/**",), authority=ALICE)
-        r_glob = await fs.glob("trash/contracts/**", paths=[meta], authority=ALICE)
-        r_search = await fs.search("SECRET_TOKEN", paths=[meta], authority=ALICE)
+        for res in (
+            await fs.grep("SECRET_TOKEN", paths=[meta], globs=("trash/contracts/**",), authority=ALICE),
+            await fs.glob("trash/contracts/**", paths=[meta], authority=ALICE),
+            await fs.search("SECRET_TOKEN", paths=[meta], authority=ALICE),
+        ):
+            assert res.success is False
+            assert [e.kind for e in res.errors] == [ErrorKind.invalid]
+            assert list(res.rows) == []
+
+        trash = f"/trash{mount_prefix}"
+        r_grep = await fs.grep("SECRET_TOKEN", paths=[trash], globs=("contracts/**",), authority=ALICE)
+        r_glob = await fs.glob("contracts/**", paths=[trash], authority=ALICE)
+        r_search = await fs.search("SECRET_TOKEN", paths=[trash], authority=ALICE)
         for res in (r_grep, r_glob, r_search):
             assert res.success is False
             assert [e.kind for e in res.errors] == [ErrorKind.policy_denied]

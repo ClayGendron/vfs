@@ -228,7 +228,7 @@ async def test_every_op_leaves_exactly_one_row(tmp_path: Path, monkeypatch: pyte
     await step_call(fs.delete("/dir/d.txt", authority=SYSTEM))
     await step_call(fs.restore("/dir/d.txt", authority=SYSTEM))
     await step_call(fs.delete("/dir/d.txt", authority=SYSTEM))
-    await step_call(fs.destroy("/.vfs/trash/dir/d.txt", authority=SYSTEM))
+    await step_call(fs.destroy("/trash/dir/d.txt", authority=SYSTEM))
     await step_call(fs.exec("/dir/a.txt", authority=SYSTEM))
     await step_call(fs.grant("/dir", "alice@example.com", "read", authority=SYSTEM))
     await step_call(fs.grants("/dir", authority=SYSTEM))
@@ -274,7 +274,7 @@ async def test_every_op_leaves_exactly_one_row(tmp_path: Path, monkeypatch: pyte
     assert (await fs2.destroy(authority=SYSTEM)).success
     drows = await _fetch_calls(fs2._kernel_store)
     await fs2.close()
-    assert (drows[0]["verb"], drows[0]["path"], drows[0]["path_count"]) == ("destroy", "/.vfs/trash", 1)
+    assert (drows[0]["verb"], drows[0]["path"], drows[0]["path_count"]) == ("destroy", "/trash", 1)
 
 
 async def test_a_read_is_a_row_and_a_refused_call_is_a_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

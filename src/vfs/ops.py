@@ -310,15 +310,23 @@ MANAGEMENT_METHODS: Final[frozenset[str]] = frozenset(
         "session",
         "sessions",
         "remove_session",
+        "add_mcp",
+        "remove_mcp",
+        "remove_tool",
     }
 )
-"""The router's public coroutines that manage the mount tree, a mount's storage or the sessions, and route no op."""
+"""The router's public coroutines that manage the mount tree, a mount's storage, connected MCP servers, the host's
+tools, or sessions, and route no op."""
 
 FRONT_METHODS: Final[frozenset[str]] = frozenset({"cli"})
 """The router's public coroutines that run other ops on a caller's behalf, each through their
 public methods; no storage answers one. With the ops and the management methods they are the
 router's whole public surface, ``ALL_OPS | MANAGEMENT_METHODS | FRONT_METHODS``, and the sync
 facade mirrors all three."""
+
+LINE_METHODS: Final[frozenset[str]] = frozenset({"exec_streams", "exec_takes_input"})
+"""Router coroutines called only by a shell line's host: neither ops nor exported verbs, and not mirrored on the
+blocking face."""
 
 # ---------------------------------------------------------------------------
 # The ladder — the rung each verb needs

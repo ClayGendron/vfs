@@ -1,0 +1,13 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+wasiverse words: 31
+library programs: 36; wasiverse words among them: ['sed']
+host programs among them: []
+wasiverse words with a hint today: ['awk', 'base64', 'column', 'comm', 'df', 'du', 'less', 'ln', 'md5sum', 'paste', 'perl', 'python', 'python3', 'readlink', 'realpath', 'rev', 'rg', 'sha256sum', 'yes']
+exec_takes_input(/bin/jq) as ann: False
+exec_takes_input(/bin/sed) as ann: False
+exec_takes_input(/work/x.py) as ann: True
+exec /bin/jq as ann: exit 127 errors [<ErrorKind.not_found: 'vfs.not_found'>]
+exec /bin/sed as ann: exit 127 errors [<ErrorKind.not_found: 'vfs.not_found'>]
+exec /bin/jq as system: exit 127 errors [<ErrorKind.not_found: 'vfs.not_found'>]
+exec /bin/sed as system: exit 127 errors [<ErrorKind.not_found: 'vfs.not_found'>]
+line 'jq .a': stdout 'status=127\n' stderr 'bash: line 1: jq: command not found\n'

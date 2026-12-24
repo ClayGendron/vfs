@@ -100,6 +100,7 @@ from sqlalchemy import (
     or_,
     select,
     text,
+    true,
     union_all,
     update,
     values,
@@ -116,14 +117,16 @@ from vfs.authority import (
     lawful_name,
 )
 from vfs.deadline import Deadline
+from vfs.models.rows import TRASHED_PATH_INDEX
 from vfs.ops import VERB_RUNGS, Needs
-from vfs.paths import ROOT, TMP_ROOT, Path
+from vfs.paths import ROOT, TMP_ROOT, Path, home_path
 from vfs.results import ErrorKind, Grant, Grants, Membership, ResultError, Severity, classified, refused
 from vfs.storage.backends.database.descent import (
     ancestor_chain,
     classify_miss,
     descendant_filter,
     hinted,
+    liveness_filters,
     reached_deleted,
     rows_by_path,
     targets_with_ancestors,
@@ -153,6 +156,7 @@ from vfs.storage.backends.database.ranges import (
     GrantsRead,
     hole_free,
     in_pieces_counted,
+    pinned,
     point_rows,
     row_visible,
     visible_entries,
@@ -177,11 +181,13 @@ from vfs.storage.grants import (
     Pieces,
     Rights,
     ancestors_and_self,
+    contains,
     pieces,
     postures_of,
     resolve_rungs,
     subtract,
 )
+from vfs.storage.protocol import TOOL_HEADS
 from vfs.storage.request_keys import plain
 
 if TYPE_CHECKING:
@@ -235,6 +241,9 @@ _OWNER_PIECES_SPELLED: Final = 10
 # Unprobed grant roots a road check reads all at once; past it one root per candidate is read first,
 # and the rest only for a candidate whose root is a dangling grant.
 _ROOTS_PROBED_WHOLE: Final = 32
+
+# The binds a test of a deleted row spends beside the rights: the meta exclusion's three and one limit, with room.
+DELETED_TEST_BINDS: Final = 8
 
 # Subtree rows read per page when a subtree mutation must check each row.
 _SUBTREE_PAGE: Final = 1_000
@@ -327,9 +336,31 @@ class Resolution:
         """Every compile, highest rung first."""
         return tuple(self._by_rung[level] for level in reversed(GRANTABLE_LEVELS))
 
+    def unstored_at(self, prefix: str) -> Resolution:
+        """These rights, *prefix* named at every rung as held by no stored row (:meth:`Rights.unstored_at`)."""
+        return self._restated(lambda rights: rights.unstored_at(prefix), lambda _level: None)
+
     def sealed_at(self, prefix: str) -> Resolution:
         """These rights with *prefix* and everything beneath it sealed at every rung (:meth:`Rights.sealed_at`)."""
         return self._restated(lambda rights: rights.sealed_at(prefix), lambda _level: None)
+
+    def sealed_above(self, rung: GrantLevel, prefixes: Iterable[str]) -> Resolution:
+        """These rights with each of *prefixes* and everything beneath it sealed at every rung above *rung*.
+
+        A rung at or below *rung* is left as it is, so a posture or a grant
+        there still decides it; above it no label, span or owner floor
+        admits inside the prefixes (:meth:`Rights.sealed_at`).
+        """
+        cap = LEVEL_RANK[rung]
+
+        def change(rights: Rights) -> Rights:
+            if rights.need <= cap:
+                return rights
+            for prefix in prefixes:
+                rights = rights.sealed_at(prefix)
+            return rights
+
+        return self._restated(change, lambda level: LEVEL_RANK[level] <= cap)
 
     def through(self, folder: str) -> Resolution:
         """These rights joined with *folder*, the folder of the session a call is made through.
@@ -522,6 +553,8 @@ async def resolve_authority(
     cache: RightsCache | None,
     *,
     keeps_folders: bool = False,
+    keeps_homes: bool = False,
+    keeps_tools: bool = False,
 ) -> Resolution | ResultError:
     """*authority*'s rights, from the cache or from the rows; a refusal when the walk breaks its bound.
 
@@ -529,6 +562,21 @@ async def resolve_authority(
     authority but the system's is sealed out of ``/tmp`` before its
     compile is cached, and an authority that carries a session's folder
     is then joined with that one folder, in memory.
+
+    With *keeps_homes*, the storage keeps homes: the compile of a named
+    authority holds, for each of its subjects, ``read_write`` at that
+    subject's home beneath ``/home``, a row made from the subjects alone
+    and stored nowhere, so it costs no statement and the cache's key
+    still says what the compile holds. A set of subjects holds each
+    member's home in that member's rights, and the meet across members
+    then holds beneath a home only what every member holds there.
+
+    With *keeps_tools*, the storage keeps tools: every authority but the
+    system's holds nothing above ``read`` at or beneath ``/bin`` and the
+    storage's own ``/mcp``, sealed before its compile is cached, whatever
+    its rows give. No connected server is held by that: the kernel keeps
+    and asks the rights of its ``/mcp`` at ``/.vfs/mcp``, where the
+    ordinary rules decide.
 
     A held entry is revalidated by its own ids' stamps and the relabel
     marks in one statement, reading one consistent snapshot. On a miss
@@ -554,7 +602,15 @@ async def resolve_authority(
     if authority.is_system:
         return Resolution.everything()
     found = await _sealed_resolution(
-        session, tables, profile, membership_budget, authority, cache, keeps_folders=keeps_folders
+        session,
+        tables,
+        profile,
+        membership_budget,
+        authority,
+        cache,
+        keeps_folders=keeps_folders,
+        homes=keeps_homes,
+        tools=keeps_tools,
     )
     folder = authority.session_folder
     if isinstance(found, ResultError) or not keeps_folders or folder is None:
@@ -575,8 +631,13 @@ async def _sealed_resolution(
     cache: RightsCache | None,
     *,
     keeps_folders: bool,
+    homes: bool,
+    tools: bool,
 ) -> Resolution | ResultError:
-    """A named or anonymous *authority*'s stored rights, sealed out of ``/tmp`` where the storage keeps folders."""
+    """A named or anonymous *authority*'s rights, with each subject's home where *homes*, sealed out of ``/tmp``.
+
+    Where *tools*, every rung above ``read`` is sealed out of the two heads a tool's entry stands beneath.
+    """
     subjects = authority.subject_names
     known = cache.ids(subjects) if cache is not None else None
     if cache is not None and known is not None:
@@ -609,14 +670,20 @@ async def _sealed_resolution(
         closed = await read_revision(session, tables) if cache is not None else opened
     postures = await inflight_postures(session, tables, profile, membership_budget, marks)
     rows += [GrantRow(EVERYONE_NAME, prefix, level) for prefix, level in postures.items()]
+    if homes and not authority.is_anonymous:
+        rows += [GrantRow(subject, home_path(subject), "read_write") for subject in subjects]
     pending = [mark.path for mark in marks]
     # One caller whose groups are its closure rows: the only kind a statement can read the grants of itself.
     subject = subjects[0] if stored and len(subjects) == 1 else None
     resolution = Resolution.compile(
         closures, rows, owner_floor=not authority.is_anonymous, pending=pending, subject=subject
     )
+    if homes and subject is not None:
+        resolution = resolution.unstored_at(home_path(subject))
     if keeps_folders:
         resolution = resolution.sealed_at(TMP_ROOT)
+    if tools:
+        resolution = resolution.sealed_above("read", TOOL_HEADS)
     if cache is not None and closed == opened:
         cache.put(RightsKey(subjects, stamp, marks), stamped, resolution)
     return resolution
@@ -633,6 +700,29 @@ def unauthenticated_at(authority: Authority, postures: PostureRows, path: str, r
     if not authority.is_anonymous or label_of(postures, path) >= LEVEL_RANK[rung]:
         return None
     return classified(ErrorKind.unauthenticated, Path._brand(path))
+
+
+def rung_at(authority: Authority, resolution: Resolution, postures: PostureRows, path: Path) -> Rung:
+    """The highest rung *authority* holds at *path* from its compiled *resolution* and the chain's *postures*.
+
+    Path-only judgement matching :func:`grant_refusal`: a stored row's
+    owner, stale stored label, and visible descendants give nothing here.
+    The system actor holds ``read_write`` everywhere; every other caller
+    holds the highest grantable rung whose compiled rights reach *path* at
+    the deepest posture at or above it, or ``none``. Inside a sealed
+    region, :meth:`Rights.reaches` ignores the everyone level, so a caller
+    with no name holds ``none`` there whatever posture stands.
+    """
+    if authority.is_system:
+        return "read_write"
+    key = str(path)
+    everyone = label_of(postures, key)
+    for level in reversed(GRANTABLE_LEVELS):
+        if authority.is_anonymous and everyone < LEVEL_RANK[level]:
+            continue
+        if resolution.at(level).reaches(key, everyone):
+            return level
+    return "none"
 
 
 async def unauthenticated_refusals(
@@ -712,7 +802,7 @@ def posture_wall_refusal() -> ResultError:
 
 
 def visibility_clauses(
-    entry: Table, rights: Rights, profile: DialectProfile, parameter_budget: int
+    entry: FromClause, rights: Rights, profile: DialectProfile, parameter_budget: int
 ) -> list[Clause] | None:
     """*rights* as OR-clauses on *entry*, each inside the budgets; ``None`` when every row passes.
 
@@ -917,6 +1007,11 @@ class Visibility:
         clauses = self.clauses()
         return [stmt] if clauses is None else [stmt.where(clause.predicate) for clause in clauses]
 
+    def naming(self, entry: FromClause) -> list[ColumnElement[bool]]:
+        """The tests, one a statement, that admit a row of *entry* the caller may name: this view's ``list`` compile."""
+        clauses = visibility_clauses(entry, self._listing, self._profile, self._parameter_budget)
+        return [true()] if clauses is None else [clause.predicate for clause in clauses]
+
     def _row_filter(self, *, fold_road: bool) -> tuple[ColumnElement[bool], int]:
         """Cached ``(predicate, binds)`` for :meth:`row_visible`, built once per view and *fold_road* flag."""
         cached = self._row_predicates.get(fold_road)
@@ -1114,6 +1209,40 @@ class Visibility:
                 for root in extra:
                     found.update(ancestor for ancestor in ancestors_and_self(root)[1:] if ancestor in candidates)
         return found
+
+
+def deleted_shown(
+    row: Table, profile: DialectProfile, view: Visibility | None, *, include_meta: bool
+) -> list[ColumnElement[bool]]:
+    """The tests, one a statement, of a deleted *row* the trash names to this caller: the newest at its path.
+
+    Each spends at most half the membership budget and :data:`DELETED_TEST_BINDS` more.
+    """
+    sided = liveness_filters(row, profile, include_meta=include_meta, trashed=True)
+    return [and_(named, *sided) for named in ([true()] if view is None else view.naming(row))]
+
+
+async def trash_roads(
+    session: AsyncSession,
+    entry: Table,
+    profile: DialectProfile,
+    membership_budget: int,
+    candidates: set[str],
+    view: Visibility | None,
+) -> set[str]:
+    """The *candidates*, stored paths, that a deleted row the trash names to this caller lies beneath.
+
+    Such a path is a directory of the trash, shown as a bare name, whether
+    or not a directory was deleted there, and to every caller alike, the
+    system and anonymous among them. One above deleted rows the caller may
+    not name is none, so it answers as an absent path does. The read is
+    held to the deleted rows' path index: statistics taken while nothing
+    was deleted count none in either index of them, and SQLite then
+    walked every deleted row of the mount.
+    """
+    per_chunk = max(1, membership_budget // 2 - DELETED_TEST_BINDS)
+    tests = deleted_shown(entry, profile, view, include_meta=False)
+    return await _beneath(session, entry, profile, per_chunk, entry, tests, candidates, index=TRASHED_PATH_INDEX)
 
 
 # ---------------------------------------------------------------------------
@@ -1450,9 +1579,10 @@ async def grant_refusal(
     posture rows on its chain, as a creation's does; anonymous is judged
     there too. With *subtree* (grant and revoke, whose row reaches every
     path beneath), an everyone row beneath *path* narrower than the rung
-    refuses unless the caller's own spans cover it; a posture changes
-    labels only down to the next deeper everyone row, so it is judged at
-    *path* alone.
+    refuses unless the caller's own spans cover it, or no such row could
+    add there what the caller lacks (:func:`_hole_beneath`); a posture
+    changes labels only down to the next deeper everyone row, so it is
+    judged at *path* alone.
     """
     if principal is not None and not _lawful_principal(principal):
         detail = f"{op}: {describe_name(principal)} is not a grantable principal id"
@@ -1467,7 +1597,7 @@ async def grant_refusal(
         return refusal
     rights = gate.resolution.at(gate.needs.primary)
     if rights.reaches(str(path), label):
-        if subtree and await _hole_beneath(session, tables, rights, path):
+        if subtree and await _hole_beneath(session, tables, gate, path, adds=op == "grant"):
             return denied(path)
         return None
     if gate.resolution.at("list").reaches(str(path), label):
@@ -2179,7 +2309,7 @@ def _strings_weight(items: tuple[str, ...], seen: set[int]) -> int:
     return _TUPLE_BASE + len(items) * (_PTR_SIZE + _STR_BASE) + sum(len(item) for item in items)
 
 
-def _units(entry: Table, rights: Rights, bind_cap: int) -> list[Clause]:
+def _units(entry: FromClause, rights: Rights, bind_cap: int) -> list[Clause]:
     """The everyone units, one unit per piece of the spans, and per slice of each owner arm's pieces under *bind_cap*.
 
     The everyone unit is the level alone; with holes in the rights it is
@@ -2283,6 +2413,8 @@ async def _beneath(
     row: FromClause,
     tests: Sequence[ColumnElement[bool]],
     candidates: set[str],
+    *,
+    index: str | None = None,
 ) -> set[str]:
     """The *candidates* (directory paths) with a *row* beneath them passing any one of *tests*.
 
@@ -2292,7 +2424,8 @@ async def _beneath(
     range source, candidates travel in one bound value unpacked into rows
     so statement text stays fixed at any candidate count; otherwise they
     ride as a ``VALUES`` CTE. No row at a candidate's own path is read,
-    so the deleted rows a path holds cost nothing.
+    so the deleted rows a path holds cost nothing. *index* holds the read
+    to one index in either form, where *row* is *entry* itself.
     """
     hits: set[str] = set()
     if profile.range_source is not None:
@@ -2303,7 +2436,9 @@ async def _beneath(
             hi = collate(raw.concat("0"), "C") if profile.range_source == "unnest" else door.concat("0")
             for test in tests:
                 beneath = and_(row.c.path > lo, row.c.path < hi, test)
-                stmt = select(raw).select_from(rows).where(select(row.c.id).where(beneath).exists())
+                seek = select(row.c.id).where(beneath)
+                held = seek if index is None else pinned(seek, entry, profile, index)
+                stmt = select(raw).select_from(rows).where(held.exists())
                 hits.update((await session.execute(stmt)).scalars())
         return hits
     for chunk in chunked(sorted(candidates), per_chunk):
@@ -2311,21 +2446,40 @@ async def _beneath(
         doors = directory.cte("doors")
         for test in tests:
             beneath = and_(row.c.path > doors.c.p.concat("/"), row.c.path < doors.c.p.concat("0"), test)
-            stmt = select(doors.c.p).where(select(row.c.id).where(beneath).exists())
+            rows = select(row.c.id).where(beneath)
+            held = rows if index is None else pinned(rows, entry, profile, index)
+            stmt = select(doors.c.p).where(held.exists())
             hits.update((await session.execute(stmt)).scalars())
     return hits
 
 
-async def _hole_beneath(session: AsyncSession, tables: VFSTables, rights: Rights, path: Path) -> bool:
-    """Whether an everyone row strictly beneath *path* stands below *rights*' rung where its spans do not reach.
+async def _hole_beneath(session: AsyncSession, tables: VFSTables, gate: WriteGate, path: Path, *, adds: bool) -> bool:
+    """Whether a row on *path* would reach an everyone row beneath it that the caller may not decide.
 
-    Nothing is read when the spans cover *path*'s subtree whole. Otherwise
-    the everyone rows below the rung are paged by prefix over the bytewise
-    range ``(path/, path0)`` — every row but the root's, at the root — and
-    the first one the spans do not cover whole answers true.
+    Such a row stands strictly beneath *path*, below the gate's rung, where the
+    caller's own spans do not reach. Nothing is read when the spans cover
+    *path*'s subtree whole. Otherwise the everyone rows below the rung are paged
+    by prefix over the bytewise range ``(path/, path0)`` — every row but the
+    root's, at the root — and the first hole answers true.
+
+    A sealed region is held below the rung for every caller but the system, so a
+    row there is judged by what the call could add. ``/tmp`` is sealed at every
+    rung, and a grant adds nothing in it. A tool head is sealed above ``read``: a
+    grant (*adds*) would open a row that stands below ``read`` there, and a
+    revoke, which only takes away, opens none.
     """
+    rights, rungs = gate.resolution.at(gate.needs.primary), gate.resolution.compiled()
     if rights.whole or rights.covers_subtree(str(path)):
         return False
+
+    def is_hole(prefix: str, level: Rung) -> bool:
+        if rights.covers_subtree(prefix):
+            return False
+        if not contains(rights.sealed, prefix):
+            return True
+        ceiling = max((each.need for each in rungs if not contains(each.sealed, prefix)), default=LEVEL_RANK["none"])
+        return adds and LEVEL_RANK[level] < ceiling
+
     grants = tables.grants
     lower = [rung for rung, rank in LEVEL_RANK.items() if rank < rights.need]
     if path == ROOT:
@@ -2335,7 +2489,7 @@ async def _hole_beneath(session: AsyncSession, tables: VFSTables, rights: Rights
     last = str(path)
     while True:
         stmt = (
-            select(grants.c.path_prefix)
+            select(grants.c.path_prefix, grants.c.level)
             .where(
                 grants.c.principal_id == EVERYONE_NAME,
                 grants.c.level.in_(lower),
@@ -2345,12 +2499,12 @@ async def _hole_beneath(session: AsyncSession, tables: VFSTables, rights: Rights
             .order_by(grants.c.path_prefix)
             .limit(_POSTURE_PAGE)
         )
-        prefixes = list((await session.execute(stmt)).scalars())
-        if any(not rights.covers_subtree(prefix) for prefix in prefixes):
+        page = (await session.execute(stmt)).all()
+        if any(is_hole(prefix, level) for prefix, level in page):
             return True
-        if len(prefixes) < _POSTURE_PAGE:
+        if len(page) < _POSTURE_PAGE:
             return False
-        last = prefixes[-1]
+        last = page[-1].path_prefix
 
 
 def membership_refusal(op: str, group: str, member: str, authority: Authority) -> ResultError | None:

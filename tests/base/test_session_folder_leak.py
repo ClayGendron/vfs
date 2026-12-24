@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 import pytest
 from sqlalchemy import select
 
+from tests.support.base_doubles import NO_TOOLS
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
@@ -40,7 +41,6 @@ SECRETS: Final = {
 NOT_FOUND: Final = (ErrorKind.not_found,)
 DENIED: Final = (ErrorKind.permission_denied,)
 INVALID: Final = (ErrorKind.invalid,)
-UNSUPPORTED: Final = (ErrorKind.unsupported,)
 NO_ROW: Final = ()
 
 ENGINES = [pytest.param(None, id="sqlite"), *ENGINE_LEGS]
@@ -69,7 +69,12 @@ CASES: Final = (
     Case("glob", "glob", lambda fs, who, at: fs.glob(f"{at}/**", authority=who), NO_ROW),
     Case("glob", "glob from above", lambda fs, who, at: fs.glob("/**/*name*", authority=who), NO_ROW),
     Case("grep", "grep from above", lambda fs, who, at: fs.grep("word", allow_scan=True, authority=who), NO_ROW),
-    Case("search", "search from above", lambda fs, who, at: fs.search("xyzzyword", authority=who), NO_ROW),
+    Case(
+        "search",
+        "search from above",
+        lambda fs, who, at: fs.search("xyzzyword", globs_not=NO_TOOLS, authority=who),
+        NO_ROW,
+    ),
     Case("tree", "tree from above", lambda fs, who, at: fs.tree("/", authority=who), NO_ROW),
     Case(
         "traverse",
@@ -145,20 +150,20 @@ CASES: Final = (
     Case(
         "restore",
         "restore",
-        lambda fs, who, at: fs.restore(f"/.vfs/trash{at}/gone.txt", authority=who),
+        lambda fs, who, at: fs.restore(f"/trash{at}/gone.txt", authority=who),
         NOT_FOUND,
     ),
+    Case("read", "read of the trash", lambda fs, who, at: fs.read(f"/trash{at}/gone.txt", authority=who), NOT_FOUND),
+    Case("ls", "ls of the trash", lambda fs, who, at: fs.ls(f"/trash{at}", authority=who), NOT_FOUND),
     Case(
-        "read", "read of the trash", lambda fs, who, at: fs.read(f"/.vfs/trash{at}/gone.txt", authority=who), NOT_FOUND
+        "glob", "glob of the trash", lambda fs, who, at: fs.glob("**", paths=[f"/trash{at}"], authority=who), NOT_FOUND
     ),
-    Case("ls", "ls of the trash", lambda fs, who, at: fs.ls(f"/.vfs/trash{at}", authority=who), NOT_FOUND),
-    Case("glob", "glob of the trash", lambda fs, who, at: fs.glob(f"/.vfs/trash{at}/**", authority=who), NO_ROW),
-    Case("destroy", "destroy", lambda fs, who, at: fs.destroy(f"/.vfs/trash{at}/gone.txt", authority=who), NOT_FOUND),
+    Case("destroy", "destroy", lambda fs, who, at: fs.destroy(f"/trash{at}/gone.txt", authority=who), NOT_FOUND),
     Case("grant", "grant", lambda fs, who, at: fs.grant(at, "dee", "read", authority=who), INVALID),
     Case("revoke", "revoke", lambda fs, who, at: fs.revoke(at, "dee", authority=who), INVALID),
     Case("set_posture", "set_posture", lambda fs, who, at: fs.set_posture(at, "read", authority=who), INVALID),
     Case("grants", "grants", lambda fs, who, at: fs.grants(at, authority=who), INVALID),
-    Case("exec", "exec", lambda fs, who, at: fs.exec(f"{at}/xyzzy.txt", authority=who), UNSUPPORTED),
+    Case("exec", "exec", lambda fs, who, at: fs.exec(f"{at}/xyzzy.txt", authority=who), NOT_FOUND),
     Case("accept_body", "accept_body", lambda fs, who, at: fs.accept_body(f"{at}/xyzzy.txt", authority=who), DENIED),
     Case(
         "add_member", "add_member", lambda fs, who, at: fs.add_member("readers", "dee", path=at, authority=who), DENIED
@@ -259,6 +264,7 @@ def test_every_op_has_a_case() -> None:
 @pytest.mark.parametrize("url_var", ENGINES)
 async def test_no_op_reaches_another_sessions_folder(url_var: str | None) -> None:
     async with world_on(url_var) as (fs, callers):
+        assert (await fs.stat("/bin", authority=SYSTEM)).success
         before = await everything(fs)
         for case in CASES:
             for caller, who in callers.items():

@@ -14,6 +14,7 @@
 //! and its slice, never held in one string.
 
 use crate::machine::Flow;
+use crate::machine::exec::Runnable;
 
 use super::{OptKey, Parsed, Prog, describe, usage};
 
@@ -542,12 +543,27 @@ pub(super) async fn print_exported(prog: &mut Prog<'_>, names: &[String]) -> Res
     Ok(status)
 }
 
-/// `which NAME...` prints the file each NAME runs. A command word of the shell
-/// is a builtin, at no path, so no NAME has a file: it prints nothing and exits
-/// 1 when any NAME was given, 0 when none was.
-pub async fn which(_prog: &mut Prog<'_>, _parsed: Parsed) -> Result<i32, Flow> {
-    // No name has a file, and GNU's which with none to look up also exits 1.
-    Ok(1)
+/// `which NAME...` prints the runnable file each NAME resolves to on `PATH` (or at a slash path).
+/// Keywords and functions print nothing. A builtin of bash and a program of the shell print the
+/// runnable file of their name on `PATH`, such as `/bin/cd`, where one stands. Exits 0 when every
+/// given NAME resolved to a runnable file, 1 when any did not or no NAME was given. A lookup the
+/// host refused prints `which: NAME: WORDS` on standard error and counts as a NAME not resolved.
+pub async fn which(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    if parsed.operands.is_empty() {
+        return Ok(1);
+    }
+    let mut status = 0;
+    for name in &parsed.operands {
+        match prog.lookup_which(name).await? {
+            Runnable::Found(Some(path)) => prog.out(format!("{path}\n").as_bytes()).await?,
+            Runnable::Found(None) => status = 1,
+            Runnable::Refused(words) => {
+                prog.err(&format!("{name}: {words}")).await?;
+                status = 1;
+            }
+        }
+    }
+    Ok(status)
 }
 
 #[cfg(test)]

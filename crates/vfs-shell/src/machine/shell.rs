@@ -341,6 +341,12 @@ pub struct ShellState {
     pub brand: Rc<str>,
     pub host_manuals: Rc<BTreeMap<String, String>>,
     pub host_spellings: Rc<BTreeMap<String, String>>,
+    /// The host's default `PATH`, read by `command -p`.
+    pub default_path: Rc<str>,
+    /// Bare command names refused outright before `PATH` lookup.
+    pub refused_programs: Rc<BTreeSet<String>>,
+    /// Builtins of bash the caller may not run.
+    pub refused_builtins: Rc<BTreeSet<String>>,
     pub hub: HubRef,
     pub dir_stack: Vec<String>,
     /// The mask `umask` sets and prints; the file system, not the shell, gives files their modes.
@@ -567,6 +573,12 @@ impl Shell {
         self.write_fd(2, text.as_bytes()).await.map(|_| ())
     }
 
+    /// Write one diagnostic line under this shell's name and current line number.
+    pub async fn error_line(&mut self, message: &str) -> Result<(), Fatal> {
+        let text = format!("{}: line {}: {message}\n", self.arg0, self.lineno);
+        self.error_text(&text).await
+    }
+
     // -- synced host queries -------------------------------------------------
 
     /// Flush every open dirty file writer at or beneath `path` before reading or stating it.
@@ -658,6 +670,7 @@ impl Shell {
         crate::manuals::ManualEnv {
             commands: self.programs.keys().map(String::as_str).collect(),
             builtins: super::builtin_names(),
+            not_held: &self.refused_builtins,
             host_manuals: &self.host_manuals,
             host_spellings: &self.host_spellings,
         }

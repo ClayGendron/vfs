@@ -258,8 +258,7 @@ pub async fn apply_redirects(
         match apply_one(ctx, sh, redirect, &mut saved).await {
             Ok(Ok(())) => {}
             Ok(Err(message)) => {
-                sh.error_text(&format!("bash: line {}: {}\n", sh.lineno, message))
-                    .await?;
+                sh.error_line(&message).await?;
                 restore(sh, saved).await?;
                 return Ok(Err(1));
             }
@@ -311,7 +310,8 @@ pub(super) async fn apply_one(
             if let Some(warning) = &doc.missing_delimiter
                 && sh.warned_heredocs.insert(*index)
             {
-                sh.error_text(&format!("bash: {warning}\n")).await?;
+                let text = format!("{}: {warning}\n", sh.arg0);
+                sh.error_text(&text).await?;
             }
             let text = if doc.quoted {
                 doc.body.static_text().unwrap_or_default()
@@ -509,8 +509,8 @@ pub async fn restore(sh: &mut Shell, saved: Saved) -> Result<bool, Flow> {
             let failed = writer.borrow_mut().error.take();
             if let Some(error) = failed {
                 let path = writer.borrow().path.clone();
-                sh.error_text(&files::refusal_text(sh.lineno, &path, error))
-                    .await?;
+                let text = files::refusal_text(&sh.arg0, sh.lineno, &path, error);
+                sh.error_text(&text).await?;
                 written = false;
             }
         }

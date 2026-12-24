@@ -1,0 +1,189 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+--- A. sed -i s/TODO/FIXME/ /work/a.txt
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 1, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 1, 'stat_path': 1, 'unlink': 1, 'open': 2, 'read_at': 2, 'close': 2} refused 0 faults 0
+    ('stat_path', '/work/a.txt')
+    ('unlink', '/work/.!42!a.txt')
+    ('open', '/work/.!42!a.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('open', '/work/a.txt', {'follow_symlinks': True, 'access': 'ro'})
+    ('read_at', 2, 0, 1024)
+    ('read_at', 2, 16, 1024)
+    ('close', 2, True)
+    ('write', 1, 18, 0, False)
+    ('close', 1, True)
+    ('rename', '/work/.!42!a.txt', '/work/a.txt')
+    tree after: {'/work/a.txt': 18} dirs ['/work', '/work/full']
+    fuel_used 81507
+--- B. sed -i.bak s/TODO/FIXME/ /work/a.txt
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 1, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 2, 'stat_path': 1, 'unlink': 2, 'open': 2, 'read_at': 2, 'close': 2, 'link': 1} refused 0 faults 0
+    ('stat_path', '/work/a.txt')
+    ('unlink', '/work/.!42!a.txt')
+    ('open', '/work/.!42!a.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('open', '/work/a.txt', {'follow_symlinks': True, 'access': 'ro'})
+    ('read_at', 2, 0, 1024)
+    ('read_at', 2, 16, 1024)
+    ('close', 2, True)
+    ('unlink', '/work/a.txt.bak')
+    ('rename', '/work/a.txt', '/work/a.txt.bak')
+    ('write', 1, 18, 0, False)
+    ('close', 1, True)
+    ('rename', '/work/.!42!a.txt', '/work/a.txt')
+    tree after: {'/work/a.txt': 18, '/work/a.txt.bak': 16} dirs ['/work', '/work/full']
+    fuel_used 85241
+--- C. sed -i '' s/b/B/ /work/a.txt /work/b.txt (BSD spelling, two files)
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 2, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 2, 'stat_path': 2, 'unlink': 2, 'open': 4, 'read_at': 4, 'close': 4} refused 0 faults 0
+    ('stat_path', '/work/a.txt')
+    ('unlink', '/work/.!42!a.txt')
+    ('open', '/work/.!42!a.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('open', '/work/a.txt', {'follow_symlinks': True, 'access': 'ro'})
+    ('read_at', 2, 0, 1024)
+    ('read_at', 2, 16, 1024)
+    ('close', 2, True)
+    ('write', 1, 16, 0, False)
+    ('close', 1, True)
+    ('rename', '/work/.!42!a.txt', '/work/a.txt')
+    ('stat_path', '/work/b.txt')
+    ('unlink', '/work/.!42!b.txt')
+    ('open', '/work/.!42!b.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('open', '/work/b.txt', {'follow_symlinks': True, 'access': 'ro'})
+    ('read_at', 4, 0, 1024)
+    ('read_at', 4, 4, 1024)
+    ('close', 4, True)
+    ('write', 3, 4, 0, False)
+    ('close', 3, True)
+    ('rename', '/work/.!42!b.txt', '/work/b.txt')
+    tree after: {'/work/a.txt': 16, '/work/b.txt': 4} dirs ['/work', '/work/full']
+    fuel_used 70872
+--- D. piped input: sed s/x/X/ with stdin
+exit 0 trapped None stdout b'X1\nX2\n'
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} refused 0 faults 0
+
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+    fuel_used 41352
+--- E. sed -n /TODO/p /work/a.txt (a read alone)
+exit 0 trapped None stdout b'a TODO\nc TODO\n'
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'read_at': 2, 'close': 1} refused 0 faults 0
+    ('open', '/work/a.txt', {'follow_symlinks': True, 'access': 'ro'})
+    ('read_at', 1, 0, 1024)
+    ('read_at', 1, 16, 1024)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 16} dirs ['/work', '/work/full']
+    fuel_used 48366
+--- F. a w target: sed -n 'w /work/out.txt' /work/a.txt
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 6, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 2, 'read_at': 2, 'stat_handle': 6, 'close': 2} refused 0 faults 0
+    ('open', '/work/out.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo', 'append': True})
+    ('open', '/work/a.txt', {'follow_symlinks': True, 'access': 'ro'})
+    ('read_at', 2, 0, 1024)
+    ('write', 1, 6, None, True)
+    ('stat_handle', 1)
+    ('write', 1, 1, None, True)
+    ('stat_handle', 1)
+    ('write', 1, 1, None, True)
+    ('stat_handle', 1)
+    ('write', 1, 1, None, True)
+    ('stat_handle', 1)
+    ('write', 1, 6, None, True)
+    ('stat_handle', 1)
+    ('write', 1, 1, None, True)
+    ('stat_handle', 1)
+    ('read_at', 2, 16, 1024)
+    ('close', 2, True)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 16, '/work/out.txt': 16} dirs ['/work', '/work/full']
+    fuel_used 19386
+--- G. the e command and the e flag are refused
+exit 1 trapped None stdout b''
+stderr b'sed: 1: "e date": command \'e\' is not available in the sandbox\n'
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} refused 0 faults 0
+
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+    fuel_used 11905
+--- G2.
+exit 1 trapped None stdout b''
+stderr b'sed: 1: "s/x/date/e": substitute flag \'e\' is not available in the sandbox\n'
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} refused 0 faults 0
+
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+    fuel_used 23778
+--- H. a 1 MiB body through sed -i
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 993, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 1, 'stat_path': 1, 'unlink': 1, 'open': 2, 'read_at': 1025, 'close': 2} refused 0 faults 0
+    ('stat_path', '/work/big.txt')
+    ('unlink', '/work/.!42!big.txt')
+    ('open', '/work/.!42!big.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('open', '/work/big.txt', {'follow_symlinks': True, 'access': 'ro'})
+    ('read_at', 2, 0, 1024)
+    ('read_at', 2, 1024, 1024)
+    ('write', 1, 1087, 0, False)
+    ('read_at', 2, 2048, 1024)
+    ('write', 1, 1025, 1087, False)
+    ('read_at', 2, 3072, 1024)
+    ('write', 1, 1087, 2112, False)
+    ('read_at', 2, 4096, 1024)
+    ('write', 1, 1025, 3199, False)
+    ('read_at', 2, 5120, 1024)
+    ('write', 1, 1087, 4224, False)
+    ('read_at', 2, 6144, 1024)
+    ('write', 1, 1025, 5311, False)
+    ('read_at', 2, 7168, 1024)
+    ('write', 1, 1087, 6336, False)
+    ('read_at', 2, 8192, 1024)
+    ('write', 1, 1025, 7423, False)
+    ('read_at', 2, 9216, 1024)
+    ('write', 1, 1087, 8448, False)
+    ('read_at', 2, 10240, 1024)
+    ('write', 1, 1025, 9535, False)
+    ('read_at', 2, 11264, 1024)
+    ('write', 1, 1087, 10560, False)
+    ('read_at', 2, 12288, 1024)
+    ('write', 1, 1025, 11647, False)
+    ('read_at', 2, 13312, 1024)
+    ('write', 1, 1087, 12672, False)
+    ('read_at', 2, 14336, 1024)
+    ('write', 1, 1025, 13759, False)
+    ('read_at', 2, 15360, 1024)
+    ('write', 1, 1087, 14784, False)
+    ('read_at', 2, 16384, 1024)
+    ('write', 1, 1025, 15871, False)
+    ('read_at', 2, 17408, 1024)
+    ('write', 1, 1087, 16896, False)
+    ('read_at', 2, 18432, 1024)
+    ... 1985 more
+    tree after: {'/work/big.txt': 1048576} dirs ['/work', '/work/full']
+    fuel_used 2148060950
+--- I. sed --version and --help
+exit 1 trapped None stdout b''
+stderr b'sed: unrecognized option: -\nusage: sed script [-Ealnru] [-i extension] [file ...]\n\tsed [-Ealnu] [-i extension] [-e script] ... [-f script_file] ... [file ...]\n'
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} refused 0 faults 0
+
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+    fuel_used 12832
+--- I2.
+exit 1 trapped None stdout b''
+stderr b'sed: unrecognized option: -\nusage: sed script [-Ealnru] [-i extension] [file ...]\n\tsed [-Ealnu] [-i extension] [-e script] ... [-f script_file] ... [file ...]\n'
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} refused 0 faults 0
+
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+    fuel_used 12832
+--- K. multibyte text: s/./x/ over 'é1'
+exit 0 trapped None stdout b'x1\n'
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} refused 0 faults 0
+
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+    fuel_used 38439
+--- K2. y/é/e/ over 'aé'
+exit 0 trapped None stdout b'ae\n'
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} refused 0 faults 0
+
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+    fuel_used 24626
+--- K3. the l command
+exit 0 trapped None stdout b'a\\tb$\n'
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} refused 0 faults 0
+
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+    fuel_used 16692
+--- J. stats before five more runs {'compiled': 0, 'loaded': 1, 'written': 0, 'snapshots_made': 0, 'snapshots_restored': 0, 'sessions_open': 0, 'tool_threads_running': 0}, after {'compiled': 0, 'loaded': 1, 'written': 0, 'snapshots_made': 0, 'snapshots_restored': 0, 'sessions_open': 0, 'tool_threads_running': 0}

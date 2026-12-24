@@ -46,6 +46,7 @@ from vfs.kernel_store.calls import (
     calls_kind,
     storable,
 )
+from vfs.kernel_store.claims import claims_destroyer
 from vfs.models import EntryRow
 from vfs.models.kernel_rows import MAX_ERROR_KIND_LENGTH, MAX_LABEL_LENGTH
 from vfs.ops import ALL_OPS, FRONT_METHODS, KEYED_OPS, LOGGED_TEXT, READ_OPS, Op
@@ -54,6 +55,7 @@ from vfs.paths import resolve_path
 from vfs.permissions import PermissionMap
 from vfs.result_errors import ENGINE_ERROR_KEY, ErrorKind, ResultError, kind_family
 from vfs.results import Outcome, Rows, Run
+from vfs.results.execution import ExecStreams
 from vfs.storage.replace import EditOperation
 from vfs.storage.request_keys import request_key_violation
 from vfs.vid import is_vid
@@ -510,6 +512,8 @@ class CallLog:
                 self._store.register_destroyer("calls", calls_destroyer(self._lifetime))
                 self._store.register_destroyer("call_writers", call_writers_destroyer(self._lifetime))
             _LIVE_LOGS.add(self)
+        if self._lifetime is not None:
+            self._store.register_destroyer("call_claims", claims_destroyer(self._lifetime))
 
     @property
     def enabled(self) -> bool:
@@ -608,8 +612,9 @@ class CallLog:
                 raw_authority if isinstance(raw_authority, Authority) else None,
                 default_authority,
             )
+            logged_answer = answer.run if outcome_kind == "returned" and isinstance(answer, ExecStreams) else answer
             who = _caller_fields(caller)
-            outcome = _outcome_fields(verb, outcome_kind, answer)
+            outcome = _outcome_fields(verb, outcome_kind, logged_answer)
             mounts_count = len(call.mounts)
             mount_path = next(iter(call.mounts)) if mounts_count == 1 else None
             path_val, target_val, path_count, paths_json = _summarize_paths(verb, arguments)
@@ -618,9 +623,9 @@ class CallLog:
             stderr_chars: int | None = None
             raw_stdout: str | None = None
             raw_stderr: str | None = None
-            if outcome_kind == "returned" and isinstance(answer, Run):
-                raw_stdout = str.__str__(answer.stdout)
-                raw_stderr = str.__str__(answer.stderr)
+            if outcome_kind == "returned" and isinstance(logged_answer, Run):
+                raw_stdout = str.__str__(logged_answer.stdout)
+                raw_stderr = str.__str__(logged_answer.stderr)
                 stdout_chars = len(raw_stdout)
                 stderr_chars = len(raw_stderr)
 
@@ -649,7 +654,7 @@ class CallLog:
                 if raw_stderr is not None:
                     stderr_text, err_clipped = _clip_text(raw_stderr)
                     clipped = clipped or err_clipped
-                error_msg, msg_clipped = _extract_error_message(verb, outcome_kind, answer, outcome.first_fatal)
+                error_msg, msg_clipped = _extract_error_message(verb, outcome_kind, logged_answer, outcome.first_fatal)
                 clipped = clipped or msg_clipped
 
             record: dict[str, object] = {

@@ -1,0 +1,42 @@
+the shell's engine as built at 14eed554, steps clr
+   catalogue: 9 programs
+   line "printf 'x\\ny\\n' | wc -l": exit 0 '2' []
+   REFUSED: this process's handler for SIGSEGV was replaced after its WebAssembly engine started, so the program was not run, since 
+the shell's engine as built at 14eed554, steps rlr
+   program jq '-n': exit 0 stopped None b'1\n'
+   line "printf 'x\\ny\\n' | wc -l": exit 0 '2' []
+   REFUSED: this process's handler for SIGSEGV was replaced after its WebAssembly engine started, so the program was not run, since 
+the shell's engine as built at 14eed554, steps lcrtTdDrl
+   line "printf 'x\\ny\\n' | wc -l": exit 0 '2' []
+   catalogue: 9 programs
+   program jq '-n': exit 0 stopped None b'1\n'
+   program awk 'BEGIN{while(1);}': exit None stopped 'out of fuel' b''
+   line 'while :; do :; done': exit 137 '' ['vfs.budget_exhausted']
+   program awk 'function f(n){return f(n+1)} BEGIN{f(1)}': exit None stopped 'out of bounds memory access' b''
+   line 'f() { f; }; f': exit 137 '' ['vfs.budget_exhausted']
+   program jq '-n': exit 0 stopped None b'1\n'
+   line "printf 'x\\ny\\n' | wc -l": exit 0 '2' []
+
+The same steps with one line added to `compile` in crates/vfs-core/src/shell_binding.rs, `config.signals_based_traps(false);`, the extension built again, and the line then taken out. Printed by an earlier form of this probe:
+== clr
+catalog 9
+line 0 2
+run 0 b'1\n'
+== rlr
+run 0 b'1\n'
+line 0 2
+run 0 b'1\n'
+== rltTdDrl
+run 0 b'1\n'
+line 0 2
+run out of fuel out of fuel
+line out of fuel 137 ['vfs.budget_exhausted']
+run too deep None out of bounds memory access b''
+line too deep 137 bash: the line stopped at its function_depth budget of 256
+run 0 b'1\n'
+line 0 2
+
+What the line costs a shell line, best of five, as built and then with it (clock readings, research alone; the fuel is the same in both):
+300,000 turns of a loop: 2,667 ms, 2,790 ms
+seq 60000 | sed | sort | tail: 223 ms, 232 ms
+true: 7.4 ms, 7.4 ms

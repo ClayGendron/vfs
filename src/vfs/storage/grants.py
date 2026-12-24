@@ -451,12 +451,13 @@ class Rights:
     admits inside it is a span added after the seal, which is how a
     call made through a session holds its own folder
     (:meth:`with_folder`). It is empty unless the storage keeps session
-    folders.
+    folders or tools.
 
     ``widened`` and ``joined`` say how ``spans`` differs from the plain
-    union of the rows' covers, so a statement that reads the rows itself
-    can restate it: ``spans`` is that union and ``widened`` (the regions
-    a relabel in flight opens at this level), less ``sealed``, and then
+    union of the stored rows' covers, so a statement that reads the rows
+    itself can restate it: ``spans`` is that union and ``widened`` (the
+    regions a relabel in flight opens at this level, and what the caller
+    holds by no stored row, its home), less ``sealed``, and then
     ``joined`` (a session's folder, added after the seal).
     """
 
@@ -548,6 +549,23 @@ class Rights:
             union(self.sealed, region),
             self.widened,
             subtract(self.joined, region),
+        )
+
+    def unstored_at(self, prefix: str) -> Rights:
+        """These rights, *prefix* and everything beneath it named as held by no stored row.
+
+        The spans hold the prefix already: only :attr:`widened` changes, so a
+        statement that reads the stored rows itself is told of it as a value.
+        """
+        return Rights(
+            self.level,
+            self.spans,
+            self.owner_arms,
+            self.roots,
+            self.holes,
+            self.sealed,
+            union(self.widened, cover(prefix)),
+            self.joined,
         )
 
     def with_folder(self, folder: str, *, itself: bool) -> Rights:

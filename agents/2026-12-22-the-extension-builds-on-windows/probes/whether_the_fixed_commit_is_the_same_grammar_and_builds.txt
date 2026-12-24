@@ -1,0 +1,10 @@
+9ab738d 2024-04-26 build(rust): use platform dependant build flags
+
+ bindings/rust/build.rs | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+same as 1.0.0: src/parser.c
+same as 1.0.0: src/scanner.c
+same as 1.0.0: src/node-types.json
+same as 1.0.0: bindings/rust/lib.rs
+differs from 1.0.0: bindings/rust/build.rs
+a stylesheet parses with an error: false

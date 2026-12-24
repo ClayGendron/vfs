@@ -2,7 +2,7 @@
 
 The ``vfs-shell`` crate is host-agnostic and ships only Unix library, bash builtin, keyword,
 and refused-word manuals under the generic ``shell`` brand. This module owns everything specific
-to the vfs host: the ``vfs shell`` brand string, the nine manuals for vfs verbs with no Unix name,
+to the vfs host: the ``vfs shell`` brand string, the manuals of the vfs programs with no Unix name,
 the vfs-annotated ``grep`` manual (documenting ``--include``, ``--exclude``, and ``--files-from``),
 and the ``trav`` -> ``traverse`` spelling. All of these are passed to the shell machine via
 ``Config`` so ``NAME --help``, ``help NAME``, ``man NAME``, and ``NAME --version`` agree by
@@ -21,6 +21,12 @@ SHELL_BRAND: Final = "vfs shell"
 
 SPELLINGS: Final[dict[str, str]] = {"trav": "traverse"}
 """Short names for host programs; each runs the program it names and prints that program's manual."""
+
+DOT: Final = "."
+"""The builtin bash also spells ``source``; the path gate reads ``/bin/.`` as ``/bin``, so it is listed nowhere."""
+
+DOT_HELD_AT: Final = "source"
+"""The word whose path decides ``.``: bash runs the two as one builtin, so ``.`` is held exactly where it is."""
 
 VERB_MANUALS: Final[dict[str, str]] = {
     "edit": """\
@@ -158,6 +164,39 @@ Exit status: 0 found; 1 found nothing; 2 trouble.
 
 Example:
   search 'token expiry' /docs
+""",
+    "skills": """\
+Usage: skills [-n MAX] [--files-from=FILE] [PATH]...
+  or:  skills --check [--files-from=FILE] PATH...
+Print each skill you may read: its directory, a tab, and its
+description. A skill is a directory that holds a well-formed SKILL.md.
+
+The skills are looked for beneath each PATH, or every mount.
+
+With --check, say whether each PATH, a SKILL.md or a directory that
+holds one, is a well-formed skill: the line PATH: ok, or one line
+PATH: FIELD: WORDS for each rule it breaks.
+
+The name is 1 to 64 lower-case letters, digits and single hyphens, and
+is its directory's name; the description is 1 to 1,024 characters with
+no < or >. The page "The format of a skill" states the format in full.
+
+Options:
+  -n, --max-count=MAX    print at most MAX skills
+      --check            check each PATH in place of listing
+      --files-from=FILE  read more PATHs from FILE, one a line; - is
+                         standard input
+      --help             print this manual and exit
+      --version          print the shell's version and exit
+
+  Any option not listed here is refused.
+
+Exit status: 0 found, or every PATH ok; 1 found nothing, or a fault;
+2 trouble.
+
+Example:
+  skills /team
+  skills --check /team/skills/quarterly-report
 """,
     "traverse": """\
 Usage: traverse [OPTION]... [--files-from=FILE] METHOD [START]...

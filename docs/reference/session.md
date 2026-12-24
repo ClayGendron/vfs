@@ -25,7 +25,7 @@ A handle is made by that call alone: the constructor takes the `SessionRef` the 
 | the anonymous authority | `ValidationError`, one error of kind `vfs.invalid`: an anonymous caller owns no session |
 | two of `principal`, `audience` and `authority`; an `audience` given as a `str`; several people with no `actor`; an `actor` beside an `authority`; an unlawful principal id | `ValidationError`, one error of kind `vfs.invalid` |
 | a session that is being removed, or records that cannot be reached | `VFSError`, one error of kind `vfs.unavailable` |
-| an `id` that is not one lawful path segment, that normalisation would change, over 255 UTF-8 bytes, `.vfs` or `.agents` | `ValidationError`, one error of kind `vfs.invalid` |
+| an `id` that is not one lawful path segment, that normalisation would change, over 255 UTF-8 bytes, or `.vfs` | `ValidationError`, one error of kind `vfs.invalid` |
 
 ## Attributes
 

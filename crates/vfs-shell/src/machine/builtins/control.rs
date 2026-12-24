@@ -371,14 +371,14 @@ pub(super) async fn shopt(sh: &mut Shell, args: &[String]) -> Status {
 // type, command, wait
 // ---------------------------------------------------------------------------
 
-/// `type`: a keyword, a function or a builtin, and a builtin is either bash's
-/// own or a name the line's table runs, at no path. `-p` prints only a file
-/// and `-P` counts only a file, and no command word of the shell is one. As in
-/// bash, the last of `-t`, `-p` and `-P` decides what is printed, and `-P` holds.
+/// `type`: a keyword, a function, a builtin, or a runnable file on `PATH` (or at a slash path).
+/// `-p` prints only a file's path (nothing and status 0 for a keyword/function/builtin) and `-P`
+/// looks only for a file on `PATH`. As in bash, the last of `-t`, `-p` and `-P` decides what is
+/// printed, and `-P` holds.
 pub(super) async fn type_builtin(sh: &mut Shell, args: &[String]) -> Status {
     let mut terse = false;
     let mut all = false;
-    let mut quiet = false;
+    let mut path_only = false;
     let mut path_forced = false;
     let mut no_functions = false;
     let mut names = Vec::new();
@@ -403,10 +403,10 @@ pub(super) async fn type_builtin(sh: &mut Shell, args: &[String]) -> Status {
         }
         for letter in letters.chars() {
             match letter {
-                't' => (terse, quiet) = (true, false),
+                't' => (terse, path_only) = (true, false),
                 'a' => all = true,
-                'p' => (terse, quiet) = (false, true),
-                'P' => (terse, quiet, path_forced) = (false, true, true),
+                'p' => (terse, path_only) = (false, true),
+                'P' => (terse, path_only, path_forced) = (false, true, true),
                 'f' => no_functions = true,
                 other => {
                     err(sh, "type", &format!("-{other}: invalid option")).await?;
@@ -421,7 +421,7 @@ pub(super) async fn type_builtin(sh: &mut Shell, args: &[String]) -> Status {
     for name in names {
         let mut found = false;
         if KEYWORDS.contains(&name.as_str()) && !path_forced {
-            if !quiet {
+            if !path_only {
                 out(
                     sh,
                     &if terse {
@@ -441,7 +441,7 @@ pub(super) async fn type_builtin(sh: &mut Shell, args: &[String]) -> Status {
             && !path_forced
             && !no_functions
         {
-            if !quiet {
+            if !path_only {
                 let text = if terse {
                     "function\n".to_owned()
                 } else {
@@ -458,7 +458,7 @@ pub(super) async fn type_builtin(sh: &mut Shell, args: &[String]) -> Status {
             }
         }
         if is_shell_builtin(sh, &name) && !path_forced {
-            if !quiet {
+            if !path_only {
                 out(
                     sh,
                     &if terse {
@@ -470,11 +470,37 @@ pub(super) async fn type_builtin(sh: &mut Shell, args: &[String]) -> Status {
                 .await?;
             }
             found = true;
+            if !all {
+                continue;
+            }
+        }
+        let (files, refused) = match lookup_all_runnable(sh, &name, false).await? {
+            Runnable::Found(files) => (files, None),
+            Runnable::Refused(words) => (Vec::new(), Some(words)),
+        };
+        let to_print = if all {
+            files
+        } else {
+            files.into_iter().take(1).collect()
+        };
+        for file in to_print {
+            let line = if terse {
+                "file\n".to_owned()
+            } else if path_only {
+                format!("{file}\n")
+            } else {
+                format!("{name} is {file}\n")
+            };
+            out(sh, &line).await?;
+            found = true;
+        }
+        // A lookup that could not finish is said in every form, and answers what a miss answers.
+        if let Some(words) = refused {
+            err(sh, "type", &format!("{name}: {words}")).await?;
+        } else if !found && !terse && !path_only {
+            err(sh, "type", &format!("{name}: not found")).await?;
         }
         if !found {
-            if !terse && !quiet {
-                err(sh, "type", &format!("{name}: not found")).await?;
-            }
             status = 1;
         }
     }
@@ -486,10 +512,12 @@ pub(super) async fn command(ctx: &Ctx<'_>, sh: &mut Shell, args: &[String]) -> S
         return Ok(2);
     };
     let mut describe = None;
+    let mut use_default_path = false;
     for flag in &flags {
         match flag.as_str() {
             "-v" => describe = Some(false),
             "-V" => describe = Some(true),
+            "-p" => use_default_path = true,
             _ => {}
         }
     }
@@ -522,10 +550,20 @@ pub(super) async fn command(ctx: &Ctx<'_>, sh: &mut Shell, args: &[String]) -> S
                     format!("{name}\n")
                 }
             } else {
-                if verbose {
-                    err(sh, "command", &format!("{name}: not found")).await?;
+                match lookup_first_runnable(sh, name, use_default_path).await? {
+                    Runnable::Found(Some(path)) if verbose => format!("{name} is {path}\n"),
+                    Runnable::Found(Some(path)) => format!("{path}\n"),
+                    Runnable::Found(None) => {
+                        if verbose {
+                            err(sh, "command", &format!("{name}: not found")).await?;
+                        }
+                        continue;
+                    }
+                    Runnable::Refused(words) => {
+                        err(sh, "command", &format!("{name}: {words}")).await?;
+                        continue;
+                    }
                 }
-                continue;
             };
             found = true;
             out(sh, &line).await?;
@@ -536,11 +574,14 @@ pub(super) async fn command(ctx: &Ctx<'_>, sh: &mut Shell, args: &[String]) -> S
     let Some(name) = rest.first().cloned() else {
         return Ok(0);
     };
+    if sh.refused_builtins.contains(&name) {
+        return run_refused_builtin(ctx, sh, &name, rest).await;
+    }
     if is_builtin(&name) {
         let args = rest.iter().map(|w| Expanded::Field(w.clone())).collect();
         return Box::pin(run(ctx, sh, &name, rest, args)).await;
     }
-    run_program(ctx, sh, &name, rest).await
+    run_program_with_path(ctx, sh, &name, rest, use_default_path).await
 }
 
 pub(super) async fn wait(sh: &mut Shell, args: &[String]) -> Status {

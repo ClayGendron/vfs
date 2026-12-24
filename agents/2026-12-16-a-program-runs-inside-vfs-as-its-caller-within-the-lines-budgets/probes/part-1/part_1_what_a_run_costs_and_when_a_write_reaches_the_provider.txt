@@ -1,0 +1,59 @@
+== A. the first and second run in one process
+--- first run: print
+exit 0 trapped None wall 0.23s (research only)
+stdout b'1\n'
+stderr b''
+provider saw []
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} refused ()
+stats {'compiled': 0, 'loaded': 1, 'written': 0, 'snapshots_made': 0, 'snapshots_restored': 0, 'sessions_open': 0, 'tool_threads_running': 0}
+--- second run: print
+exit 0 trapped None wall 0.07s (research only)
+stdout b'2\n'
+stderr b''
+provider saw []
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} refused ()
+stats {'compiled': 0, 'loaded': 1, 'written': 0, 'snapshots_made': 0, 'snapshots_restored': 0, 'sessions_open': 0, 'tool_threads_running': 0}
+== B. pandas over a mounted file
+--- pandas read_csv
+exit 0 trapped None wall 1.13s (research only)
+stdout b'6\n'
+stderr b''
+provider saw [('read', '/d.csv')]
+files.calls {'stat': 0, 'list': 0, 'read': 1, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} refused ()
+stats {'compiled': 0, 'loaded': 1, 'written': 0, 'snapshots_made': 0, 'snapshots_restored': 0, 'sessions_open': 0, 'tool_threads_running': 0}
+== C. when a write reaches the provider
+--- a missing file
+exit 1 trapped None wall 0.09s (research only)
+stdout b''
+stderr b'Traceback (most recent call last):\n  File "<string>", line 1, in <module>\n    open(\'/w/nope.txt\').read()\n    ~~~~^^^^^^^^^^^^^^^\nOSError: [Errno 29] I/O error: \'/w/nope.txt\'\n'
+provider saw [('read', '/nope.txt')]
+files.calls {'stat': 0, 'list': 0, 'read': 1, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} refused ()
+stats {'compiled': 0, 'loaded': 1, 'written': 0, 'snapshots_made': 0, 'snapshots_restored': 0, 'sessions_open': 0, 'tool_threads_running': 0}
+--- write, read back, exit 0
+exit 0 trapped None wall 0.06s (research only)
+stdout b'guest read back x\ndone\n'
+stderr b''
+provider saw [('write', '/o.txt 0 bytes'), ('write', '/o.txt 1 bytes'), ('read', '/o.txt')]
+files.calls {'stat': 0, 'list': 0, 'read': 1, 'write': 2, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} refused ()
+stats {'compiled': 0, 'loaded': 1, 'written': 0, 'snapshots_made': 0, 'snapshots_restored': 0, 'sessions_open': 0, 'tool_threads_running': 0}
+--- write then exit 3
+exit 3 trapped None wall 0.06s (research only)
+stdout b''
+stderr b''
+provider saw [('write', '/o.txt 0 bytes'), ('write', '/o.txt 1 bytes')]
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 2, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} refused ()
+stats {'compiled': 0, 'loaded': 1, 'written': 0, 'snapshots_made': 0, 'snapshots_restored': 0, 'sessions_open': 0, 'tool_threads_running': 0}
+--- write then trap on fuel
+exit None trapped out of fuel wall 0.20s (research only)
+stdout b''
+stderr b''
+provider saw [('write', '/o.txt 0 bytes'), ('write', '/o.txt 1 bytes')]
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 2, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} refused ()
+stats {'compiled': 0, 'loaded': 1, 'written': 0, 'snapshots_made': 0, 'snapshots_restored': 0, 'sessions_open': 0, 'tool_threads_running': 0}
+--- overwrite a file read first, exit 0
+exit 0 trapped None wall 0.06s (research only)
+stdout b''
+stderr b''
+provider saw [('read', '/d.csv'), ('write', '/d.csv 0 bytes'), ('write', '/d.csv 16 bytes')]
+files.calls {'stat': 0, 'list': 0, 'read': 1, 'write': 2, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} refused ()
+stats {'compiled': 0, 'loaded': 1, 'written': 0, 'snapshots_made': 0, 'snapshots_restored': 0, 'sessions_open': 0, 'tool_threads_running': 0}

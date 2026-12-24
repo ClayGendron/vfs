@@ -1,0 +1,9 @@
+== the pinned sources
+all 30 files OK
+patching file main.c
+patching file compile.c
+== the module built
+built   9ddb490073d5fd793d1e513e5d2db2d66390efb91142a61e34d26af249415938
+pinned  9ddb490073d5fd793d1e513e5d2db2d66390efb91142a61e34d26af249415938
+size 131147 bytes
+== a store holding it alone: /tmp/claude-0/s/996450330415/scratchpad/sedart

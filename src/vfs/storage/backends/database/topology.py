@@ -828,6 +828,7 @@ async def _execute_move(
             path=str(dest),
             ext=dest.ext,
             everyone_level=label_of(postures, str(dest)),
+            tool=False,
             version=entry.c.version + 1,
             updated_at=call.now,
         )
@@ -895,14 +896,15 @@ async def _apply_rewrites(
     Nothing observable on a descendant changed, and one directory move
     must not flood the dirty overlay. Each row's everyone level is
     rewritten from *postures* — the destination's posture — in the same
-    statement as its path.
+    statement as its path, and its tool mark is cleared there: a moved
+    row is no longer at the path a tool is registered at.
     """
     if not rows:
         return
     stmt = (
         update(entry)
         .where(entry.c.entry_id == bindparam("b_id"))
-        .values(path=bindparam("b_path"), everyone_level=bindparam("b_level"))
+        .values(path=bindparam("b_path"), everyone_level=bindparam("b_level"), tool=False)
     )
     params = [
         {"b_id": row["b_id"], "b_path": row["b_path"], "b_level": label_of(postures, row["b_path"])} for row in rows

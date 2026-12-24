@@ -21,6 +21,7 @@ use shell::specs;
 const BASH: &[&str] = &[
     ":",
     "[",
+    "bash",
     "break",
     "builtin",
     "caller",
@@ -48,6 +49,7 @@ const BASH: &[&str] = &[
     "readonly",
     "return",
     "set",
+    "sh",
     "shift",
     "shopt",
     "test",

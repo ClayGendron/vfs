@@ -10,15 +10,19 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from vfs import AsyncVirtualFileSystem
+from vfs import AsyncVirtualFileSystem, Decision, StatStep, base, policy
 from vfs.authority import Authority, Principal
 from vfs.exceptions import ValidationError, exception_for_kind
+from vfs.models import EntryRow
 from vfs.native import extension
 from vfs.paths import Path
+from vfs.programs.store import PROGRAM_WORDS
+from vfs.programs.words import served_words
 from vfs.result_errors import KIND_CONTRACTS, kind_family
-from vfs.results import ErrorKind, Run, classified, refused
+from vfs.results import ErrorKind, Rows, Run, classified, refused
 from vfs.results.kinds import Severity
 from vfs.shell import host as host_module
+from vfs.shell import invocation as invocation_module
 from vfs.shell import run_line
 from vfs.shell.unavailable import UNAVAILABLE_PROGRAMS
 from vfs.storage.backends.memory import InMemoryStorage
@@ -28,6 +32,7 @@ if TYPE_CHECKING:
 
 SYSTEM = Authority.system()
 ADA = Authority.of(Principal("ada"))
+ANON = Authority.anonymous()
 
 THE_FAMILY = [
     ErrorKind.unavailable,
@@ -35,6 +40,7 @@ THE_FAMILY = [
     ErrorKind.schema_mismatch,
     ErrorKind.integrity,
     ErrorKind.in_doubt,
+    ErrorKind.program_unavailable,
     "vfs.unavailable.dns",
 ]
 
@@ -216,7 +222,7 @@ async def test_search_prints_each_warning_of_its_answer_once_and_exits_as_before
         return result.model_copy(update={"errors": [*result.errors, warning, warning]})
 
     monkeypatch.setattr(fs, "search", warned)
-    result = await fs.cli("search note; echo status=$?", authority=ADA)
+    result = await fs.cli("search note /a; echo status=$?", authority=ADA)
     assert result.stdout == "/a/note.md\nstatus=0\n"
     assert result.stderr == f"search: warning: {PENDING}\n"
     assert [e.kind for e in result.errors] == [ErrorKind.unavailable]
@@ -241,6 +247,7 @@ REPORTING = [
     ("edit", "edit", "edit /g/a.md alpha ALPHA"),
     ("mkedge", "mkedge", "mkedge -t links /g/b.md /g/a.md"),
     ("rmedge", "rmedge", "rmedge -t links /g/a.md /g/b.md"),
+    ("skills", "glob", "skills /g"),
 ]
 """Each program whose verb answer passes through ``report``, its verb, and a line that runs it."""
 
@@ -419,39 +426,14 @@ def test_the_syntax_kind_is_a_child_of_invalid() -> None:
 # A program the shell does not run explains itself; trav is traverse
 # ---------------------------------------------------------------------------
 
-# The fifteen of the scope, less `man`, which prints manuals.
-THE_FIFTEEN = [
-    "rev",
-    "comm",
-    "paste",
-    "column",
-    "readlink",
-    "realpath",
-    "ln",
-    "du",
-    "df",
-    "yes",
-    "md5sum",
-    "sha256sum",
-    "base64",
-    "less",
-]
 
-
-async def test_awk_and_the_fifteen_answer_127_and_awk_names_its_substitutes() -> None:
-    fs = AsyncVirtualFileSystem()
-    names = ["awk", *THE_FIFTEEN]
-    result = await fs.cli("; ".join(f"{name} x; echo $?" for name in names), authority=ADA)
-    assert result.stdout == "127\n" * len(names)
-    awk = result.stderr.splitlines()[0]
-    assert awk.startswith("bash: line 1: awk: command not found; ")
-    assert all(word in awk for word in ("cut", "sed", "while read"))
-    assert len(result.stderr.splitlines()) == len(names)
-
-
-def test_rg_is_not_found_and_names_grep_r_which_searches_through_the_index() -> None:
-    assert UNAVAILABLE_PROGRAMS["rg"] == "command not found; use grep -r, which searches a tree through the index"
-    assert host_module.UNKNOWN_PROGRAMS["rg"] == UNAVAILABLE_PROGRAMS["rg"]
+async def test_no_served_word_has_a_hint() -> None:
+    """Guards "not a program in this shell" printed for a word that another host serves."""
+    words = served_words(frozenset(PROGRAM_WORDS.values()))
+    assert not words.keys() & host_module.UNKNOWN_PROGRAMS.keys()
+    result = await AsyncVirtualFileSystem().cli("; ".join(f"{word} x" for word in words), authority=ADA)
+    assert result.stderr.splitlines() == [f"bash: line 1: {word}: command not found" for word in words]
+    assert (result.exit_code, result.errors) == (127, [])
 
 
 async def test_each_unavailable_program_prints_its_hint_and_leaves_one_warning() -> None:
@@ -562,3 +544,327 @@ async def test_a_program_that_says_nothing_of_another_folder_is_told_nothing() -
     asked = await session.cli("test -e /tmp/ada/d/notes.txt; echo $?")
 
     assert (asked.stdout, asked.stderr) == ("1\n", "")
+
+
+# ---------------------------------------------------------------------------
+# A refused stat is a warning of the line and is never read as absence
+# ---------------------------------------------------------------------------
+
+
+class _RefusingStatStorage(InMemoryStorage):
+    """In-memory storage that refuses ``stat`` (and optionally ``ls``) on selected mount-relative paths."""
+
+    def __init__(
+        self,
+        *,
+        kind: ErrorKind,
+        refuse_paths: frozenset[str] | None = None,
+        with_path: bool = True,
+        refuse_ls: bool = False,
+    ) -> None:
+        super().__init__()
+        self.active = False
+        self._kind = kind
+        self._refuse_paths = refuse_paths
+        self._with_path = with_path
+        self._refuse_ls = refuse_ls
+
+    async def stat(self, *args: Any, **kwargs: Any) -> Rows[EntryRow]:
+        if self.active:
+            path = kwargs.get("path")
+            paths = kwargs.get("paths")
+            asked = [path] if path is not None else list(paths or ())
+            if self._refuse_paths is None or any(str(p) in self._refuse_paths for p in asked):
+                target = (asked[0] if asked else None) if self._with_path else None
+                return refused(
+                    "stat",
+                    classified(self._kind, target, detail="storage refused stat"),
+                    answer=Rows[EntryRow],
+                )
+        return await super().stat(*args, **kwargs)
+
+    async def ls(self, *args: Any, **kwargs: Any) -> Rows[EntryRow]:
+        if self.active and self._refuse_ls:
+            path = kwargs.get("path")
+            target = path if self._with_path else None
+            return refused(
+                "ls",
+                classified(self._kind, target, detail="storage refused ls"),
+                answer=Rows[EntryRow],
+            )
+        return await super().ls(*args, **kwargs)
+
+
+async def _work_fs_with_refused_stat(
+    kind: ErrorKind,
+    *,
+    refuse_paths: frozenset[str] | None = frozenset({"/f.txt"}),
+    with_path: bool = True,
+    refuse_ls: bool = False,
+) -> tuple[AsyncVirtualFileSystem, _RefusingStatStorage]:
+    fs = await _granted()
+    storage = _RefusingStatStorage(kind=kind, refuse_paths=refuse_paths, with_path=with_path, refuse_ls=refuse_ls)
+    await fs.add_mount(storage, "/work", authority=SYSTEM)
+    assert (await fs.write(path="/work/f.txt", content="alpha\n", parents=True, authority=SYSTEM)).success
+    assert (await fs.write(path="/work/sub/nested.txt", content="beta\n", parents=True, authority=SYSTEM)).success
+    assert (await fs.mkdir("/other", authority=SYSTEM)).success
+    assert (await fs.grant("/work", "ada", "read_write", authority=SYSTEM)).success
+    storage.active = True
+    return fs, storage
+
+
+async def test_a_refused_stat_is_a_warning_of_the_line() -> None:
+    line = "[ -e /work/f.txt ] || echo first-run"
+
+    # Storage double refusing stat for unavailable, timeout, and budget_exhausted.
+    for kind in (ErrorKind.unavailable, ErrorKind.timeout, ErrorKind.budget_exhausted):
+        fs, _ = await _work_fs_with_refused_stat(kind)
+        run = await fs.cli(line, authority=ADA)
+        assert (run.exit_code, run.stdout, run.stderr) == (0, "first-run\n", ""), kind
+        assert [(e.kind, e.severity) for e in run.errors] == [(kind, Severity.warning)], kind
+
+    # Real zero-hop exhaustion carrying path=None.
+    fs_hop = await _granted()
+    assert (await fs_hop.write(path="/work/f.txt", content="alpha\n", parents=True, authority=SYSTEM)).success
+    token = base._hop_budget.set(0)
+    try:
+        run_hop = await fs_hop.cli(line, authority=ADA)
+    finally:
+        base._hop_budget.reset(token)
+    assert (run_hop.exit_code, run_hop.stdout, run_hop.stderr) == (0, "first-run\n", "")
+    assert [(e.kind, e.severity, e.path) for e in run_hop.errors] == [
+        (ErrorKind.budget_exhausted, Severity.warning, None)
+    ]
+
+    # @policy denying stat -> vfs.permission_denied.policy warning.
+    fs_pol = await _granted()
+    assert (await fs_pol.write(path="/work/f.txt", content="alpha\n", parents=True, authority=SYSTEM)).success
+
+    @policy
+    async def deny_stat(step: StatStep) -> Decision:
+        if str(step.path) == "/work/f.txt":
+            return Decision.deny("stat denied by policy")
+        return Decision.allow()
+
+    fs_pol.add_policy(deny_stat)
+    run_pol = await fs_pol.cli(line, authority=ADA)
+    assert (run_pol.exit_code, run_pol.stdout, run_pol.stderr) == (0, "first-run\n", "")
+    assert [(e.kind, e.severity) for e in run_pol.errors] == [(ErrorKind.policy_denied, Severity.warning)]
+
+    # Anonymous caller on a closed posture -> vfs.unauthenticated warning.
+    fs_posture = AsyncVirtualFileSystem()
+    assert (await fs_posture.write(path="/work/f.txt", content="alpha\n", parents=True, authority=SYSTEM)).success
+    assert (await fs_posture.set_posture("/work", "none", authority=SYSTEM)).success
+    run_anon = await fs_posture.cli(line, authority=ANON)
+    assert (run_anon.exit_code, run_anon.stdout, run_anon.stderr) == (0, "first-run\n", "")
+    assert [(e.kind, e.severity) for e in run_anon.errors] == [(ErrorKind.unauthenticated, Severity.warning)]
+
+    # Lookup misses stay silent with no warning in Run.errors:
+    # named caller beneath a none posture (hidden -> not_found).
+    run_hidden = await fs_posture.cli(line, authority=ADA)
+    assert (run_hidden.exit_code, run_hidden.stdout, run_hidden.stderr) == (0, "first-run\n", "")
+    assert run_hidden.errors == []
+
+    # Absent path (vfs.not_found), through a non-directory (vfs.wrong_kind), meta path (vfs.invalid with path),
+    # control character and overlong path (vfs.invalid with path=None).
+    fs_miss = await _granted()
+    assert (await fs_miss.write(path="/work/f.txt", content="alpha\n", parents=True, authority=SYSTEM)).success
+    long_path = "/" + "a" * 5000
+    for miss_line in (
+        "[ -e /work/absent.txt ] || echo first-run",
+        "[ -e /work/f.txt/child ] || echo first-run",
+        "[ -e /.vfs/x ] || echo first-run",
+        "[ -e $'/work/\x01bad' ] || echo first-run",
+        f"[ -e {long_path} ] || echo first-run",
+    ):
+        run_miss = await fs_miss.cli(miss_line, authority=ADA)
+        assert (run_miss.exit_code, run_miss.stdout, run_miss.stderr) == (0, "first-run\n", ""), miss_line
+        assert run_miss.errors == [], miss_line
+
+
+async def test_test_builtins_stay_silent_status_1_on_refused_stat() -> None:
+    forms = ("[ -e {target} ]", "test -e {target}", "[[ -e {target} ]]")
+
+    for kind in (ErrorKind.unavailable, ErrorKind.timeout, ErrorKind.budget_exhausted):
+        fs, _ = await _work_fs_with_refused_stat(kind)
+        for form in forms:
+            run = await fs.cli(form.format(target="/work/f.txt"), authority=ADA)
+            assert (run.exit_code, run.stdout, run.stderr) == (1, "", ""), (kind, form)
+            assert [(e.kind, e.severity) for e in run.errors] == [(kind, Severity.warning)], (kind, form)
+
+    fs_pol = await _granted()
+    assert (await fs_pol.write(path="/work/f.txt", content="alpha\n", parents=True, authority=SYSTEM)).success
+
+    @policy
+    async def deny_stat(step: StatStep) -> Decision:
+        if str(step.path) == "/work/f.txt":
+            return Decision.deny("stat denied by policy")
+        return Decision.allow()
+
+    fs_pol.add_policy(deny_stat)
+    for form in forms:
+        run_pol = await fs_pol.cli(form.format(target="/work/f.txt"), authority=ADA)
+        assert (run_pol.exit_code, run_pol.stdout, run_pol.stderr) == (1, "", ""), form
+        assert [(e.kind, e.severity) for e in run_pol.errors] == [(ErrorKind.policy_denied, Severity.warning)], form
+
+    fs_posture = AsyncVirtualFileSystem()
+    assert (await fs_posture.write(path="/work/f.txt", content="alpha\n", parents=True, authority=SYSTEM)).success
+    assert (await fs_posture.set_posture("/work", "none", authority=SYSTEM)).success
+    for form in forms:
+        run_anon = await fs_posture.cli(form.format(target="/work/f.txt"), authority=ANON)
+        assert (run_anon.exit_code, run_anon.stdout, run_anon.stderr) == (1, "", ""), form
+        assert [(e.kind, e.severity) for e in run_anon.errors] == [(ErrorKind.unauthenticated, Severity.warning)], form
+
+    fs_miss = await _granted()
+    assert (await fs_miss.write(path="/work/f.txt", content="alpha\n", parents=True, authority=SYSTEM)).success
+    for target in ("/work/absent.txt", "/work/f.txt/child", "/.vfs/x", "/" + "a" * 5000):
+        for form in forms:
+            run_miss = await fs_miss.cli(form.format(target=target), authority=ADA)
+            assert (run_miss.exit_code, run_miss.stdout, run_miss.stderr) == (1, "", ""), (target, form)
+            assert run_miss.errors == [], (target, form)
+
+
+async def test_commands_print_the_words_of_the_stat_refusal() -> None:
+    cases = (
+        (ErrorKind.unavailable, "Input/output error", ErrorKind.unavailable),
+        (ErrorKind.permission_denied, "Permission denied", ErrorKind.policy_denied),
+        (ErrorKind.timeout, "Connection timed out", ErrorKind.timeout),
+        (ErrorKind.budget_exhausted, "Resource temporarily unavailable", ErrorKind.budget_exhausted),
+    )
+    commands = (
+        "ls /work/f.txt",
+        "cd /work/f.txt",
+        "stat /work/f.txt",
+        "date -r /work/f.txt",
+        "chmod u+r /work/f.txt",
+        "cp /work/f.txt /other/out.txt",
+        "mv /work/f.txt /other/out.txt",
+        "touch -c /work/f.txt",
+        "grep alpha /work/f.txt",
+        "find /other -newer /work/f.txt",
+        "find /work -size +0c",
+        "grep -r alpha /work/f.txt",
+        "find /work/f.txt",
+        "echo x > /work/f.txt",
+    )
+
+    for storage_kind, errno_text, expected_kind in cases:
+        if storage_kind == ErrorKind.permission_denied:
+            fs = await _granted()
+            assert (await fs.write(path="/work/f.txt", content="alpha\n", parents=True, authority=SYSTEM)).success
+            assert (await fs.mkdir("/other", authority=SYSTEM)).success
+
+            @policy
+            async def deny_f(step: StatStep) -> Decision:
+                targets = (step.path,) if step.path is not None else (step.paths or ())
+                if any(str(p) == "/work/f.txt" for p in targets):
+                    return Decision.deny("stat blocked")
+                return Decision.allow()
+
+            fs.add_policy(deny_f)
+        else:
+            fs, _ = await _work_fs_with_refused_stat(storage_kind)
+
+        for command in commands:
+            run = await fs.cli(command, authority=ADA)
+            expected_phrase = (
+                "Operation not permitted"
+                if command.startswith("chmod ") and storage_kind == ErrorKind.permission_denied
+                else errno_text
+            )
+            assert run.exit_code != 0, (storage_kind, command, run.stderr)
+            assert expected_phrase in run.stderr, (storage_kind, command, run.stderr)
+            assert "No such file or directory" not in run.stderr, (storage_kind, command, run.stderr)
+            assert "Invalid argument" not in run.stderr, (storage_kind, command, run.stderr)
+            assert [(e.kind, e.severity) for e in run.errors] == [(expected_kind, Severity.warning)], (
+                storage_kind,
+                command,
+                run.errors,
+            )
+
+        # file prints cannot open with the refusal wording on stdout, exits 0, and keeps the warning.
+        run_file = await fs.cli("file /work/f.txt", authority=ADA)
+        assert (run_file.exit_code, run_file.stderr) == (0, ""), (storage_kind, run_file)
+        assert f"cannot open `/work/f.txt' ({errno_text})" in run_file.stdout, (storage_kind, run_file.stdout)
+        assert [(e.kind, e.severity) for e in run_file.errors] == [(expected_kind, Severity.warning)]
+
+        # tree prints [error opening dir] and exits 2 with the warning kept.
+        run_tree = await fs.cli("tree /work/f.txt", authority=ADA)
+        assert run_tree.exit_code == 2 and "[error opening dir]" in run_tree.stdout, (storage_kind, run_tree)
+        assert [(e.kind, e.severity) for e in run_tree.errors] == [(expected_kind, Severity.warning)]
+
+    # Host-served grep -r with path=None batch stat refusal reports the refusal wording and keeps the warning.
+    fs_batch, _ = await _work_fs_with_refused_stat(ErrorKind.budget_exhausted, with_path=False)
+    run_grep_batch = await fs_batch.cli("grep -r alpha /work/f.txt", authority=ADA)
+    assert run_grep_batch.exit_code == 2
+    assert "Resource temporarily unavailable" in run_grep_batch.stderr
+    assert [(e.kind, e.severity) for e in run_grep_batch.errors] == [(ErrorKind.budget_exhausted, Severity.warning)]
+
+    # Host-served grep -r and find report Not a directory on vfs.wrong_kind without recording a warning.
+    fs_plain = await _granted()
+    assert (await fs_plain.write(path="/work/f.txt", content="alpha\n", parents=True, authority=SYSTEM)).success
+    for line in ("grep -r alpha /work/f.txt/child", "find /work/f.txt/child"):
+        run_notdir = await fs_plain.cli(line, authority=ADA)
+        assert run_notdir.exit_code != 0 and "Not a directory" in run_notdir.stderr, (line, run_notdir)
+        assert run_notdir.errors == [], (line, run_notdir.errors)
+
+    # ls -la with a refused parent stat falls back to unshown (d--x--x--x, no r/w) on .. and records the warning.
+    fs_parent, _ = await _work_fs_with_refused_stat(ErrorKind.unavailable, refuse_paths=frozenset({"/"}))
+    run_ls = await fs_parent.cli("ls -la /work/sub", authority=ADA)
+    assert run_ls.exit_code == 0 and run_ls.stderr == "", run_ls
+    assert "d--x--x--x directory .." in run_ls.stdout, run_ls.stdout
+    assert "drwxrwxrwx directory .." not in run_ls.stdout, run_ls.stdout
+    assert [(e.kind, e.severity) for e in run_ls.errors] == [(ErrorKind.unavailable, Severity.warning)]
+
+    # cat and sed fall through to read when stat fails, keeping the stat warning.
+    fs_read, _ = await _work_fs_with_refused_stat(ErrorKind.unavailable)
+    run_cat = await fs_read.cli("cat /work/f.txt", authority=ADA)
+    assert (run_cat.exit_code, run_cat.stdout, run_cat.stderr) == (0, "alpha\n", "")
+    assert [(e.kind, e.severity) for e in run_cat.errors] == [(ErrorKind.unavailable, Severity.warning)]
+    run_sed = await fs_read.cli("sed 's/alpha/ALPHA/' /work/f.txt", authority=ADA)
+    assert (run_sed.exit_code, run_sed.stdout, run_sed.stderr) == (0, "ALPHA\n", "")
+    assert [(e.kind, e.severity) for e in run_sed.errors] == [(ErrorKind.unavailable, Severity.warning)]
+
+    # cd with CDPATH skips absent entries and fails immediately on a refused stat.
+    fs_cdpath, _ = await _work_fs_with_refused_stat(ErrorKind.timeout, refuse_paths=frozenset({"/sub"}))
+    run_cdpath = await fs_cdpath.cli("CDPATH=/other:/work cd sub", authority=ADA)
+    assert run_cdpath.exit_code == 1
+    assert "Connection timed out" in run_cdpath.stderr
+    assert [(e.kind, e.severity) for e in run_cdpath.errors] == [(ErrorKind.timeout, Severity.warning)]
+
+
+def test_reason_keeps_detail_for_timeout_budget_and_truncation() -> None:
+    assert invocation_module.host_error_code(ErrorKind.truncated) == "invalid"
+    assert invocation_module.host_error_message(ErrorKind.truncated) == "Invalid argument"
+    assert invocation_module.host_error_code(ErrorKind.timeout) == "timed_out"
+    assert invocation_module.host_error_message(ErrorKind.timeout) == "Connection timed out"
+    assert invocation_module.host_error_code(ErrorKind.budget_exhausted) == "temporarily_unavailable"
+    assert invocation_module.host_error_message(ErrorKind.budget_exhausted) == "Resource temporarily unavailable"
+    assert invocation_module.host_error_code(ErrorKind.authority_budget) == "temporarily_unavailable"
+    assert invocation_module.host_error_message(ErrorKind.authority_budget) == "Resource temporarily unavailable"
+
+    timeout_fact = classified(ErrorKind.timeout, Path("/bin/fail_deadline"), detail="deadline passed")
+    budget_fact = classified(ErrorKind.budget_exhausted, Path("/big.sh"), detail="exec depth exceeded the budget of 16")
+    truncated_fact = classified(ErrorKind.truncated, Path("/work"), detail="at the wall-time budget")
+    assert invocation_module.reason(timeout_fact) == "deadline passed"
+    assert invocation_module.reason(budget_fact) == "exec depth exceeded the budget of 16"
+    assert invocation_module.reason(truncated_fact) == "the answer is incomplete: at the wall-time budget"
+
+
+async def test_glob_with_refused_stat_stays_unexpanded_with_warning() -> None:
+    # Refused ls leaves the glob literal with the warning kept.
+    fs_ls, _ = await _work_fs_with_refused_stat(ErrorKind.unavailable, refuse_paths=frozenset(), refuse_ls=True)
+    run_ls = await fs_ls.cli("echo /work/*.txt", authority=ADA)
+    assert (run_ls.exit_code, run_ls.stdout, run_ls.stderr) == (0, "/work/*.txt\n", "")
+    assert [(e.kind, e.severity) for e in run_ls.errors] == [(ErrorKind.unavailable, Severity.warning)]
+
+    # Refused stat on a literal final segment (exists) or trailing slash (is_dir) stays literal with warning kept.
+    fs_exists, _ = await _work_fs_with_refused_stat(ErrorKind.timeout, refuse_paths=frozenset({"/sub/nested.txt"}))
+    run_exists = await fs_exists.cli("echo /work/*/nested.txt", authority=ADA)
+    assert (run_exists.exit_code, run_exists.stdout, run_exists.stderr) == (0, "/work/*/nested.txt\n", "")
+    assert [(e.kind, e.severity) for e in run_exists.errors] == [(ErrorKind.timeout, Severity.warning)]
+
+    fs_dir, _ = await _work_fs_with_refused_stat(ErrorKind.budget_exhausted, refuse_paths=frozenset({"/sub"}))
+    run_dir = await fs_dir.cli("echo /work/s*/", authority=ADA)
+    assert (run_dir.exit_code, run_dir.stdout, run_dir.stderr) == (0, "/work/s*/\n", "")
+    assert [(e.kind, e.severity) for e in run_dir.errors] == [(ErrorKind.budget_exhausted, Severity.warning)]

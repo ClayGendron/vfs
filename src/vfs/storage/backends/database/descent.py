@@ -45,11 +45,12 @@ applies.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar, cast
 
 from sqlalchemy import BigInteger, and_, bindparam, column, literal_column, not_, or_, select, true, values
 
 from vfs.paths import (
+    HOME_ROOT,
     MAX_PATH_LENGTH,
     METADATA_ROOT,
     ROOT,
@@ -64,6 +65,7 @@ from vfs.results import ErrorKind, ResultError, classified, wrong_kind
 from vfs.results.kinds import DELETED_AT_KEY, TRASH_PATH_KEY, TRASHED_KEY
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import membership
+from vfs.storage.protocol import TOOL_HEADS
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -87,6 +89,31 @@ LIKE_ESCAPE: Final = "\\"
 
 Side = Literal["live", "newest_deleted"]
 """The side of a lookup by path: the one live row at a path, or the newest deleted row there."""
+
+
+class KeptApart(NamedTuple):
+    """The directories of a root storage that a named caller's retention pass leaves to the system's."""
+
+    folders: bool = False
+    """Whether the storage keeps session folders, beneath ``/tmp``."""
+    homes: bool = False
+    """Whether the storage keeps homes, beneath ``/home``."""
+    tools: bool = False
+    """Whether the storage keeps tools, beneath ``/bin`` and ``/mcp``."""
+
+    def roots(self) -> tuple[str, ...]:
+        """The directories kept, each of whose rows a named caller's retention pass leaves alone."""
+        held = ((TMP_ROOT, self.folders), (HOME_ROOT, self.homes), *((head, self.tools) for head in TOOL_HEADS))
+        return tuple(root for root, kept in held if kept)
+
+
+NOTHING_KEPT: Final = KeptApart()
+"""A storage that keeps none of them, as every mount but a kernel's root is."""
+
+
+ASSUMED_KEY: Final = "vfs_assumed_rows"
+"""Where a proof's read session keeps the live rows it judges as though they stood: ``path → column → value``."""
+
 
 # The trash view's heads as the descent ladder sees them: synthesized
 # directories, never stored rows, so neither is ever the missing component.
@@ -244,21 +271,26 @@ async def rows_by_path(
     """The row on *side* at each of *paths*, merged into a ``path → row`` map.
 
     The live side is chunked ``path IN`` selects with the live term, so a
-    path yields its one live row by the key. The newest deleted side is
-    :func:`newest_deleted`. *columns* must include ``entry.c.path`` — it
-    keys the map. *source* replaces the implicit FROM when the projection
-    joins another table (the content join). Deduplicated and sorted, so
-    no statement grows with batch size and chunk boundaries are
-    deterministic.
+    path yields its one live row by the key, and a row a proof's session
+    assumes stands (:data:`ASSUMED_KEY`) answers where none is stored.
+    The newest deleted side is :func:`newest_deleted`. *columns* must
+    include ``entry.c.path`` — it keys the map. *source* replaces the
+    implicit FROM when the projection joins another table (the content
+    join). Deduplicated and sorted, so no statement grows with batch size
+    and chunk boundaries are deterministic.
     """
     if side == "newest_deleted":
         return await newest_deleted(session, entry, paths, columns, profile, membership_budget, source=source)
     found: dict[str, RowMapping] = {}
-    for chunk in chunked(sorted(set(paths)), membership_budget):
+    wanted = set(paths)
+    for chunk in chunked(sorted(wanted), membership_budget):
         stmt = select(*columns).where(membership(entry.c.path, chunk, profile), tombstone_side(entry, trashed=False))
         if source is not None:
             stmt = stmt.select_from(source)
         found.update({mapping["path"]: mapping for mapping in (await session.execute(stmt)).mappings()})
+    assumed: Mapping[str, Mapping[str, Any]] = session.info.get(ASSUMED_KEY, {})
+    for path in (path for path in assumed if path in wanted and path not in found):
+        found[path] = cast("RowMapping", {column.key: assumed[path].get(column.key) for column in columns})
     return found
 
 
@@ -375,7 +407,18 @@ def outside_tmp(entry: FromClause, profile: DialectProfile, *, keeps_folders: bo
     return [not_(descendants(entry.c.path, TMP_ROOT, profile))] if keeps_folders else []
 
 
-def descendant_filter(entry: Table, root: str, profile: DialectProfile) -> ColumnElement[bool]:
+def outside_kept(entry: FromClause, profile: DialectProfile, kept: KeptApart) -> list[ColumnElement[bool]]:
+    """The terms that leave out ``/tmp``, ``/home`` and the tool heads with every row beneath, one for each kept.
+
+    A named caller's retention pass judges no right per row, so it carries them and destroys
+    nothing a session, a home or a tool head holds, the deleted head itself with what went with
+    it included; the system's pass carries none. Each term compares a path the statement
+    already reads.
+    """
+    return [not_(or_(entry.c.path == root, descendants(entry.c.path, root, profile))) for root in kept.roots()]
+
+
+def descendant_filter(entry: FromClause, root: str, profile: DialectProfile) -> ColumnElement[bool]:
     """Strict descendants of *root*, on the entry table's path."""
     return descendants(entry.c.path, root, profile)
 
@@ -485,32 +528,25 @@ async def classify_unresolved(
     profile: DialectProfile,
     membership_budget: int,
     rows: Mapping[str, RowMapping],
-    gone: Mapping[str, RowMapping],
+    gone: Mapping[str, str],
     targets: Sequence[Path],
     view: Visibility | None,
 ) -> dict[Path, ResultError]:
     """The descent ladder for every target no row answered, walked on the side each addresses.
 
-    *rows* and *gone* are the point fetch of each side. The live side climbs the
+    *rows* is the point fetch of the live side, and *gone* the kind of each
+    path the trash shows the caller among the targets and their ancestors:
+    a deleted row's, or a directory above one. The live side climbs the
     live rows the view shows, and only its refusals ask the deleted side
     for the hint, at a row the view lets the caller list. The trash side
-    climbs the deleted rows it shows — admitted, or a directory on the
-    road to one — keyed at their view addresses beneath the synthesized
+    climbs *gone*, keyed at the view addresses beneath the synthesized
     heads, so the first missing component is named in the caller's own
     coordinates and a hidden row reads as an absent one.
     """
     if not targets:
         return {}
-    if view is None:
-        kinds = {path: row["kind"] for path, row in rows.items()}
-        viewed = {path: row["kind"] for path, row in gone.items()}
-    else:
-        kinds = await view.seen_kinds(session, rows)
-        viewed = {path: row["kind"] for path, row in gone.items() if view.shows(row)}
-        doors = [path for path, row in gone.items() if path not in viewed and row["kind"] == "directory"]
-        if doors:
-            viewed |= dict.fromkeys(await view.road(session, doors, trashed=True), "directory")
-    trash_kinds = _VIEW_HEADS | {TRASH_ROOT + path: kind for path, kind in viewed.items()}
+    kinds = {p: row["kind"] for p, row in rows.items()} if view is None else await view.seen_kinds(session, rows)
+    trash_kinds = _VIEW_HEADS | {TRASH_ROOT + path: kind for path, kind in gone.items()}
     misses = {target: classify_miss(target, trash_kinds) for target in targets if address_of(str(target)).trashed}
     live = [target for target in targets if target not in misses]
     plain = [classify_miss(target, kinds) for target in live]

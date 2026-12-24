@@ -119,8 +119,12 @@ def _check_end_writer(outcome: SqlResult, _run: BuiltRun) -> bool:
     return outcome.rowcounts == (1,)
 
 
+def _check_claims_in_doubt(outcome: SqlResult, _run: BuiltRun) -> bool:
+    return outcome.rows == ()
+
+
 def _check_remove_by_hand(outcome: SqlResult, run: BuiltRun) -> bool:
-    return outcome.rowcounts == (run.primary_subject_count, run.primary_call_count, 1, 1)
+    return outcome.rowcounts == (0, run.primary_subject_count, run.primary_call_count, 1, 1)
 
 
 def _record_pages() -> tuple[PageSpec, ...]:
@@ -130,11 +134,18 @@ def _record_pages() -> tuple[PageSpec, ...]:
         PageSpec(
             name="call-log",
             path=REF_DIR / "call-log.md",
-            tables=(kernel.calls, kernel.call_subjects, kernel.call_writers, kernel.call_losses),
+            tables=(
+                kernel.calls,
+                kernel.call_claims,
+                kernel.call_subjects,
+                kernel.call_writers,
+                kernel.call_losses,
+            ),
             checks={
                 "The slowest verbs, by mean and by longest": _check_slowest_mean_and_max,
                 "The slowest verbs, by percentile": _check_slowest_percentile,
                 "Whether a window is complete": _check_window_complete,
+                "Calls to connected servers still in doubt": _check_claims_in_doubt,
                 "Ending a writer known to be gone": _check_end_writer,
                 "Removing rows by hand": _check_remove_by_hand,
             },

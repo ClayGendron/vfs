@@ -1,0 +1,89 @@
+## windows
+bytes of the database: 10821632
+--- 3 MiB forward, Sketch: exit 0 
+    | 3145728
+    verbs {'read': 3}, file calls 53, refused []
+--- 3 MiB backward, Sketch: exit 0 
+    | 3145728
+    verbs {'read': 49}, file calls 100, refused []
+--- 3.4 MB backward, off the edges, Sketch: exit 0 
+    | 3400000
+    verbs {'read': 53}, file calls 108, refused []
+--- 31 rows by an index, Sketch: exit 0 
+    | 31|4650
+    err b'-- warning: cannot find home directory; cannot read ~/.sqliterc\n'
+    verbs {'stat': 18, 'read': 41}, file calls 83, refused [('read', '/dev/urandom vfs.not_found'), ('stat', '/work/t.db-journal vfs.not_found'), ('stat', '/work/t.db-journal vfs.not_found')]
+--- 3 MiB forward, Amended: exit 0 
+    | 3145728
+    verbs {'read': 3}, file calls 53, refused []
+--- 3 MiB backward, Amended: exit 0 
+    | 3145728
+    verbs {'read': 8}, file calls 100, refused []
+--- 3.4 MB backward, off the edges, Amended: exit 0 
+    | 3400000
+    verbs {'read': 11}, file calls 111, refused []
+--- 31 rows by an index, Amended: exit 0 
+    | 31|4650
+    err b'-- warning: cannot find home directory; cannot read ~/.sqliterc\n'
+    verbs {'stat': 18, 'read': 44}, file calls 83, refused [('read', '/dev/urandom vfs.not_found'), ('stat', '/work/t.db-journal vfs.not_found'), ('stat', '/work/t.db-journal vfs.not_found')]
+--- a short read inside a file, Amended: exit 0 
+    | 28c421d9917d02a82ec01ccf5cf2ecc27b4877cd5548e0db053e4dbcd06b3cf3  /work/lines.txt
+    verbs {'read': 4}, file calls 56, refused []
+--- a short read inside a file, Amended: exit 0 
+    | line 0099999 xxxxxxxxxxxxxxxxxxxx
+    verbs {'read': 4}, file calls 3324, refused []
+--- a short read inside a file, Amended: exit 0 
+    | 100000
+    verbs {'stat': 5, 'read': 5}, file calls 68, refused [('read', '/etc/gitconfig vfs.not_found')]
+--- a short read inside a file, Amended: exit 0 
+    | 100000
+    verbs {'stat': 1, 'read': 4}, file calls 57, refused []
+--- a short read inside a file, Amended: exit 0 
+    | 3400000
+    verbs {'stat': 1, 'read': 5}, file calls 64, refused []
+## the trash
+rows of ls /trash: 607 ['/trash/other/top.txt', '/trash/src', '/trash/src-old/a.py', '/trash/src.txt', '/trash/src/old.py', '/trash/top.txt', '/trash/twice.txt']
+--- python walks /trash, Sketch: exit 0 
+    | 607 names, 606 of them different: ['a.py', 'f00000.txt', 'f00001.txt', 'f00002.txt', 'f00003.txt', 'f00004.txt', 'f00005.txt', 'f00006.txt', 'f00007.txt']
+    | names that answer no stat: 602 | files a walk finds: 608
+    verbs {'stat': 611, 'ls': 7}, file calls 621, refused [('stat', '/trash/f00000.txt vfs.not_found'), ('stat', '/trash/f00001.txt vfs.not_found'), ('stat', '/trash/f00002.txt vfs.not_found')]
+--- python lists /trash, Sketch: exit 0 
+    verbs {'stat': 1, 'ls': 3}, file calls 5, refused []
+--- du /trash, Sketch: exit 1 
+    err b'du: /trash: No such file or directory (os error 44)\n'
+    verbs {'stat': 3, 'ls': 1}, file calls 5, refused [('stat', '/trash/f00000.txt vfs.not_found')]
+--- python walks /trash, Amended: exit 0 
+    | 7 names, 7 of them different: ['deep', 'other', 'src', 'src-old', 'src.txt', 'top.txt', 'twice.txt']
+    | names that answer no stat: 0 | files a walk finds: 607
+    verbs {'stat': 19, 'ls': 11}, file calls 37, refused []
+--- python lists /trash, Amended: exit 0 
+    verbs {'stat': 1, 'ls': 2}, file calls 4, refused []
+--- du /trash, Amended: exit 0 
+    | 631	/trash
+    verbs {'stat': 1226, 'ls': 9}, file calls 1241, refused []
+two names a page: [['deep'], ['other', 'src'], ['src-old', 'src.txt'], ['top.txt'], ['twice.txt']] {'stat': 1, 'ls': 5}
+--- ann, who holds one folder of it, Amended: exit 0 
+    | 1 names, 1 of them different: ['deep']
+    | names that answer no stat: 0 | files a walk finds: 600
+    verbs {'stat': 7, 'ls': 8}, file calls 19, refused []
+## a name no program can open
+--- du of its folder, Amended: exit 1 
+    err b'du: /colon: Invalid argument (os error 28)\n'
+    verbs {'stat': 2, 'ls': 1}, file calls 5, refused []
+--- du of /bin, Amended: exit 1 
+    err b'du: /bin: Invalid argument (os error 28)\n'
+    verbs {'stat': 2, 'ls': 1}, file calls 5, refused []
+read of a path below a device: [('vfs.wrong_kind', None)]
+## the session's stamp after a file changed between two windows
+windows from the guard
+    the second window: <Errno.ESTALE: 72>
+    exec 0 []
+    of the stamps left, those that name the version opened: [False]
+    rows of the session {('read', 's1', 't1'): 2, ('write', 's1', 't1'): 1, ('exec', 's1', 't1'): 1}
+    the session's own write lands: True []
+windows from the file system
+    the second window: <Errno.ESTALE: 72>
+    exec 0 []
+    of the stamps left, those that name the version opened: [True]
+    rows of the session {('read', 's2', 't1'): 2, ('write', 's2', 't1'): 1, ('exec', 's2', 't1'): 1}
+    the session's own write lands: False ['vfs.conflict.changed']

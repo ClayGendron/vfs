@@ -45,11 +45,12 @@ from vfs.authority import ANONYMOUS_NAME, EVERYONE_NAME, Authority, Principal, a
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.models import Entry, EntryRow, GrepHit
 from vfs.models.rows import build_vfs_tables
+from vfs.offload import MEASURE_OFFLOAD_ITEMS
 from vfs.ops import VERB_RUNGS
 from vfs.paths import Path, address_of
 from vfs.pattern_matching import ScopeChannel, composed_pattern
-from vfs.results import ErrorKind, Outcome, Ranking, ResultError, Rows, Severity
-from vfs.storage import ResolvedPair
+from vfs.results import ErrorKind, Outcome, Ranking, ResultError, Rows, Rungs, Severity, classified
+from vfs.storage import HOLDS, RUNGS_AT, ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import addressing as addressing_module
 from vfs.storage.backends.database import backend as backend_module
@@ -57,6 +58,7 @@ from vfs.storage.backends.database import descent as descent_module
 from vfs.storage.backends.database import reads as reads_module
 from vfs.storage.backends.database import rights as rights_module
 from vfs.storage.backends.database import rights_history as rights_history_module
+from vfs.storage.backends.database import rights_reads as rights_reads_module
 from vfs.storage.backends.database import scoped_gate as scoped_gate_module
 from vfs.storage.backends.database.addressing import addressed_by
 from vfs.storage.backends.database.cutoffs import as_utc
@@ -81,6 +83,7 @@ from vfs.storage.backends.database.rights import (
 )
 from vfs.storage.backends.database.seams import installed
 from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.backends.sqlite import SQLiteStorage
 from vfs.storage.grants import (
     LEVEL_RANK,
     GrantLevel,
@@ -769,6 +772,50 @@ async def test_a_cached_resolution_is_sealed_and_joins_without_a_statement(stora
     assert first.at("read").admits("/tmp/ann/s2", None, 0) and first.at("list").admits("/tmp/ann/s2", None, 0)
     assert not first.at("list").admits("/tmp/ann/s1/x", "ann", LEVEL_RANK["read_write"])
     assert isinstance(system, Resolution) and system.whole, "the system authority is not sealed"
+
+
+async def test_a_compile_holds_each_named_subjects_home_where_the_storage_keeps_homes(storage: InMemoryStorage) -> None:
+    # The home rule is a row the compile adds for each named subject: no grant is stored for it.
+    ann, ben = Authority.of(Principal("ann")), Authority.of(Principal("ben"))
+    pair = Authority.on_behalf_of({Principal("ann"), Principal("ben")}, actor=Principal("ann"))
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+    shared = await storage.grant(path=Path("/home/ann/q3"), principal="ben", level="read_write", authority=SYSTEM)
+    assert shared.success
+    host = storage._host
+    cache = RightsCache()
+    args = (host.tables, host.profile, host.membership_budget)
+    async with host.session_factory() as session:
+        held = await resolve_authority(session, *args, ann, cache, keeps_homes=True)
+        statements = recorded(storage)
+        again = await resolve_authority(session, *args, ann, cache, keeps_homes=True)
+        cached_reads = len(statements)
+        unkept = await resolve_authority(session, *args, ann, RightsCache(), keeps_folders=True)
+        anonymous = await resolve_authority(session, *args, Authority.anonymous(), RightsCache(), keeps_homes=True)
+        system = await resolve_authority(session, *args, SYSTEM, RightsCache(), keeps_homes=True)
+        both = await resolve_authority(session, *args, pair, RightsCache(), keeps_homes=True)
+        through = await resolve_authority(
+            session, *args, ann.in_session("/tmp/ann/s1"), RightsCache(), keeps_folders=True, keeps_homes=True
+        )
+        bens = await resolve_authority(session, *args, ben, RightsCache(), keeps_homes=True)
+    assert isinstance(held, Resolution) and again is held, "the second call is served from the cache"
+    assert cached_reads <= 2, "a cached compile reads only its stamps and the relabels in flight"
+    assert held.at("read_write").admits("/home/ann/notes.md", None, 0)
+    assert held.at("read_write").admits("/home/ann", None, 0)
+    assert not held.at("list").admits("/home/ben/notes.md", None, 0)
+    assert not held.at("list").admits("/home", None, 0)
+    assert isinstance(unkept, Resolution) and not unkept.at("list").admits("/home/ann/notes.md", None, 0)
+    assert isinstance(anonymous, Resolution) and not anonymous.at("list").admits("/home/anonymous/x", None, 0)
+    assert isinstance(system, Resolution) and system.whole
+    assert isinstance(both, Resolution)
+    assert not both.at("list").admits("/home/ann/notes.md", None, 0), "a set holds neither member's home"
+    assert not both.at("list").admits("/home/ben/notes.md", None, 0)
+    assert both.at("read_write").admits("/home/ann/q3/made-by-ben.md", "ben", 0), "ann by her home, ben as owner"
+    assert not both.at("list").admits("/home/ann/budget.md", "ann", 0), "ben holds nothing outside the share"
+    assert isinstance(bens, Resolution) and bens.at("read_write").admits("/home/ann/q3/plan.md", None, 0)
+    assert isinstance(through, Resolution)
+    assert through.at("read_write").admits("/home/ann/x", None, 0) and through.at("read_write").admits(
+        "/tmp/ann/s1/x", None, 0
+    )
 
 
 def test_the_memo_holds_eight_folders() -> None:
@@ -2675,6 +2722,302 @@ def _assert_verb_window(
         assert any(k == "sql" and "vfs_relabels" in p for k, p in window), window
         after = events[end + 1 :]
         assert not any(_is_history_insert(k, p) or _is_subjects_write(k, p) for k, p in after), after
+
+
+# ---------------------------------------------------------------------------
+# rungs_at: oracle parity, failure publishing, and offload hops
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("layout", LAYOUTS, ids=["base", "siblings"])
+async def test_rungs_at_agrees_with_the_pointwise_oracle(layout: Layout) -> None:
+    """rungs_at agrees with the pointwise path-only oracle over random worlds in both layouts."""
+    assert rights_module.rung_at(SYSTEM, Resolution.everything(), {}, Path("/.vfs/bin/tool")) == "read_write"
+    forged = Authority.anonymous().in_session("/tmp/anon/s1")
+    sealed_anon = Resolution.everything().sealed_at("/tmp").through("/tmp/anon/s1")
+    assert rights_module.rung_at(forged, sealed_anon, {"/": "none"}, Path("/tmp/anon/s1/file.txt")) == "none"
+    rng = random.Random(73)
+    anon = Authority.anonymous()
+    probes = [
+        Path("/"),
+        *(Path(p) for p in layout.paths),
+        *(Path(p) for p in layout.traps),
+        Path("/.vfs/bin/tool"),
+        Path("/unstored/deep/name"),
+    ]
+    for _ in range(WORLDS // 3):
+        world = random_world(rng, layout)
+        storage = await _replay(world)
+        try:
+            for subjects in SUBJECT_SETS:
+                result = await storage.rungs_at(paths=probes, authority=_authority(subjects))
+                assert result.success is True, (subjects, result.errors)
+                assert result.rungs is not None
+                for path in probes:
+                    assert LEVEL_RANK[result.rungs[path]] == set_rank(world, subjects, str(path), owner_floor=False), (
+                        world,
+                        subjects,
+                        path,
+                    )
+            anon_result = await storage.rungs_at(paths=probes, authority=anon)
+            assert anon_result.success is True, anon_result.errors
+            assert anon_result.rungs is not None
+            for path in probes:
+                assert LEVEL_RANK[anon_result.rungs[path]] == everyone_rank(world, str(path)), (world, path)
+        finally:
+            await storage.close()
+
+
+async def test_rungs_at_publishes_no_mapping_on_failure(
+    storage: InMemoryStorage, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resolution error, mid-chunk driver failure, and unready storage each answer with rungs=None."""
+    assert (await storage.first_touch()).success is True
+    host = storage._host
+
+    # 1. Group nesting past MAX_GROUP_DEPTH fails resolution with authority_budget and rungs=None.
+    chain = ["ann", *(f"group:g{n}" for n in range(12))]
+    async with host.session_factory() as session, session.begin():
+        await begin_as_writer(session)
+        await session.execute(
+            host.tables.memberships.insert(),
+            [
+                {"principal_id": inner, "group_id": outer, "granted_by": "system", "granted_at": datetime.now(UTC)}
+                for inner, outer in pairwise(chain)
+            ],
+        )
+    nested = await storage.rungs_at(paths=[Path("/.vfs/bin/a")], authority=Authority.of(Principal("ann")))
+    assert type(nested) is Rungs and nested.success is False and nested.rungs is None
+    assert nested.ops == (RUNGS_AT,) and nested.errors[0].kind == ErrorKind.authority_budget
+
+    # 2. Classified failure on the second posture chunk drops the first chunk's work and publishes rungs=None.
+    bob = Authority.of(Principal("bob"))
+    assert (await storage.rungs_at(paths=[Path("/.vfs/bin/a")], authority=bob)).success is True
+    monkeypatch.setattr(type(host), "membership_budget", property(lambda _self: 4))
+    posture_calls = 0
+
+    def fail_on_second_chunk(_conn: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        nonlocal posture_calls
+        low = " ".join(statement.lower().split())
+        if low.startswith("select") and "vfs_grants" in low and "path_prefix" in low.partition(" where ")[2]:
+            posture_calls += 1
+            if posture_calls == 2:
+                raise OperationalError(statement, {}, sqlite3.OperationalError("disk I/O error"))
+
+    eng = host.engine.sync_engine
+    event.listen(eng, "before_cursor_execute", fail_on_second_chunk)
+    try:
+        failed_chunk = await storage.rungs_at(
+            paths=[Path(f"/.vfs/bin/t{n}") for n in range(6)],
+            authority=bob,
+        )
+    finally:
+        event.remove(eng, "before_cursor_execute", fail_on_second_chunk)
+    assert posture_calls >= 2
+    assert type(failed_chunk) is Rungs and failed_chunk.success is False and failed_chunk.rungs is None
+    assert failed_chunk.ops == (RUNGS_AT,) and failed_chunk.errors[0].kind == ErrorKind.unavailable
+
+    # 3. Unready storage refuses every caller — including SYSTEM and empty paths — with rungs=None.
+    broken = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/no/such/directory/x.sqlite")
+    try:
+        for paths, who in (
+            ([Path("/.vfs/bin/a")], SYSTEM),
+            ([], SYSTEM),
+            ([], bob),
+        ):
+            unready = await broken.rungs_at(paths=paths, authority=who)
+            assert type(unready) is Rungs and unready.success is False and unready.rungs is None
+            assert unready.ops == (RUNGS_AT,) and unready.errors
+    finally:
+        await broken.close()
+
+
+async def test_rungs_at_hops_at_the_item_threshold(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """0 hops below MEASURE_OFFLOAD_ITEMS, 2 hops at it (0 connections checked out during either), 0 for system."""
+    monkeypatch.setattr(EngineHost, "statistics_enabled", property(lambda _host: False))
+    storage = SQLiteStorage(path=tmp_path / "rungs_hops.sqlite")
+    checked_out = 0
+    hop_checkouts: list[int] = []
+
+    def on_checkout(*_args: Any) -> None:
+        nonlocal checked_out
+        checked_out += 1
+
+    def on_checkin(*_args: Any) -> None:
+        nonlocal checked_out
+        checked_out -= 1
+
+    eng = storage._host.engine.sync_engine
+    event.listen(eng, "checkout", on_checkout)
+    event.listen(eng, "checkin", on_checkin)
+    try:
+        assert (await storage.set_posture(path=Path("/.vfs/bin"), posture="list", authority=SYSTEM)).success is True
+        ann = Authority.of(Principal("ann"))
+
+        real_offloaded = rights_reads_module.call_offloaded
+
+        async def spy_offloaded(executor: Any, work: Any) -> Any:
+            hop_checkouts.append(checked_out)
+            out = await real_offloaded(executor, work)
+            hop_checkouts.append(checked_out)
+            return out
+
+        monkeypatch.setattr(rights_reads_module, "call_offloaded", spy_offloaded)
+        below = [Path(f"/.vfs/bin/t{n}") for n in range(MEASURE_OFFLOAD_ITEMS - 1)]
+        res_below = await storage.rungs_at(paths=below, authority=ann)
+        assert res_below.success is True and res_below.rungs is not None and len(res_below.rungs) == len(below)
+        assert hop_checkouts == []
+
+        at_threshold = [Path(f"/.vfs/bin/t{n}") for n in range(MEASURE_OFFLOAD_ITEMS)]
+        res_at = await storage.rungs_at(paths=at_threshold, authority=ann)
+        assert res_at.success is True and res_at.rungs is not None and len(res_at.rungs) == len(at_threshold)
+        assert len(hop_checkouts) == 4, "two hops record before and after each hop"
+        assert hop_checkouts == [0, 0, 0, 0], "no connection may be checked out during either hop"
+
+        # Count is before deduplication: repeated paths hitting the threshold still take two hops.
+        hop_checkouts.clear()
+        repeated = [Path("/.vfs/bin/dup")] * MEASURE_OFFLOAD_ITEMS
+        res_dup = await storage.rungs_at(paths=repeated, authority=ann)
+        assert res_dup.success is True and res_dup.rungs == {Path("/.vfs/bin/dup"): "list"}
+        assert hop_checkouts == [0, 0, 0, 0]
+
+        # System and empty calls take zero hops even at or above the threshold.
+        hop_checkouts.clear()
+        res_sys = await storage.rungs_at(paths=at_threshold, authority=SYSTEM)
+        assert res_sys.success is True and res_sys.rungs is not None and len(res_sys.rungs) == len(at_threshold)
+        res_empty = await storage.rungs_at(paths=[], authority=ann)
+        assert res_empty.success is True and res_empty.rungs == {}
+        assert hop_checkouts == []
+    finally:
+        event.remove(eng, "checkout", on_checkout)
+        event.remove(eng, "checkin", on_checkin)
+        await storage.close()
+
+
+# ---------------------------------------------------------------------------
+# holds at none — zero reads, unready refusal, past group depth, advisories
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *DRIVER_LEGS])
+async def test_holds_at_none_reads_nothing(
+    env_var: str | None, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``holds(path, "none")`` issues zero SQL statements and zero connection checkouts.
+
+    Guards: entering ``_execute_as`` / ``_rows`` for ``level="none"`` (which checks out a
+    connection and opens a transaction when ``op_execution_options`` is non-empty, as on
+    Postgres ``REPEATABLE READ``) or running any rights query.
+    """
+    monkeypatch.setattr(EngineHost, "statistics_enabled", property(lambda _host: False))
+
+    @asynccontextmanager
+    async def _opened() -> AsyncGenerator[DatabaseStorage]:
+        if env_var is not None:
+            async with server_storage(env_var) as served:
+                yield served
+            return
+        local = DatabaseStorage(url=_fresh_url(tmp_path))
+        try:
+            yield local
+        finally:
+            await local.close()
+
+    async with _opened() as storage:
+        # Warm provisioning, pool, and rights tables before attaching counters.
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/pub"), principal="ann", level="read", authority=SYSTEM)).success is True
+        assert (await storage.holds(path=Path("/pub"), level="read", authority=_ANN)).success is True
+
+        statements = recorded(storage)
+        checkouts = 0
+
+        def on_checkout(*_args: Any) -> None:
+            nonlocal checkouts
+            checkouts += 1
+
+        eng = storage._host.engine.sync_engine
+        event.listen(eng, "checkout", on_checkout)
+        try:
+            callers: tuple[Authority | None, ...] = (SYSTEM, None, _ANN, Authority.anonymous())
+            for caller in callers:
+                res = await storage.holds(path=Path("/pub"), level="none", authority=caller)
+                assert type(res) is Outcome
+                assert res.success is True and res.ops == (HOLDS,) and res.errors == []
+            assert statements == []
+            assert checkouts == 0
+
+            # Simulate non-empty op_execution_options (e.g. Postgres REPEATABLE READ) so entering
+            # _rows would check out a connection even if an inner helper returned early.
+            with monkeypatch.context() as patched:
+                patched.setattr(
+                    backend_module,
+                    "op_execution_options",
+                    lambda _profile, *, writer: {"isolation_level": "REPEATABLE READ"},
+                )
+                for caller in callers:
+                    res = await storage.holds(path=Path("/pub"), level="none", authority=caller)
+                    assert type(res) is Outcome
+                    assert res.success is True and res.ops == (HOLDS,) and res.errors == []
+            assert statements == []
+            assert checkouts == 0
+
+            # Control: a grantable level checks out a connection and issues SQL, proving listeners are live.
+            warm = await storage.holds(path=Path("/pub"), level="read", authority=_ANN)
+            assert warm.success is True
+            assert checkouts > 0 and len(statements) > 0
+        finally:
+            event.remove(eng, "checkout", on_checkout)
+
+
+async def test_holds_at_none_refuses_unready_storage_and_succeeds_past_group_depth(
+    storage: InMemoryStorage, tmp_path: pathlib.Path
+) -> None:
+    """Unready storage refuses ``none``; ready storage succeeds past ``MAX_GROUP_DEPTH`` and keeps advisories.
+
+    Guards: skipping ``ensure_ready()`` on the ``level="none"`` short-circuit, resolving
+    memberships on ``level="none"``, or draining queued host advisories through
+    ``take_advisories`` on a read-only ``holds`` answer.
+    """
+    # 1. Unready storage refuses every caller with ErrorKind.unavailable and ops=(HOLDS,).
+    broken = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/no/such/directory/x.sqlite")
+    try:
+        for caller in (SYSTEM, None, _ANN, Authority.anonymous()):
+            unready = await broken.holds(path=Path("/x"), level="none", authority=caller)
+            assert type(unready) is Outcome
+            assert unready.success is False
+            assert unready.ops == (HOLDS,)
+            assert [error.kind for error in unready.errors] == [ErrorKind.unavailable]
+    finally:
+        await broken.close()
+
+    # 2. A caller whose group chain exceeds MAX_GROUP_DEPTH fails at a grantable rung but succeeds at none.
+    assert (await storage.first_touch()).success is True
+    host = storage._host
+    chain = ["ann", *(f"group:g{n}" for n in range(12))]
+    async with host.session_factory() as session, session.begin():
+        await begin_as_writer(session)
+        await session.execute(
+            host.tables.memberships.insert(),
+            [
+                {"principal_id": inner, "group_id": outer, "granted_by": "system", "granted_at": datetime.now(UTC)}
+                for inner, outer in pairwise(chain)
+            ],
+        )
+    refused_read = await storage.holds(path=Path("/x"), level="read", authority=_ANN)
+    assert refused_read.success is False
+    assert [error.kind for error in refused_read.errors] == [ErrorKind.authority_budget]
+
+    # 3. Queued host advisories stay queued and never ride on holds(..., "none").
+    advisory = classified(ErrorKind.internal, severity=Severity.warning, detail="held advisory")
+    host._advisories.append(advisory)
+    for caller in (SYSTEM, None, _ANN, Authority.anonymous()):
+        res = await storage.holds(path=Path("/x"), level="none", authority=caller)
+        assert type(res) is Outcome
+        assert res.success is True
+        assert res.ops == (HOLDS,)
+        assert res.errors == []
+    assert list(host._advisories) == [advisory]
 
 
 def test_visibility_row_predicate_branches() -> None:

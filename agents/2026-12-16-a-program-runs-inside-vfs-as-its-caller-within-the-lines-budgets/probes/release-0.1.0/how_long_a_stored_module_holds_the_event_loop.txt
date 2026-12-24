@@ -1,0 +1,8 @@
+nothing but the ticking task: longest gap 10.4 ms over 2.00 s
+a cached run of 1 MiB: longest gap 16.5 ms over 0.019 s
+a cached run of 4 MiB: longest gap 43.7 ms over 0.048 s
+a cached run of 16 MiB: longest gap 121.2 ms over 0.140 s
+a compile of 875,298 bytes: longest gap 16.7 ms over 3.40 s
+four compiles at once: longest gap 12.4 ms over 4.91 s
+awk beside a compile: exit 0 in 0.01 s, the compile still going: True
+  the compile ended at 3.20 s

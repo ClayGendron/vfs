@@ -220,13 +220,17 @@ class TestChunkFixtures:
     ``fixtures/chunking/regen.py``) when a grammar crate or the walker
     changes — never silently; a mismatch here is a chunk-shape change
     that must ride a declared generation bump.
+
+    Only the grammars listed below are pinned: a changed split in any
+    other language passes here unseen. SCSS is held because its grammar
+    is taken from a fixed commit, which a later release will replace.
     """
 
     FIXTURES = Path(__file__).parent / "fixtures" / "chunking"
 
     @pytest.mark.parametrize(
         ("name", "grammar"),
-        [("sample.py", "python"), ("sample.c", "c"), ("sample.md", "markdown")],
+        [("sample.py", "python"), ("sample.c", "c"), ("sample.md", "markdown"), ("sample.scss", "scss")],
     )
     def test_fixture_chunks_match_the_committed_expectation(self, name: str, grammar: str) -> None:
         content = (self.FIXTURES / name).read_text()

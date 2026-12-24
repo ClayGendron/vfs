@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import itertools
+import logging
 import threading
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
@@ -318,6 +319,21 @@ async def collect_what_was_dropped() -> None:
     """
     await turns_of_the_loop()
     gc.collect()
+
+
+def collect_what_a_closed_loop_left() -> None:
+    """Collect now the tasks that a loop closed by hand left pending, and keep the loop's report of each out of the log.
+
+    Left to the collector, the report is logged in whichever test runs next, and fails one that counts its
+    log's lines. The test drops its own names for the task and the loop first.
+    """
+    reports = logging.getLogger("asyncio")
+    was_disabled = reports.disabled
+    reports.disabled = True
+    try:
+        gc.collect()
+    finally:
+        reports.disabled = was_disabled
 
 
 @contextmanager

@@ -4,18 +4,16 @@ from __future__ import annotations
 
 import functools
 import re
-from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final, NamedTuple, Protocol, cast
 
-from sqlalchemy import and_, delete, exists, or_, select
+from sqlalchemy import and_, exists, or_
 
-from vfs.call_ids import floor_ulid
 from vfs.kernel_store.behind import BehindAccount, BehindKind
+from vfs.kernel_store.destroy import cutoff_and_ulid_floor, delete_ulid_chunk, oldest_expired_ulid
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
-
-    from sqlalchemy import Table
+    from datetime import datetime, timedelta
 
     from vfs.kernel_store.destroy import Destroyer, PassCursor
     from vfs.kernel_store.store import KernelStore, Transaction
@@ -142,42 +140,21 @@ def calls_destroyer(lifetime: timedelta) -> Destroyer:
     async def destroy(
         store: KernelStore, transaction: Transaction, now: datetime, limit: int, cursor: PassCursor
     ) -> int:
-        bounds = _cutoff_and_floor(now, lifetime)
+        bounds = cutoff_and_ulid_floor(now, lifetime)
         if bounds is None:
             return 0
         _cutoff, floor = bounds
         calls = store.tables.calls
         subjects = store.tables.call_subjects
-
-        after = cursor.after
-        oldest = await _oldest_expired_call_id(transaction, calls, floor, after=after)
-        if oldest is None and after is not None:
-            # Check once from the start in case an older call flushed behind after an earlier chunk committed.
-            oldest = await _oldest_expired_call_id(transaction, calls, floor)
-        if oldest is None:
-            return 0
-
-        last = (
-            await transaction.execute(
-                select(calls.c.call_id)
-                .where(calls.c.call_id >= oldest, calls.c.call_id < floor)
-                .order_by(calls.c.call_id)
-                .limit(1)
-                .offset(limit - 1)
-            )
-        ).scalar_one_or_none()
-
-        if last is None:
-            subject_range = and_(subjects.c.call_id >= oldest, subjects.c.call_id < floor)
-            call_range = and_(calls.c.call_id >= oldest, calls.c.call_id < floor)
-        else:
-            subject_range = and_(subjects.c.call_id >= oldest, subjects.c.call_id <= last)
-            call_range = and_(calls.c.call_id >= oldest, calls.c.call_id <= last)
-
-        await transaction.execute(delete(subjects).where(subject_range))
-        deleted = delete(calls).where(call_range).execution_options(preserve_rowcount=True)
-        cursor.stage(last)
-        return (await transaction.execute(deleted)).rowcount  # ty: ignore[missing-attribute]
+        return await delete_ulid_chunk(
+            transaction,
+            table=calls,
+            key=calls.c.call_id,
+            floor=floor,
+            limit=limit,
+            cursor=cursor,
+            dependents=(subjects.c.call_id,),
+        )
 
     return destroy
 
@@ -192,7 +169,7 @@ def call_writers_destroyer(lifetime: timedelta) -> Destroyer:
     async def destroy(
         store: KernelStore, transaction: Transaction, now: datetime, limit: int, _cursor: PassCursor
     ) -> int:
-        bounds = _cutoff_and_floor(now, lifetime)
+        bounds = cutoff_and_ulid_floor(now, lifetime)
         if bounds is None:
             return 0
         cutoff, floor = bounds
@@ -200,7 +177,7 @@ def call_writers_destroyer(lifetime: timedelta) -> Destroyer:
         losses = store.tables.call_losses
         writers = store.tables.call_writers
 
-        if await _oldest_expired_call_id(transaction, calls, floor) is not None:
+        if await oldest_expired_ulid(transaction, calls.c.call_id, floor) is not None:
             return 0
 
         removed = await store.delete_where(
@@ -233,28 +210,3 @@ def call_writers_destroyer(lifetime: timedelta) -> Destroyer:
         return removed
 
     return destroy
-
-
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
-
-
-def _cutoff_and_floor(now: datetime, lifetime: timedelta) -> tuple[datetime, str] | None:
-    """Compute UTC ``(cutoff, floor_ulid(cutoff))``, or ``None`` if *now - lifetime* underflows ``datetime.min``."""
-    utc = now.astimezone(UTC) if now.tzinfo is not None else now.replace(tzinfo=UTC)
-    try:
-        cutoff = utc - lifetime
-    except OverflowError:
-        return None
-    return (cutoff, floor_ulid(cutoff))
-
-
-async def _oldest_expired_call_id(
-    transaction: Transaction, calls: Table, floor: str, *, after: str | None = None
-) -> str | None:
-    """Return the smallest ``call_id`` below *floor* (and above *after* when set) via the primary key."""
-    predicate = calls.c.call_id < floor if after is None else and_(calls.c.call_id > after, calls.c.call_id < floor)
-    return (
-        await transaction.execute(select(calls.c.call_id).where(predicate).order_by(calls.c.call_id).limit(1))
-    ).scalar_one_or_none()

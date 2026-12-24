@@ -50,9 +50,21 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Generic, Self, TypeVar, 
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from vfs.models import Row
-from vfs.paths import MAX_PATH_LENGTH, ROOT, Path, rebase_overflows
+from vfs.paths import (
+    MAX_PATH_LENGTH,
+    ROOT,
+    Path,
+    is_face_trash_path,
+    is_trash_path,
+    rebase_face_overflows,
+    rebase_face_path,
+    rebase_overflows,
+    unrebase_face_path,
+)
 from vfs.result_errors import (
     KIND_CONTRACTS,
+    TARGET_KEY,
+    TRASH_PATH_KEY,
     ErrorKind,
     KindContract,
     ResultError,
@@ -838,25 +850,34 @@ class Rows(Outcome, Generic[R]):
         return self._rebase(None)
 
     def _rebase(self, mount: Path | None) -> Self:
-        """Rebase rows and keys under *mount*, or sanitize overlong local paths when *mount* is ``None``."""
+        """Rebase rows and keys under *mount* (mapping seam trash to ``/trash``), or sanitize overlong local paths."""
         errors = list(self.errors) if mount is None else [e.with_mount(mount) for e in self.errors]
-        check_mount = ROOT if mount is None else mount
-        if (
-            (mount is None or mount == "/")
-            and not any(rebase_overflows(check_mount, row.path) for row in self.rows)
-            and (self.next_after is None or not rebase_overflows(check_mount, self.next_after))
+        overflows = (
+            (lambda path: rebase_overflows(ROOT, path))
+            if mount is None
+            else (lambda path: rebase_face_overflows(mount, path))
+        )
+        if mount is None:
+            if not any(overflows(row.path) for row in self.rows) and (
+                self.next_after is None or not overflows(self.next_after)
+            ):
+                return self
+        elif (
+            mount == "/"
+            and not any(is_trash_path(row.path) or overflows(row.path) for row in self.rows)
+            and (self.next_after is None or (not is_trash_path(self.next_after) and not overflows(self.next_after)))
         ):
-            return self if mount is None else self.model_copy(update={"errors": errors})
+            return self.model_copy(update={"errors": errors})
         rows: list[R] = []
         overflowed: dict[str, int] = {}
         for row in self.rows:
-            if rebase_overflows(check_mount, row.path):
+            if overflows(row.path):
                 overflowed[row.path] = len(errors)
                 errors.append(_unaddressable(mount, {"local_path": str(row.path)}))
                 continue
             rows.append(row if mount is None else row.with_mount(mount))
         key = self.next_after
-        if key is not None and rebase_overflows(check_mount, key):
+        if key is not None and overflows(key):
             # The listing ends loudly: the row the key names was dropped above, or never shown.
             index = overflowed.get(key)
             if index is None:
@@ -865,7 +886,7 @@ class Rows(Outcome, Generic[R]):
                 errors[index] = _unaddressable(mount, {"local_path": str(key), "next_after": str(key)})
             key = None
         elif key is not None and mount is not None:
-            key = key.with_mount(mount)
+            key = rebase_face_path(key, mount)
         return self.model_copy(update={"rows": tuple(rows), "errors": errors, "next_after": key})
 
     def without_mount(self, mount: str) -> Self:
@@ -875,13 +896,21 @@ class Rows(Outcome, Generic[R]):
         path outside *mount* is a routing bug, not a slice. It keeps the
         result's own type and fields, as :meth:`with_mount` does.
         """
-        if not mount or mount == "/":
+        if not mount:
+            return self
+        mount_path = Path(mount)
+        if (
+            mount_path == "/"
+            and not any(is_face_trash_path(row.path) for row in self.rows)
+            and (self.next_after is None or not is_face_trash_path(self.next_after))
+            and not any(_root_unrebase_needed(e) for e in self.errors)
+        ):
             return self
         return self.model_copy(
             update={
-                "rows": tuple(row.without_mount(mount) for row in self.rows),
-                "errors": [e.without_mount(mount) for e in self.errors],
-                "next_after": None if self.next_after is None else self.next_after.without_mount(mount),
+                "rows": tuple(row.without_mount(mount_path) for row in self.rows),
+                "errors": [e.without_mount(mount_path) for e in self.errors],
+                "next_after": None if self.next_after is None else unrebase_face_path(self.next_after, mount_path),
             }
         )
 
@@ -1166,3 +1195,13 @@ def _quarantine(item: Any, exc: Exception, severity: Severity, what: str) -> Res
 def _clip(text: str) -> str:
     """Bound a string for a quarantine record."""
     return text if len(text) <= _QUARANTINE_CLIP else text[:_QUARANTINE_CLIP] + "…"
+
+
+def _root_unrebase_needed(error: ResultError) -> bool:
+    """Whether ``error.without_mount('/')`` changes *error* (strips a source or unrebases a face trash path)."""
+    if error.source is not None or (error.path is not None and is_face_trash_path(error.path)):
+        return True
+    data = error.data or {}
+    return any(
+        is_face_trash_path(str(val)) for key in (TARGET_KEY, TRASH_PATH_KEY) if (val := data.get(key)) is not None
+    )

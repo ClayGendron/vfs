@@ -611,7 +611,7 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                 prog.err(&message).await?;
                 // GNU suspects an unquoted pattern only when the stray word names an entry.
                 if let Some((predicate, word)) = parser.stray.take()
-                    && prog.stat(&word).await?.is_some()
+                    && matches!(prog.stat(&word).await?, Ok(Some(_)))
                 {
                     prog.err(&format!(
                         "possible unquoted pattern after predicate `{predicate}'?"
@@ -624,10 +624,18 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     };
     let mut times = BTreeMap::new();
     for reference in &parser.references {
-        let Some(entry) = prog.stat_entry(reference).await? else {
-            prog.err(&format!("‘{reference}’: No such file or directory"))
-                .await?;
-            return Ok(1);
+        let entry = match prog.stat_entry(reference).await? {
+            Ok(Some(entry)) => entry,
+            Ok(None) => {
+                prog.err(&format!("‘{reference}’: {}", describe(HostError::NotFound)))
+                    .await?;
+                return Ok(1);
+            }
+            Err(error) => {
+                prog.err(&format!("‘{reference}’: {}", describe(error)))
+                    .await?;
+                return Ok(1);
+            }
         };
         times.insert(reference.clone(), entry.modified);
     }
@@ -645,11 +653,19 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     };
     let mut status = 0;
     for start in starts {
-        let Some(entry) = prog.stat_entry(&start).await? else {
-            prog.err(&format!("‘{start}’: No such file or directory"))
-                .await?;
-            status = 1;
-            continue;
+        let entry = match prog.stat_entry(&start).await? {
+            Ok(Some(entry)) => entry,
+            Ok(None) => {
+                prog.err(&format!("‘{start}’: {}", describe(HostError::NotFound)))
+                    .await?;
+                status = 1;
+                continue;
+            }
+            Err(error) => {
+                prog.err(&format!("‘{start}’: {}", describe(error))).await?;
+                status = 1;
+                continue;
+            }
         };
         let visit = Visit {
             shown: start.clone(),
@@ -658,7 +674,7 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             modified: entry.modified,
             empty: false,
         };
-        if walk.run(prog, &expr, visit).await? {
+        if walk.run(prog, &expr, visit, &mut status).await? {
             break;
         }
     }
@@ -677,7 +693,13 @@ struct Walk {
 impl Walk {
     /// Walk one start point depth-first, entries in the order the host lists them; whether
     /// `-quit` ended the walk.
-    async fn run(&self, prog: &mut Prog<'_>, expr: &Expr, start: Visit) -> Result<bool, Flow> {
+    async fn run(
+        &self,
+        prog: &mut Prog<'_>,
+        expr: &Expr,
+        start: Visit,
+        status: &mut i32,
+    ) -> Result<bool, Flow> {
         // Each visit, its depth, and whether what it holds is already on the stack.
         let mut stack: Vec<(Visit, usize, bool)> = vec![(start, 0, false)];
         while let Some((mut visit, depth, expanded)) = stack.pop() {
@@ -702,7 +724,8 @@ impl Walk {
                     let shown = visit.shown.clone();
                     stack.push((visit, depth, true));
                     let entries = children.unwrap_or_default();
-                    self.push(prog, &mut stack, &shown, entries, depth).await?;
+                    self.push(prog, &mut stack, &shown, entries, depth, status)
+                        .await?;
                     continue;
                 }
             }
@@ -719,7 +742,7 @@ impl Walk {
                 continue;
             }
             if let Some(entries) = children {
-                self.push(prog, &mut stack, &visit.shown, entries, depth)
+                self.push(prog, &mut stack, &visit.shown, entries, depth, status)
                     .await?;
             }
         }
@@ -734,25 +757,37 @@ impl Walk {
         parent: &str,
         entries: Vec<Entry>,
         depth: usize,
+        status: &mut i32,
     ) -> Result<(), Flow> {
-        for entry in entries.into_iter().rev() {
+        let mut visits = Vec::with_capacity(entries.len());
+        for entry in entries {
             let shown = join(parent, &entry.name);
             let (size, modified) = if entry.kind == EntryKind::File || self.needs_stat {
-                prog.stat_entry(&shown)
-                    .await?
-                    .map_or((0, None), |found| (found.size, found.modified))
+                match prog.stat_entry(&shown).await? {
+                    Ok(Some(found)) => (found.size, found.modified),
+                    Ok(None) => (0, None),
+                    Err(error) => {
+                        prog.err(&format!("‘{shown}’: {}", describe(error))).await?;
+                        *status = 1;
+                        continue;
+                    }
+                }
             } else {
                 (0, None)
             };
-            let visit = Visit {
-                shown,
-                kind: entry.kind,
-                size,
-                modified,
-                empty: false,
-            };
-            stack.push((visit, depth.saturating_add(1), false));
+            visits.push((
+                Visit {
+                    shown,
+                    kind: entry.kind,
+                    size,
+                    modified,
+                    empty: false,
+                },
+                depth.saturating_add(1),
+                false,
+            ));
         }
+        stack.extend(visits.into_iter().rev());
         Ok(())
     }
 }

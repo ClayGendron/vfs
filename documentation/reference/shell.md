@@ -28,7 +28,11 @@ A line never runs as the system actor.
 
 A line run through a [session](glossary.md#session) starts with `TMPDIR` set to the [session folder](glossary.md#session-folder), the one directory the session may always write in, so `sort big.txt > "$TMPDIR/sorted.txt"` needs no grant. An environment that names its own `TMPDIR` keeps it. A line run through no session has no `TMPDIR`, and for its caller `/tmp` is not there: on a storage that keeps session folders, a path beneath `/tmp` is reached only through the session it belongs to. A program refused beneath `/tmp` outside the caller's folder prints its usual words, and the next line of standard error names the folder: `bash: the temporary directory of this session is /tmp/ann/thread-7`.
 
-A redirection is opened as bash opens it, before its command runs, so a command never acts before vfs refuses its file. When the command only prints (`echo`, `:`, `true`, `printf` without `-v`, or `cat` reading an input its own redirection gives it), its file is judged with a `stat` and written with one `write` of all its bytes. Any other command could act first, so its file is opened with a `write` of no bytes, and what the command prints follows in a second `write`. Output past 8 MiB is written in more than one request.
+Every line starts with `HOME` set to its caller's [home](glossary.md#home), such as `/home/ann`, so `~`, `~/notes.md` and a bare `cd` reach the one place the caller may always write. The home need not exist yet: `cd ~` works before anything is written there, and the first write beneath it, such as `echo draft > ~/notes.md`, makes it. A caller with no home (a set of subjects, or any caller where the file system keeps no homes) has `HOME=/`. The host sets `HOME` for every line, over any `HOME` the environment it is handed names, and a session never keeps one: an `export HOME=/x` or an `unset HOME` lasts the line, and the next line finds the caller's home again. A line still starts in the directory it is given, `/` by default, and not in the home.
+
+`/dev` is a [view](glossary.md#view) listing the four streams a line knows: `null`, `stderr`, `stdin`, and `stdout`. `ls /dev` prints all four in byte order inside a line and at every face. Inside a line, redirections and operands on `/dev/null`, `/dev/stdin`, `/dev/stdout`, and `/dev/stderr` behave as in bash. Outside a line, `read /dev/null` returns an empty file and `read` of the other three is refused `vfs.invalid` because those streams belong to a line of the shell.
+
+A redirection is opened as bash opens it, before its command runs, so a command never acts before vfs refuses its file. When the command only prints (`echo`, `:`, `true`, `printf` without `-v`, or `cat` reading an input its own redirection gives it), its file is judged with a `stat` and written with one `write` of all its bytes. Any other command could act first, so its file is opened with a `write` of no bytes, and what the command prints follows in a second `write`. Output past 8 MiB is written in more than one request. The output a line holds for its open files is written before a script, a tool or `bash FILE` runs, so what runs reads it, as in bash.
 
 Each open of a file is one `read` of its whole body, judged under the caller's rights at that moment. So `cat f; cat f` reads twice, and the second `cat` sees an edit or a revoke made in between. Every chunk one open reads comes from the version that open saw. When bodies held for open files pass 128 MiB, the one read least recently gives way; its open reads it again, and is refused, with a `vfs.conflict` warning, if the file has changed since.
 
@@ -48,9 +52,13 @@ A refused verb reads as the error a Unix tool would see:
 | `unsupported` | `Operation not supported` |
 | `busy` | `Device or resource busy` |
 | `unavailable` and every kind beneath it: the store or its backend failed, a body failed its check, a commit did not answer | `Input/output error` |
+| `timeout` | `Connection timed out` |
+| `budget_exhausted` (except `budget_exhausted.truncated`) | `Resource temporarily unavailable` |
 | any other kind | `Invalid argument` |
 
 A kind beneath one in the table reads as that one. The status stays the command's own, 1 for a failed redirection or `cat`. A write that answers `unavailable.in_doubt` may have landed: the line prints `Input/output error`, and the warning on the result says the write is in doubt, so read the file before you write it again. `rm -rf` of a mount point, or of a directory that holds one, prints `rm: cannot remove '/mnt': Device or resource busy`, exits 1 and removes nothing.
+
+A test of a path, such as `[ -e f ]`, `test -e f` or `[[ -e f ]]`, prints nothing and exits 1 when `f` is absent, and does the same when vfs refused the `stat` that asked. A `stat` refused for any reason but `not_found`, `wrong_kind` or `invalid` is kept as a warning in the answer's `errors`. That warning is the only sign that tells a refused `stat` from an absent path.
 
 The interpreter runs inside a WebAssembly module, in a runtime linked into vfs. The runtime is the wall around the line. It counts every instruction the line executes, holds the module's memory under a hard limit, and ends the line when its deadline passes or its call is cancelled. A fault inside the interpreter ends that line with an error; the process goes on. Each line runs in a fresh instance, one slice at a time on vfs's worker pool, so the event loop keeps serving other calls while a line computes.
 
@@ -63,7 +71,7 @@ So a command's non-zero status is not a failure of the call. `grep` with no matc
 ```python
 result = await fs.cli("cat /nope | wc -l", authority=alice)
 assert result.success and result.exit_code == 0
-assert result.statuses == [[1, 0]]
+assert result.statuses == ((1, 0),)
 ```
 
 The call fails when the line did not run to its end: it did not parse, it holds a refused word, or a budget, the deadline or a cancel ended it. A caller who wants a failing command to fail the call checks `exit_code`, or starts the line with `set -e`.
@@ -71,7 +79,7 @@ The call fails when the line did not run to its end: it did not parse, it holds 
 | Field | What it holds |
 |---|---|
 | `stdout`, `stderr` | What the line printed to each stream, as UTF-8 text with invalid bytes replaced. Through a session, a stream past its share is its first whole lines and one marker line. |
-| `saved` | The files that hold the streams cut from this reply, standard output first. Empty unless the line ran through a session and was cut. |
+| `saved` | The files that hold streams cut from this reply (`SavedStream`, standard output first) and binary blocks saved from connected MCP server tools (`SavedBlock`, in call and block order). Empty when no stream was cut and no binary block was saved through a session folder. |
 | `exit_code` | `$?` of the line, as bash would exit; the statuses are listed below. |
 | `statuses` | For each pipeline of the line's top level that set `PIPESTATUS`, in order, the `PIPESTATUS` bash reads right after it. A pipeline inside a loop, a function or a compound command adds no entry of its own, so the list is bounded by the line's text. A function definition, and a compound command that ran no pipeline, set none and add no entry. A job run with `&` adds none, and `wait` reports it. |
 | `errors` | Why the line did not run to its end, and, as warnings, each distinct thing vfs refused inside it, once, with each name the line ran that vfs knows and never runs. Past 100 distinct refusals, the rest are counted in one `truncated` warning. |
@@ -132,12 +140,19 @@ A builtin of bash prints its manual with `help NAME`, and with `NAME --help`, wh
 
 ## The Builtins
 
-Every command word this page lists is a builtin of the shell. A builtin is a command word the shell runs itself, at no path. Some are bash's own, such as `cd` and `echo`. The rest are vfs's: a spelling of a verb, such as `cat` for `read` or `search`, or a text utility, such as `sort` or `head`. None is a file. So the shell answers for `grep` as bash answers for `cd`:
+Every command word this page lists is a builtin of the shell. A builtin is a command word the shell runs itself. Some are bash's own, such as `cd` and `echo`. The rest are vfs's: a spelling of a verb, such as `cat` for `read` or `search`, or a text utility, such as `sort` or `head`.
+
+Each of vfs's words is also listed in `/bin`, with no call of the host: `ls /bin` names `cat`, `grep`, `search`, `sort`, `trav` and the rest beside the host's tools, and `cat /bin/grep` prints what `grep --help` prints and runs nothing. Every builtin of bash but `.` is listed there too, such as `cd`, `export` and `exit`, and `cat /bin/cd` prints what `help cd` prints. `.` is bash's other name for `source`, and no entry can stand at `/bin/.`, so it is listed nowhere. `exec /bin/echo a` prints `a`: `exec` of a builtin's path runs that builtin in a new shell, so `exec /bin/exit 3` answers status 3 and `exec /bin/cd /x` changes nothing that outlives the call. A word typed bare is still the shell's own, and runs with no lookup and no call of `exec`; `/bin/grep x`, typed with its slash, is run at that path by `exec`, in a new shell, as any slash word is. So the shell answers for `grep` as bash answers for `echo`, which is a builtin and a file at once:
 
 - `type grep` prints `grep is a shell builtin`, and `type -t grep` prints `builtin`.
+- `type -a grep` prints `grep is a shell builtin`, then `grep is /bin/grep`; `type -P grep` prints `/bin/grep`.
 - `command -v grep` prints `grep`.
-- `which grep` prints nothing and exits 1, since no file holds `grep`.
+- `which grep` prints `/bin/grep`, and `which cd` prints `/bin/cd`, since a builtin has a path too; `type cd` still prints `cd is a shell builtin`, and `type -a cd` adds `cd is /bin/cd`. `which if` prints nothing and exits 1, and so does `which grep` where `PATH` leaves `/bin` out.
 - `builtin grep` runs `grep`, even past a function named `grep`.
+
+Every caller, named or not, holds a word vfs ships as it holds a host's tool, by the rung the posture and the grants give it at the word's path: it is shown the word at `list`, and reads its manual and runs it at `read`. A word lends its caller nothing, since it calls the verbs as that caller. A grant or a revoke at a word's path is taken. Where no posture was set, every caller holds every word. Every caller's line asks one rights question of every word's path before its shell starts, and runs only the words the caller holds at `read`. A word it does not hold at `read` answers in its line as a host's tool at the same rung answers, by every route: typed bare, typed with its slash, with `--help`, or started by `xargs`, `env` or `timeout`, it exits 126, `Permission denied`, where the caller holds `list` there, and 127, `command not found`, where it holds nothing; `type`, `command -v` and `which` find nothing, and `help` and `man` print no manual for it. Its manual is then read by `read` of its path. Where that question cannot be answered, the line runs nothing and is answered the question's error. A builtin of bash is held by the same rights. One the caller does not hold at `read` answers as any word it does not hold: `cd /x; echo after` prints `cd: Permission denied`, or `cd: command not found`, and `after`, and the line goes on, as bash goes on after a command that failed. `builtin cd` and `command cd` meet the same refusal, and `type cd` finds nothing. A function the caller defines under the name still runs. Fifteen builtins are special, as POSIX names them: `break`, `:`, `.`, `continue`, `eval`, `exec`, `exit`, `export`, `readonly`, `return`, `set`, `shift`, `times`, `trap` and `unset`. A special builtin the caller does not hold stops the shell that runs it with status 126, after the same words, so `test -f /missing || exit 1; echo after` prints no `after` where `exit` is not held; inside `( ... )` it ends only the subshell. `.` is held exactly where `source` is, at `/bin/source`.
+
+A word the line's tables do not hold is looked up on `PATH`, `/bin` by default, by a `stat` of each candidate as the caller, and run by `exec`. Where the entry found beneath `/bin` is a tool's whose function this process does not hold, written by another process of the same application that registers more tools, the command answers status 126 with `NAME: the tool is not available in this process` on standard error, and the line goes on to its next command as after any command that failed. An entry beneath `/bin` that is no tool's is a stored script, run as its caller.
 
 These builtins run inside the shell and print what GNU coreutils, grep, sed and findutils print: `basename`, `cat`, `chmod`, `cp`, `cut`, `date`, `dirname`, `env`, `file`, `find`, `grep`, `head`, `hostname`, `ls`, `man`, `mkdir`, `mv`, `nl`, `printenv`, `rm`, `rmdir`, `sed`, `seq`, `sleep`, `sort`, `stat`, `tail`, `tee`, `timeout`, `touch`, `tr`, `tree`, `uname`, `uniq`, `wc`, `which`, `whoami` and `xargs`.
 
@@ -151,13 +166,13 @@ Every builtin prints its own manual. `NAME --help`, `help NAME` and `man NAME` p
 
 `date` reads the clock of vfs, never the clock of the machine the line runs on. It serves `+FORMAT`, `-u`, `-d STRING` (`@SECONDS`, `YYYY-MM-DD [HH:MM[:SS]]`, `now`, `yesterday`, `tomorrow`, `N days ago` and the like), `-I[date|hours|minutes|seconds|ns]` and `-R`. A conversion takes GNU's flags `-`, `_`, `0` and `^` and a width, so `+%-d` prints `5`, not `05`. A flag or conversion it does not serve, such as `%#a` or `%U`, is refused in words with status 1, never printed as written. Every time is UTC. `-r FILE` prints the time the file last changed, its `updated_at` from a `stat` as the caller; where vfs keeps no time for it, `date` says so and exits 1. `-s` is not supported.
 
-`sleep N` asks vfs to wait. The shell holds no worker while it waits. A wait that would run past the line's deadline ends there, and the line ends with status 124 and a `timeout` error. The stages of a pipeline wait together, so `sleep 2 | sleep 2` takes two seconds, as in bash. `timeout N COMMAND` bounds what the command and everything it starts wait: a `sleep` inside it stops at `N` seconds, and `timeout` exits 124. It never bounds another stage of the same pipeline. A command's verb calls are bounded by the line's deadline, not by `N`. `timeout` exits 125 for its own misuse, 127 when the command is not found, and 126 when it names a file or a directory. `timeout -v` prints GNU's `sending signal TERM to command ‘X’` when `N` passes, naming the signal `-s` gave. A signal Linux does not know is refused with GNU's `invalid signal` and status 125, before the command runs; with `-s KILL` or `--preserve-status`, `timeout` exits 128 and the signal's number.
+`sleep N` asks vfs to wait. The shell holds no worker while it waits. A wait that would run past the line's deadline ends there, and the line ends with status 124 and a `timeout` error. The stages of a pipeline wait together, so `sleep 2 | sleep 2` takes two seconds, as in bash. `timeout N COMMAND` bounds what the command and everything it starts wait — a `sleep` inside it or a tool or script started through `exec` stops at `N` seconds, and `timeout` exits 124. It never bounds another stage of the same pipeline. A builtin's verb calls are bounded by the line's deadline, not by `N`. `timeout` exits 125 for its own misuse, 127 when the command is not found, and 126 when the command cannot be run. `timeout -v` prints GNU's `sending signal TERM to command ‘X’` when `N` passes, naming the signal `-s` gave. A signal Linux does not know is refused with GNU's `invalid signal` and status 125, before the command runs; with `-s KILL` or `--preserve-status`, `timeout` exits 128 and the signal's number.
 
 `whoami` prints the principal the line runs as. `hostname` prints `vfs`. `uname` prints `vfs` for the kernel name, the node name and the operating system, `wasm32` for the machine, `shell` for the kernel version, and the shell's version for the release. None names the server.
 
 ### `xargs`, `stat`, `file` and `tree`
 
-`xargs` splits its input into arguments and runs one command for each batch. The command is a builtin or a program, never a function, and its arguments are never read as shell text. It serves `-n`, `-I`, `-0`, `-d`, `-r`, `-t` and `-P`. `-P` is accepted and the commands run one at a time. Each command reads empty input. With `-I`, each line is one item, read with the same quotes as the blank split. The status is 123 when a command failed, 124 when one exited 255, 126 when the command names a file or a directory, and 127 when the command is not found. `xargs` reads all of its input before it runs the first command. An unmatched quote prints GNU's words; the items before it still run, and the status is 1.
+`xargs` splits its input into arguments and runs one command for each batch. The command is a builtin, a program, or a runnable file on `PATH` (or at a slash path), never a function, and its arguments are never read as shell text. It serves `-n`, `-I`, `-0`, `-d`, `-r`, `-t` and `-P`. `-P` is accepted and the commands run one at a time. Each command reads empty input. With `-I`, each line is one item, read with the same quotes as the blank split. The status is 123 when a command failed, 124 when one exited 255, 126 when the command cannot be run, and 127 when the command is not found. `xargs` reads all of its input before it runs the first command. An unmatched quote prints GNU's words; the items before it still run, and the status is 1.
 
 `stat -c` serves `%n`, `%N`, `%s`, `%F`, `%A`, `%a` and `%%`. `%N` quotes a name only where a shell would read it otherwise, as coreutils does. The kind and the size come from vfs. `%A` is the mode `ls -l` prints, and `%a` its octal digits, such as `666` for a file the caller may read and write. `%y` and `%Y` print the time the file last changed, as `-nt` reads it, and `-` and `0` where vfs keeps none, as GNU prints a birth time it does not know. No other time and no owner is carried, so `%x`, `%z`, `%U` and the other sequences are refused. `file` names a directory, an empty file, ASCII or UTF-8 text, or `data`. `tree` draws directories in name order, with `-a`, `-d`, `-L`, `-I`, `-P` and `--noreport`; a root that is missing prints `  [error opening dir]` and makes the status 2, as `tree` does.
 
@@ -177,9 +192,9 @@ A mode is shown from what the caller may do at the moment of asking, never from 
 |---|---|---|
 | `r` | a `read` of it by the caller would pass | always: the caller may list it |
 | `w` | an overwrite by the caller would pass: `contribute`, or the caller owns it | a fresh name directly beneath it may be created: `add` there, never by owning the directory |
-| `x` | the file carries the executable bit | always: who may list a directory may enter it |
+| `x` | the file carries the executable bit; on a tool under `/bin` or `/mcp/<server>/tools`, the caller holds `read` and may run it | always: who may list a directory may enter it |
 
-`w` is never shown on a read-only mount, a mount that masks `write`, a path a permission map keeps read-only, or anything under `/.vfs`, the trash included. An append needs only `add`, so `>>` can work on a file shown without `w`. A file the caller may only list is shown `----------`, and such a directory `dr-xr-xr-x`. One gap is known: a posture or a permission-map rule that closes a single name beneath a directory is not seen, so the directory shows `w` and a create at that one name is refused.
+`w` is never shown on a read-only mount, a mount that masks `write`, a path a permission map keeps read-only, or anything under a router view (such as `/trash`). An append needs only `add`, so `>>` can work on a file shown without `w`. A file the caller may only list is shown `----------`, and such a directory `dr-xr-xr-x`. One gap is known: a posture or a permission-map rule that closes a single name beneath a directory is not seen, so the directory shows `w` and a create at that one name is refused.
 
 `test -r`, `test -w`, `[ -r ]`, `[ -w ]`, `[[ -r ]]` and `[[ -w ]]` answer the same `r` and `w` from one `stat`. `-O` and `-G` are true for anything that exists, for now.
 
@@ -225,14 +240,18 @@ vfs runs these builtins itself. Each is one call of its verb, as the caller. Eac
 | Builtin | What it prints |
 |---|---|
 | `glob [-t f\|d] [-n MAX] [--files-from=FILE] PATTERN [PATH...]` | The matching paths, one a line, in path order. A trash entry comes right after the live row at its own path. |
-| `search [-n LIMIT] [--files-from=FILE] QUERY [PATH...]` | The paths `search` ranks first, best first. |
+| `search [-n LIMIT] [--files-from=FILE] QUERY [PATH...]` | The paths `search` ranks first, best first. With no `PATH`, the manuals of the tools the caller may read are ranked beside the files, and a tool's line is its path, such as `/bin/wc`. |
 | `traverse [-e] [-m] [-d DEPTH\|all] [-t TYPE]... [-T TYPE]... [-n LIMIT] [--files-from=FILE] METHOD [START...]` | The nodes the walk reaches, nearest first; with `-e`, `SOURCE`, `TYPE` and `TARGET` for each edge, separated by tabs. |
 | `grants PATH` | `PATH`, `PRINCIPAL` and `LEVEL` for each grant that decides access at `PATH`, separated by tabs. |
 | `grant PATH PRINCIPAL LEVEL`, `revoke PATH PRINCIPAL` | Nothing, when the grant is given or removed. |
 | `edit [-a] PATH OLD NEW` | Nothing, when the edit applies. `-a` replaces every `OLD`. |
 | `mkedge -t TYPE SOURCE TARGET`, `rmedge -t TYPE SOURCE TARGET` | Nothing, when the edge is made or removed. |
+| `skills [-n MAX] [--files-from=FILE] [PATH...]` | Each [skill](skill-format.md) the caller may read beneath each `PATH`, or every mount: the skill's directory, a tab, and its description on one line, in path order beneath each `PATH`. |
+| `skills --check [--files-from=FILE] PATH...` | For each `PATH`, a `SKILL.md` or a directory that holds one, in the order given: `MANIFEST: ok`, or one line `MANIFEST: FIELD: WORDS` for each rule the manifest breaks. |
 
 `glob`, `search` and `traverse` print absolute paths, and exit 0 when they print something, 1 when they find nothing and 2 on trouble, as `grep` does.
+
+`skills` is the one of these that is more than one call: it asks `glob` for the files named `SKILL.md` a hundred at a time, beneath one `PATH` a call, and reads the first 8,192 bytes of each with one `read`, both as the caller. A file the caller may see and not read is left out, as is one that is no skill, one stored as bytes, and anything beneath `/tmp` or a view of the root, and none of them is mentioned. It exits 0 when it prints a skill, 1 when it prints none and 2 on trouble. `skills --check` exits 0 when every `PATH` is `ok`, 1 when any has a fault, and 2 on trouble, which outranks a fault. [The format of a skill](skill-format.md) lists every line the check prints.
 
 A warning the verb returned is printed on standard error once, as `name: warning: reason`, and kept on the result: that binaries in scope are still pending a rendering, for one. It does not change the exit status, since the rows printed are the verb's answer.
 
@@ -293,7 +312,7 @@ To shorten a step, hand it fewer paths, or name a directory in place of the file
 
 `cp` and `mv` overwrite an existing destination file by default — keeping the displaced file restorable in version history (`cp`) or the trash (`mv`) — unless `-n` (`--no-clobber`) is given; the last of `-n` and `-f` (`--force`) wins. A file `cp` crosses mount boundaries as a verified read and write; `mv` and `cp -r` across mounts exit 1 with `Invalid cross-device link`.
 
-`rm` refuses an empty operand as a missing file, and an operand whose last component is `.` or `..` with `refusing to remove '.' or '..' directory`, before it looks anything up, as GNU rm does; with `-f` the empty operand is silent, and the `.` and `..` refusals are not. So `X=; rm -rf "$X"` removes nothing. `-i` asks before each removal and `-I` once, for more than three operands or any recursion; the question goes to standard error and the answer is one line of standard input, yes when it begins with `y` or `Y`. The last of `-f`, `-i` and `-I` wins. `rm -ri` removes each entry alone, deepest first, so a directory that still holds a kept child, or one that arrived meanwhile, fails `Directory not empty` and survives; when descent into a directory is declined, no directory above it is asked about.
+`rm` moves files and directories to the unified `/trash` view rather than destroying them: `ls /trash` lists deleted entries across every mount under `/trash/<path>`, and an `rm` is undone from there with `restore`. `rm` refuses an empty operand as a missing file, and an operand whose last component is `.` or `..` with `refusing to remove '.' or '..' directory`, before it looks anything up, as GNU rm does; with `-f` the empty operand is silent, and the `.` and `..` refusals are not. So `X=; rm -rf "$X"` removes nothing. `-i` asks before each removal and `-I` once, for more than three operands or any recursion; the question goes to standard error and the answer is one line of standard input, yes when it begins with `y` or `Y`. The last of `-f`, `-i` and `-I` wins. `rm -ri` removes each entry alone, deepest first, so a directory that still holds a kept child, or one that arrived meanwhile, fails `Directory not empty` and survives; when descent into a directory is declined, no directory above it is asked about.
 
 `rm -r /`, and `//` or `///`, prints GNU's `it is dangerous to operate recursively on '/'` and its `--no-preserve-root` line, exits 1 and removes nothing; `--no-preserve-root` itself is not served. A lookup that fails for any reason but absence is never read as absence: `rm` and `rm -f` print `cannot remove` with the reason, exit 1 and remove nothing. A recursive removal whose host refused part of the tree, or that could not list or look at an entry beneath it, prints `cannot remove` for that entry and exits 1.
 
@@ -303,21 +322,95 @@ To shorten a step, hand it fewer paths, or name a directory in place of the file
 
 ### Other names
 
-The interpreter asks vfs for every other name, and vfs answers in one of two ways:
+`awk`, `bun`, `jq`, `node`, `perl`, `python3`, `rg`, `sqlite3` and 21 more names are programs, each there when the host downloaded it: [The Programs a Line Can Run](programs.md) lists them. Where one is not there, its name answers as any unknown name does. `rg` reads a pipe only where `-` is its path, as in `cat log | rg x -`, and it reads every file beneath its folder, where `grep -r` reads the index.
+
+`curl` and `wget` are refused outright before `PATH` is searched. Every other bare name that is no keyword, function, or builtin is looked up on `PATH` first, so a registered tool, a program the host downloaded or a script on `PATH` runs under that name; only when nothing is found does vfs answer with a hint from the table below:
 
 | Name | What happens |
 |---|---|
-| `curl`, `wget` | Refused, exit 126: the line prints that network access is not available. |
-| `git`, `sudo`, `python3`, `python`, `perl` | Exit 127, `command not found`, and a hint at what does the work here. |
-| `awk` | Exit 127, `command not found; use cut, sed, or a while read loop`. |
-| `rg` | Exit 127, `command not found; use grep -r, which searches a tree through the index`. `rg` is not served: it would read every file beneath its root, where `grep -r` reads the index, so its cost follows what matched. |
-| `rev`, `comm`, `paste`, `column`, `readlink`, `realpath`, `ln`, `du`, `df`, `yes`, `md5sum`, `sha256sum`, `base64`, `less` | Exit 127, `command not found`, and a hint where one exists: `less` says `use head or tail`, `du` that `wc -c` counts a file's bytes; one with no substitute says `not a program in this shell`. |
-| Host tools: `uv`, `cargo`, `npm`, `npx`, `pip`, `make`, `gh`, `docker`, `psql`, `ssh`, `ps`, `top`, `su`, `chown`, `mount`, `id`, `clear`, and others of their kind | Exit 127, `command not found`, and a hint that says why the program has no place inside a line. |
-| `destroy`, `set_posture`, `add_member`, `remove_member`, `add_mount`, `remove_mount`, `update_mount`, `install_extensions` | Exit 127, `command not found`, with the hint that the name is a developer's verb, left off the tools a line is given. No verb is called. |
-| `scrub` | Exit 127: storage maintenance is not done inside a shell line. |
+| `curl`, `wget` | Refused before lookup, exit 126: the line prints that network access is not available. |
+| `git`, `sudo` | Exit 127 on a miss, `command not found`, and a hint at what does the work here. |
+| Host tools: `uv`, `cargo`, `npm`, `npx`, `pip`, `make`, `gh`, `docker`, `psql`, `ssh`, `ps`, `top`, `su`, `chown`, `mount`, `id`, `clear`, and others of their kind | Exit 127 on a miss, `command not found`, and a hint that says why the program has no place inside a line. |
+| `destroy`, `set_posture`, `add_member`, `remove_member`, `add_mount`, `remove_mount`, `update_mount`, `install_extensions` | Exit 127 on a miss, `command not found`, with the hint that the name is a developer's verb, left off the tools a line is given. |
+| `scrub` | Exit 127 on a miss: storage maintenance is not done inside a shell line. |
 | any other name | Exit 127, `command not found`. |
 
-Each name with a hint also leaves one `vfs.unrecognized` warning on the result, naming the program, so a caller can tell a program vfs does not run from a typo. A function of the same name runs in its place.
+Each miss with a hint also leaves one `vfs.unrecognized` warning on the result, naming the program, so a caller can tell a program vfs does not run from a typo. A function of the same name runs in its place.
+
+## A Tool's Options
+
+When a [tool](glossary.md#tool) with a JSON Schema is called with words through `exec`, one table binds its options, positional operands, and connected input into the JSON argument object before strict validation and policies run. Every property answers to `--<exact-name>` and its lowercase hyphenated alias when uncontested (`--name value` or `--name=value`; `--` ends options; no one-letter options). `--help` as the first word prints the manual; `--json <object>` and `--json -` bypass word binding. Before choosing a row (for a property and for an array's `items`), a sole `null` alternative is set aside and one local `$ref` is followed, then rows are tried in order — enum or const, base64 string, then the table below:
+
+| The property | The words and the value |
+|---|---|
+| a string | the word as it is, the empty word of `--x=` included; or `@path` (`@@` for literal `@`) as an option value |
+| a base64 string | the word, which must be canonical base64; or `@path` as an option value |
+| an integer | a decimal integer by JSON's grammar; kept exact |
+| a number | a number by JSON's grammar; a whole spelling stays an integer; `NaN`, infinities, and overflows are refused |
+| a boolean | `--x` is true, `--no-x` is false, `--x=true` and `--x=false`; a bare `true` or `false` directly after a boolean option is refused, naming `--x=false` and `--no-x` |
+| an enum or a const | the member the word spells, by that member's type; a string member wins any tie |
+| an array of scalars | each repeat of the option adds one item by the item's row, in order; a comma is data |
+| any other array | each repeat of the option adds one item, written as one JSON value |
+| an object, a model, a union of several types, or no type | one JSON value; a union takes the JSON value only where its JSON type matches an arm, and otherwise, where there is a string arm, the word itself |
+
+## Running a Stored Script
+
+`exec` runs a stored file as the caller, in a new shell or by the program its first line names, whenever the file's [mount](glossary.md#mount) serves `read`, does not mask `exec`, and its storage does not declare `exec` of its own. Running a stored file needs `read` at the path and the file's [executable bit](glossary.md#executable-bit): without the bit `exec` answers `permission_denied` with exit status 126; a missing path or one below `list` answers `not_found` (127); a path at `list` answers `permission_denied` (126); an unnamed caller below `read` answers `unauthenticated` (126); and a directory answers `wrong_kind` (126).
+
+```python
+await fs.write(
+    path="/count.sh",
+    content='#!/bin/bash\nls "$1" | wc -l\n',
+    executable=True,
+    authority=ann,
+)
+run = await fs.exec("/count.sh", ["/"], authority=ann)
+```
+
+Each script starts a fresh shell with `$0` set to the script's full path and `$1` onward set to `args`, in `cwd` (which is not checked to exist beforehand), with `stdin` (both `None` and `b""` give empty input), and with `env` (`None` gives a line's default environment; a mapping gives exactly those variables with `PWD` set to `cwd`, plus `TMPDIR` through a session unless the mapping names one; `HOME` is always the caller's home, or `/` for a caller with none). A stored file has no schema, so passing `arguments={...}` is refused as `invalid` (status 2). Words and an environment whose names and values together hold more than 64 MiB in UTF-8, the bound a tool's input has, are refused as `budget_exhausted` (status 137) before the file is read or a shell starts. A script never runs as the system actor, and never reads or changes a session's stored shell state. Through a [session](glossary.md#session), the kernel's read of the script and every verb the script calls pass the session's guard, so what the script reads is remembered and what it changes is held and filed under the handle's turn.
+
+A script is parsed whole before any of it runs, so a syntax error changes nothing and answers `invalid.syntax` (status 2). Every diagnostic the shell prints for a script begins with the script's path (such as `/work/s.sh: line 3: ...`), where a `cli` line's diagnostics begin with `bash:`. A refused construct (`source`, `exec`, and the rest) answers `unsupported` (126), a parse or runtime budget answers `budget_exhausted` (137), and nested `exec` calls are bounded by `hop_budget` (137) without spending hops from the script's own verbs.
+
+Before a machine starts, the kernel checks the executable bit, the `source_bytes` budget, and the file's kind. A body stored as bytes is read with a second bounded `read` and runs if it is valid UTF-8 with no NUL byte; binaries and WebAssembly modules answer `wrong_kind` (126). One leading UTF-8 byte-order mark is dropped before reading a `#!` line. A file with no `#!` line runs in the shell. A `#!` line has one of three outcomes: the shell runs the file, [a program's word](programs.md#a-script-that-names-its-program) runs it, or the answer is `wrong_kind` (126).
+
+For the shell, the line must name a path starting with `/` whose last segment is `bash` or `sh`, or whose last segment is `env` followed by the single word `bash` or `sh`, with optional spaces or tabs and no further words (`#!/bin/sh` runs in the same bash shell). Any argument after the shell name (such as `#!/bin/bash -e` or `#!/usr/bin/env -S bash -e`) is refused with `wrong_kind` (126) telling the caller to use `set` on the next line.
+
+For a program, the line names one of the [words a line can run](programs.md#the-words) by a path, with one option (`#!/usr/bin/awk -f`) or none (`#!/usr/bin/perl`), or by `env` and the name alone (`#!/usr/bin/env python3`). No shell starts. The word runs as one more `exec` of its entry in `/bin`, with the option, the script's full path and `args`, so the caller needs `read` at that entry too. A line that gives `env` more than the name, a line longer than 253 bytes, any other interpreter, and a trailing carriage return, or another trailing blank that is no space or tab, are each refused with `wrong_kind` (126).
+
+A policy on `ExecStep` is shown the path and the words and not the text, which is read after the policy answers; a policy that must judge the text judges each step the script makes, whose `via` holds it.
+
+## Command Lookup and Running Files
+
+In a line, a command word is resolved in strict order:
+
+1. A shell keyword (`if`, `while`, `[[`, and the rest).
+2. A shell function defined in the line.
+3. A builtin of bash, a builtin of the shell's library, or a builtin the host resolves (`grep`, `find`, `search`, `curl`, `wget`, and the rest). A file never takes the place of a builtin, whatever `PATH` holds.
+4. A runnable file (a regular file carrying the executable bit that the caller may read): at that path directly when the word holds a slash (`./deploy.sh`, `/work/s.sh`), or in each directory of `PATH` from left to right for a bare word.
+
+The default `PATH` is `/bin`, the directory that lists vfs's own words and the host's registered tools. Connected MCP servers' tools live under `/mcp/<server>/tools` and are not on the default `PATH`: run one by full path (`/mcp/maps/tools/geocode --query paris`) or add `/mcp/<server>/tools` to `PATH`. `command -p` always searches `/bin` even if the line changed `PATH`. An empty `PATH`, an unset `PATH`, or an empty component in `PATH` searches the working directory. When a file is found, it is started by one call of `exec` as the line's caller; `$0` of a script started this way is its full path. A command started by `xargs`, `env`, or `timeout` resolves the same way, and `timeout N CMD` cancels the `exec` call at `N` seconds with status 124.
+
+Nothing found on `PATH` is remembered between commands: every use looks the word up fresh with one `stat` of the candidates (one per candidate for an anonymous caller), so a revoked grant takes effect immediately. The candidates count against the bytes the shell holds until their lookup is answered, so a `PATH` and a name long enough to pass that budget end the line with status 137 before anything is asked. A hidden file answers exactly as an absent one. A command the lookup answered but cannot run (nothing found, a directory, a file without the bit, a tool the caller may only list) prints bash's line, exits 127 or 126, and leaves no warning, since no verb failed. A lookup vfs refused, and an `exec` call refused or failed, leave that call's error as a warning, such as a policy's denial. `type`, `command -v`, `command -V`, `which`, and `hash` report the same runnable file a command would run:
+
+- `type name` prints `name is /path/to/name`, `type -t name` prints `file`, `type -p name` and `type -P name` print the path, and `type -a name` prints every way `name` runs, then each runnable file once in `PATH` order.
+- `command -v name` prints the path and `command -V name` prints `name is /path/to/name`.
+- `which name` prints the runnable file path and prints nothing (status 1) for keywords and functions; for a word vfs ships or a builtin of bash it prints `/bin/name`.
+- `hash` remembers nothing: `hash` alone prints `hash: hash table empty`, `hash name` checks `PATH` quietly (passing over functions and builtins), `hash -t name` prints the current path, and `hash -r` succeeds with no effect.
+
+A lookup that could not finish is not a miss. When the `stat` of the candidates is refused whole, as by a policy, or a storage on `PATH` could not answer, each of these commands prints `NAME: WORD: REASON` on standard error in every form, for example `type: deploy.sh: Permission denied`, never `not found`. Its status is what a miss gives, 1 for one word, and the refusal is kept as a warning of the line.
+
+Standard input is handed to a tool or stored script only when it is directly connected to that command — a pipeline's stage after the first (`printf x | ./s.sh`) or the command's own redirection (`./s.sh < /dev/stdin`). A command whose input is not directly connected receives no input (`stdin=None`), so a script inside a `while read` loop, a function, a `{ ...; }` group, or a `( ... )` subshell does not drain the enclosing pipe unless it redirects `< /dev/stdin` itself. Gathered input is capped at 16 MiB (status 137, `vfs.budget_exhausted`). Output from an `exec` call arrives as raw bytes in write order once the command finishes, not streamed while it runs, so `./slow.sh | head -1` waits for `./slow.sh` to end. When a connected MCP server's tool returns an image, audio, or binary resource block, standard output carries one line for it: `[<media_type>, <N> bytes, saved in <path>]` through a session on a root with session folders (and a `SavedBlock` in `Run.saved`), or `[<media_type>, <N> bytes, not kept: this call has no session folder]` when the call has no session folder.
+
+`bash FILE [WORD...]` and `sh FILE [WORD...]` are builtins that run a readable file in a new shell at `read` alone, with no executable bit required, no `#!` line consulted, and no `exec` call (`$0` is `FILE` as typed). `FILE` is resolved from the working directory and `PATH` is not searched. Every other form (`bash -c TEXT`, `bash -s`, any option before `FILE`, or `bash` with no file) is refused with status 2 and a line naming what to type instead.
+
+To install a script for use by name in a line, write the file, set its executable bit with `chmod +x`, and add its directory to `PATH`:
+
+```bash
+chmod +x /work/bin/deploy
+PATH=/work/bin:$PATH
+type deploy
+deploy staging
+```
 
 ## Exit Statuses
 
@@ -336,7 +429,13 @@ The deadline bounds the whole call, not only the interpreter's own work: the wai
 
 ## Budgets
 
-A line runs under budgets. A host sets them for every line on its router at construction, `AsyncVirtualFileSystem(shell_budgets={"verb_calls": 2_000})`, higher or lower than these defaults; a budget it leaves out keeps its default. A `cli` call may lower any of them but the module's memory for one line, `fs.cli(line, limits={"verb_calls": 100})`, and never raise one: any other name, a value that is no plain integer, or a value above the host's fails the call as `invalid` with status 2 and runs nothing. One budget is the host's alone: `lines`, how many lines its router runs at once. A line past it waits for its turn, first come first served, holding no worker and no memory and sending nothing; the wait counts against its deadline, never its instructions or its verb calls, and a line whose deadline passes while it waits ends with status 124 having done nothing. A `cli` call that names `lines` is `invalid`, and a host that sets it below 1 is refused with `ValueError`. The lines of every router in a process run on one pool of their own, as wide as the machine has cores, so a line never delays a verb but only other lines. A line that a router's verb or a program runs from inside a line runs on the turn of the line it is in. A budget spent while the line runs ends it with status 137; one spent before it starts (instructions, tokens, depth, source text, the bytes the shell holds) fails it with status 2. `vfs.shell.run_line` takes each of them, lower or higher. The shell is for an agent's lines, not for bulk work: a loop over ten thousand files is ten thousand verb calls, where the batch verbs (`write` with many entries, `copy` and `move` with many pairs) do the same work in one call.
+A line runs under budgets. A host sets them for every line on its router at construction, `AsyncVirtualFileSystem(shell_budgets={"verb_calls": 2_000})`, higher or lower than these defaults; a budget it leaves out keeps its default. A `cli` call may lower any of them but the module's memory and the two budgets of programs for one line, `fs.cli(line, limits={"verb_calls": 100})`, and never raise one: any other name, a value that is no plain integer, or a value above the host's fails the call as `invalid` with status 2 and runs nothing. Four budgets are the host's alone: the module's memory; `lines`, how many lines its router runs at once; `program_memory_bytes`, the memory of one run of a program such as Python or `jq`; and `program_runs`, how many programs its router runs at once. A **line turn** is the right to be one of them: a line holds one from its start to its end. A line that finds none free waits for one, first come first served, holding no worker and no memory and sending nothing; the wait counts against its deadline, never its instructions or its verb calls, and a line whose deadline passes while it waits ends with status 124 having done nothing. A `cli` call that names any of the four is `invalid`. A host that sets `lines` or `program_runs` below 1, or `program_memory_bytes` to 0 or above 4 GiB, is refused with `ValueError`. The lines of every router in a process run on one pool of their own, as wide as the machine has cores, so a line never delays a verb but only other lines. The line turns belong to one file system object, and another object has its own. A line that a router's verb or a program runs from inside a line runs on the turn of the line it is in. A script the line starts, by its path or as `bash FILE`, has the line's ceilings and a count of its own; it does not draw on what the line has left. Under a `verb_calls` of 100, two scripts may send 100 requests each. The deadline and `hop_budget`, how deep one script may start another, bound the line with all it starts. A budget spent while the line runs ends it with status 137; one spent before it starts (instructions, tokens, depth, source text, the bytes the shell holds) fails it with status 2. `vfs.shell.run_line` takes each of them, lower or higher. The shell is for an agent's lines, not for bulk work: a loop over ten thousand files is ten thousand verb calls, where the batch verbs (`write` with many entries, `copy` and `move` with many pairs) do the same work in one call.
+
+A line may run a [tool](glossary.md#tool), and a tool may run a line. A line keeps its line turn while it waits for the tool, and a plain tool keeps its [tool place](../how-to/give-an-agent-a-tool.md#how-many-tools-run-at-once) while it waits for the line. So that neither ends up waiting for the other, **each call of a plain tool has one line turn of its own**, which nobody else can take. The lines the tool starts run on the shared line turns and on that one, whichever comes free first, and its other lines wait. A tool written with `async def` holds no tool place, so it has no line turn of its own. Its lines run on the shared ones, and where a line or a plain tool started it, on one more that belongs to that line or that plain tool. A file system therefore runs at most `lines` lines, one more for each plain tool in progress, and one more beneath each line that waits for an `async def` tool.
+
+A line that waits for a slow tool still holds its line turn, and so does a line that waits for a program's place, the right to be one of the `program_runs`. So where many lines start slow tools or long programs, set `lines` higher, and `program_runs` with it where the host has the memory.
+
+**The memory of the lines follows `lines` and `hop_budget` together.** `hop_budget`, which a host sets with `AsyncVirtualFileSystem(hop_budget=16)`, is how deep one script may start another. Each line, and each script beneath it, runs in a shell with memory of its own. A line stays in memory while it waits for the script it started, and a script takes no line turn. So the lines of a file system together hold at most `lines` × (`hop_budget` + 1) × the memory of one shell. One shell may hold `memory_bytes`, 64 MiB by default. At the defaults one line may hold 17 × 64 MiB, about 1.1 GiB, and the four lines a core about 4.3 GiB a core, or 17 GiB on a machine of four cores. The shell's module may take more than the bytes the shell counts, up to `module_memory_bytes`, 256 MiB, so the hard ceiling is four times those figures. A line that a tool starts on the turn beside the shared ones counts as one line more. To hold the memory down, lower `hop_budget`, `lines` or `memory_bytes`. `hop_budget` also bounds how deep tools may start one another, and how many file systems mounted in one another a call may pass through.
 
 | Budget | Default |
 |---|---|
@@ -349,11 +448,13 @@ A line runs under budgets. A host sets them for every line on its router at cons
 | Compound commands and substitutions open inside one another | 1,000 |
 | Bytes the shell holds at once | 64 MiB |
 | Bytes written to standard output and error, which also bounds a file of saved output | 16 MiB |
-| Verb calls: every request the line sends its host but a clock reading and a builtin's next output, and every verb a builtin the host runs (`find`, `grep -r`, `search`) calls, on one count | 10,000 |
+| Verb calls: every request the line sends its host but a clock reading and a builtin's next output, and every verb a builtin the host runs (`find`, `grep -r`, `search`) calls, on one count; a script the line starts has a count of its own | 10,000 |
 | Instructions executed (`fuel`) | 20,000,000,000, about five seconds of work |
 | Memory of the module | 256 MiB |
 | Wall time from the line's start to its end, its verbs and queue wait included (`deadline_ms`, host-configurable, lowerable by `cli(..., limits=...)`, minimum 1 ms) | 30,000 ms (30 s) |
 | Lines one router runs at once (`lines`, set by its host only) | four a core of the machine |
+| Memory of a program a line or an `exec` runs (`program_memory_bytes`, set by its host only) | 512 MiB |
+| Programs one file system runs at once (`program_runs`, set by its host only) | 4 |
 
 Moving bytes between the interpreter and vfs costs instructions too: about 270 for each byte `cat` reads, and about 1,100 for each byte `grep` searches. So under the default budget a line reads tens of megabytes, not more. A served `grep -r` moves what it matches, and a served `find` what its first `-name` matches, or every entry beneath its start when it has none; it holds all of it before the line reads the first, so `| head` does not make it stop early, as it does the shell's own `grep` or `find`. A form the shell's own `grep` or `find` runs reads every entry beneath its root, which bounds it to thousands of files a line.
 
@@ -361,4 +462,4 @@ The instruction count is a function of the line and its replies, and the result 
 
 ## How Closely It Follows Bash
 
-The shell is tested against a corpus of 3,532 scripts, each recorded once by bash 5.3 and GNU coreutils in a pinned container image, 13 of them found by a differential fuzzer that runs generated scripts through the shell and through bash. A run compares standard output and the exit status exactly, and standard error as empty or not. 3,494 of the 3,532 pass; the other 38 are listed by name in `tests/shell/known_failures.txt`, and the corpus test fails when a listed case starts to pass or an unlisted one fails.
+The shell is tested against a corpus of 3,533 scripts, each recorded once by bash 5.3 and GNU coreutils in a pinned container image, 13 of them found by a differential fuzzer that runs generated scripts through the shell and through bash. A run compares standard output and the exit status exactly, and standard error as empty or not. 3,495 of the 3,533 pass; the other 38 are listed by name in `tests/shell/known_failures.txt`, and the corpus test fails when a listed case starts to pass or an unlisted one fails.

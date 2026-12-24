@@ -1,0 +1,17 @@
+[the save is refused]
+  sync of the journal: None
+  carol's save succeeds: True
+  sync of the database: <Errno.ESTALE: 72>
+  close of the database: <Errno.ESTALE: 72>
+  close of the journal: None
+  stored database: b'carols'
+  stored journal begins with the magic: True
+  the run's warnings: ['vfs.conflict.changed']
+[the run is stopped before its save]
+  sync of the journal: None
+  carol's save succeeds: True
+  close of the database: None
+  close of the journal: None
+  stored database: b'carols'
+  stored journal begins with the magic: True
+  the run's warnings: []

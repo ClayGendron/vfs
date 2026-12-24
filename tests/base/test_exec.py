@@ -9,10 +9,16 @@ refusals included, so a caller reads ``exit_code`` without asking.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterator, Mapping
-from typing import TYPE_CHECKING
+from pathlib import Path as FsPath
+from typing import TYPE_CHECKING, Any
 
-from tests.support.base_doubles import RecorderStorage, RunnerStorage
+from sqlalchemy import select
+
+import vfs
+from tests.support.base_doubles import BindableStorage, RecorderStorage, RunnerStorage
+from vfs import InMemoryStorage, ops
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.models import EntryRow
@@ -135,11 +141,20 @@ async def test_a_failed_storage_answer_never_reports_status_zero() -> None:
 
 async def test_exec_where_nothing_serves_the_path_is_unsupported_with_status_126() -> None:
     fs = AsyncVirtualFileSystem()
-    for path in ("/tool", "tool", "/.vfs/bin/paint"):
+    await fs.add_mount(BindableStorage(caps=frozenset({"search"})), "/bare", authority=Authority.system())
+    for path in ("/bare/tool", "bare/tool", "/bare/other/paint"):
         answer = await fs.exec(path)
         assert type(answer) is Run, path
         assert [error.kind for error in answer.errors] == [ErrorKind.unsupported], path
         assert (answer.exit_code, answer.stdout, answer.stderr) == (126, "", ""), path
+    missing_bin = await fs.exec("/bin/paint")
+    assert type(missing_bin) is Run
+    assert [error.kind for error in missing_bin.errors] == [ErrorKind.not_found]
+    assert (missing_bin.exit_code, missing_bin.stdout, missing_bin.stderr) == (127, "", "")
+    meta = await fs.exec("/.vfs/bin/paint")
+    assert type(meta) is Run
+    assert [error.kind for error in meta.errors] == [ErrorKind.invalid]
+    assert (meta.exit_code, meta.stdout, meta.stderr) == (2, "", "")
 
 
 async def test_a_call_sent_twice_runs_twice() -> None:
@@ -160,7 +175,7 @@ async def test_every_face_answers_exec_with_a_run() -> None:
 
     router = AsyncVirtualFileSystem(storage=RecorderStorage())
     statuses["router served"] = _status(await router.exec("/tool"))
-    unserved = AsyncVirtualFileSystem(storage=RecorderStorage(caps=_NO_EXEC))
+    unserved = AsyncVirtualFileSystem(storage=RecorderStorage(caps=_NO_EXEC), deny_ops={"exec"})
     statuses["router unsupported"] = _status(await unserved.exec("/tool"))
     session = await router.session(authority=ALICE)
     statuses["async session served"] = _status(await session.exec("/tool"))
@@ -189,7 +204,7 @@ async def test_every_face_answers_exec_with_a_run() -> None:
 
 def _the_sync_faces(statuses: dict[str, int]) -> None:
     """Drive the facade and its session on a thread of their own, as a caller without a loop does."""
-    with VirtualFileSystem(storage=RecorderStorage(caps=_NO_EXEC)) as unserved:
+    with VirtualFileSystem(storage=RecorderStorage(caps=_NO_EXEC), deny_ops={"exec"}) as unserved:
         statuses["facade unsupported"] = _status(unserved.exec("/tool"))
         statuses["sync session unsupported"] = _status(unserved.session(authority=ALICE).exec("/tool"))
     fs = VirtualFileSystem(storage=RecorderStorage())
@@ -209,3 +224,78 @@ def _the_sync_faces(statuses: dict[str, int]) -> None:
 def _status(answer: object) -> int:
     """The exit status of an answer that must be a Run, or -1 when it is not one."""
     return answer.exit_code if isinstance(answer, Run) else -1
+
+
+# ---------------------------------------------------------------------------
+# Line-internal exec entry points
+# ---------------------------------------------------------------------------
+
+
+async def test_exec_and_exec_streams_are_one_call_and_one_row() -> None:
+    """exec and exec_streams each leave exactly one call-log row with verb='exec'."""
+    fs, _runner = await _mounted(Run(ops=("exec",), stdout="ok\n", stderr="", exit_code=0))
+    try:
+        r_exec = await fs.exec("/tools/x", ["a"], authority=ALICE)
+        assert (r_exec.success, r_exec.stdout) == (True, "ok\n")
+        streams = await fs.exec_streams("/tools/x", ["a"], authority=ALICE)
+        assert (streams.run.success, streams.run.stdout) == (True, "ok\n")
+        assert streams.writes == ((1, b"ok\n"),)
+
+        store = fs._kernel_store
+        await store.drain()
+        calls = store.tables.calls
+
+        rows = await store.query(lambda tx: tx.execute(select(calls).order_by(calls.c.call_id)))
+        exec_rows = [row for row in rows if row.verb == "exec"]
+        assert len(exec_rows) == 2
+        assert all(row.status == "ok" and row.exit_code == 0 for row in exec_rows)
+        assert await fs.exec_takes_input("bad\tpath", authority=ALICE) is False
+
+        # Invalid authority returns a refused Run instead of crashing in _with_saved_output.
+        invalid_auth: Any = "bad"
+        bad_auth = await fs.exec("/tools/x", authority=invalid_auth)
+        assert (bad_auth.success, bad_auth.exit_code) == (False, 2)
+    finally:
+        await fs.close()
+    assert await fs.exec_takes_input("/bin/x", authority=ALICE) is False
+
+
+async def test_a_storages_text_reaches_a_line_as_its_bytes() -> None:
+    """A storage declaring exec returns text that reaches a shell line as its exact UTF-8 bytes."""
+
+    class _ExecMount(InMemoryStorage):
+        def capabilities(self) -> frozenset[Op]:
+            exec_op: Op = "exec"
+            return super().capabilities() | frozenset((exec_op,))
+
+        async def exec(self, *_args: object, **_kwargs: object) -> Run:
+            return Run(ops=("exec",), stdout="café 日本\n", stderr="warn\n", exit_code=0)
+
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mount(_ExecMount(), "/tools", authority=Authority.system())
+        assert (await fs.write(path="/tools/say", content="", executable=True, authority=ALICE)).success
+        streams = await fs.exec_streams("/tools/say", authority=ALICE)
+        assert streams.writes == ((1, "café 日本\n".encode()), (2, b"warn\n"))
+        r = await fs.cli("/tools/say > /out.txt", authority=ALICE)
+        assert (r.success, r.exit_code, r.stderr) == (True, 0, "warn\n")
+        read_back = await fs.read("/out.txt", authority=ALICE)
+        assert read_back.one().content == "café 日本\n"
+    finally:
+        await fs.close()
+
+
+def test_the_line_methods_are_no_verb() -> None:
+    """exec_streams and exec_takes_input are in LINE_METHODS, not in caps, VirtualFileSystem, or exports."""
+    assert set(ops.LINE_METHODS) == {"exec_streams", "exec_takes_input"}
+    assert ops.LINE_METHODS.isdisjoint(ops.ALL_OPS | ops.MANAGEMENT_METHODS | ops.FRONT_METHODS)
+    router = AsyncVirtualFileSystem()
+    assert ops.LINE_METHODS.isdisjoint(router.capabilities())
+    for name in ops.LINE_METHODS:
+        assert not hasattr(VirtualFileSystem, name)
+        assert name not in vfs.__all__
+    api_path = FsPath(__file__).resolve().parents[2] / "docs-app" / "src" / "lib" / "generated" / "api.json"
+    if api_path.is_file():
+        api = json.loads(api_path.read_text(encoding="utf-8"))
+        async_members = {m["name"] for m in api["objects"]["AsyncVirtualFileSystem"]["members"]}
+        assert ops.LINE_METHODS.isdisjoint(async_members)

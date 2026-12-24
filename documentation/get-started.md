@@ -18,6 +18,14 @@ To keep files in PostgreSQL, add its driver instead.
 pip install "vfs-py[postgres]"
 ```
 
+VFS brings wasiverse, the library that runs programs such as Python and `jq` in a sandbox, and **it installs no program**. Nothing on this page needs one. To put all nine on your machine, run this once. It downloads 443 MB on Linux x86-64.
+
+```bash
+wasiverse download --all
+```
+
+To fetch only some, name them, as in `wasiverse download jq python`. VFS never downloads a program itself. [Take VFS to Production](how-to/take-vfs-to-production.md#step-10-give-the-application-its-programs) says how an application is built with its programs.
+
 ## Create a File System and Use It
 
 Run this in a Python script, a Python prompt, or a Jupyter notebook.

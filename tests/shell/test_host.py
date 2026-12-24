@@ -33,6 +33,7 @@ from vfs.shell.host_components import OpenFileCache, RefusalLog
 from vfs.shell.terminal import TerminalCapture, active_capture, capture_terminal_file
 from vfs.storage.backends.database import seams
 from vfs.storage.backends.memory import InMemoryStorage
+from vfs.turns import ShellState
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -212,6 +213,7 @@ async def _read_only_ro() -> AsyncVirtualFileSystem:
     ok(await fs.write(path="/w/keep.txt", content="kept", parents=True, authority=SYSTEM))
     ok(await fs.mkdir("/ro", authority=SYSTEM))
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    ok(await fs.set_posture("/bin", "read", authority=SYSTEM))
     ok(await fs.grant("/w", "ada", "read_write", authority=SYSTEM))
     ok(await fs.grant("/ro", "ada", "read", authority=SYSTEM))
     return fs
@@ -247,6 +249,7 @@ async def test_a_command_never_runs_before_its_refused_redirection() -> None:
     ok(await fs.write(path="/w/keep.txt", content="kept", parents=True, authority=SYSTEM))
     ok(await fs.mkdir("/ro", authority=SYSTEM))
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    ok(await fs.set_posture("/bin", "read", authority=SYSTEM))
     ok(await fs.grant("/w", "ada", "read_write", authority=SYSTEM))
     ok(await fs.grant("/ro", "ada", "read", authority=SYSTEM))
     result = await fs.cli("{ rm /w/keep.txt; echo done; } > /ro/out.txt; echo status=$?", authority=ADA)
@@ -265,6 +268,7 @@ async def test_a_folder_removed_is_made_again() -> None:
 async def test_two_authorities_see_different_listings() -> None:
     fs = AsyncVirtualFileSystem()
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    ok(await fs.set_posture("/bin", "read", authority=SYSTEM))
     ok(await fs.write(path="/ada/notes.md", content="mine", parents=True, authority=SYSTEM))
     ok(await fs.write(path="/grace/plan.md", content="hers", parents=True, authority=SYSTEM))
     ok(await fs.grant("/ada", "ada", "read_write", authority=SYSTEM))
@@ -307,7 +311,7 @@ async def test_a_name_vfs_resolves_runs_refuses_or_is_not_found() -> None:
 
 
 async def test_search_is_the_search_verb_called_as_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:
-    fs = AsyncVirtualFileSystem()
+    fs = AsyncVirtualFileSystem(tool_vectors=False)
     calls: list[tuple[str, Authority | None]] = []
     real_search = fs.search
 
@@ -316,8 +320,8 @@ async def test_search_is_the_search_verb_called_as_the_caller(monkeypatch: pytes
         return await real_search(query, **kwargs)
 
     monkeypatch.setattr(fs, "search", spy)
-    result = await fs.cli("search nothing-here; echo $?; search", authority=ADA)
-    assert calls == [("nothing-here", ADA)]
+    result = await fs.cli("search xyzzyplugh; echo $?; search", authority=ADA)
+    assert calls == [("xyzzyplugh", ADA)]
     assert result.stdout == "1\n"
     assert "Usage: search" in result.stderr
     assert result.exit_code == 2
@@ -411,6 +415,7 @@ async def test_an_open_after_a_revoke_is_refused(monkeypatch: pytest.MonkeyPatch
     ok(await fs.mkdir("/w", authority=SYSTEM))
     ok(await fs.write(path="/w/f", content="secret\n", authority=SYSTEM))
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    ok(await fs.set_posture("/bin", "read", authority=SYSTEM))
     ok(await fs.grant("/w", "ada", "read", authority=SYSTEM))
 
     async def revoke(n: int) -> None:
@@ -1174,6 +1179,7 @@ async def test_refusals_read_as_unix_errors() -> None:
 async def test_a_closed_storage_reads_as_permission_denied() -> None:
     fs = AsyncVirtualFileSystem()
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    ok(await fs.set_posture("/bin", "read", authority=SYSTEM))
     ok(await fs.write(path="/f.txt", content="x", authority=SYSTEM))
     result = await fs.cli("echo y > /g.txt", authority=ADA)
     assert result.exit_code == 1
@@ -1575,7 +1581,7 @@ async def test_a_trash_address_on_a_mount_is_denied_as_its_original_path(mount: 
     ok(await fs.write(path=f"{mount}/contracts/old.md", content="SECRET\n", parents=True, authority=SYSTEM))
     ok(await fs.delete(f"{mount}/contracts/old.md", authority=SYSTEM))
 
-    result = await fs.cli(line.format(address=f"{mount}/.vfs/trash/contracts/old.md"), authority=ADA)
+    result = await fs.cli(line.format(address=f"/trash{mount}/contracts/old.md"), authority=ADA)
     assert result.exit_code == 1 and result.stdout == ""
     assert "Permission denied" in result.stderr
     assert any(e.kind is ErrorKind.policy_denied for e in result.errors)
@@ -1599,7 +1605,7 @@ async def test_a_listing_of_a_bare_trash_root_is_denied_as_the_same_listing_of_t
     ok(await fs.delete(f"{mount}/contracts/old.md", authority=SYSTEM))
 
     at_root = await fs.cli(line.format(root=mount or "/"), authority=ADA)
-    at_trash = await fs.cli(line.format(root=f"{mount}/.vfs/trash"), authority=ADA)
+    at_trash = await fs.cli(line.format(root=f"/trash{mount}"), authority=ADA)
     for result in (at_root, at_trash):
         assert result.exit_code != 0 and result.stdout == ""
         assert [e.kind for e in result.errors] == [ErrorKind.policy_denied]
@@ -1615,7 +1621,7 @@ async def test_a_listing_of_a_bare_trash_root_with_no_policy_names_the_deleted_f
     ok(await fs.write(path=f"{mount}/contracts/old.md", content="SECRET\n", parents=True, authority=SYSTEM))
     ok(await fs.delete(f"{mount}/contracts/old.md", authority=SYSTEM))
 
-    result = await fs.cli(line.format(root=f"{mount}/.vfs/trash"), authority=ADA)
+    result = await fs.cli(line.format(root=f"/trash{mount}"), authority=ADA)
     assert result.exit_code == 0
     assert "old.md" in result.stdout
 
@@ -1909,7 +1915,7 @@ async def test_shell_mv_and_cp_overwrite_by_default_and_respect_n_and_f() -> Non
     mv_over = await fs.cli("mv /m1.txt /target.txt", authority=ADA)
     assert mv_over.exit_code == 0, mv_over.stderr
     assert (await fs.read("/target.txt", authority=SYSTEM)).rows[0].content == "moved1\n"
-    assert (await fs.read("/.vfs/trash/target.txt", authority=SYSTEM)).rows[0].content == "displaced\n"
+    assert (await fs.read("/trash/target.txt", authority=SYSTEM)).rows[0].content == "displaced\n"
 
     mv_nf = await fs.cli("mv -n -f /m2.txt /target.txt", authority=ADA)
     assert mv_nf.exit_code == 0, mv_nf.stderr
@@ -1940,3 +1946,55 @@ async def test_a_line_with_no_session_has_no_tmpdir() -> None:
     told = await fs.cli('echo "[$TMPDIR]"', authority=ADA)
 
     assert told.stdout == "[]\n"
+
+
+# ---------------------------------------------------------------------------
+# A line's HOME is its caller's home
+# ---------------------------------------------------------------------------
+
+PAIR = Authority.on_behalf_of({Principal("ann"), Principal("ben")}, actor=Principal("bot", kind="service"))
+
+
+async def test_a_lines_home_is_its_callers_and_is_made_by_the_first_write_beneath_it() -> None:
+    fs = AsyncVirtualFileSystem()
+
+    told = await fs.cli('echo "$HOME"; cd ~ && pwd', authority=ADA)
+    assert (told.stdout, told.exit_code) == ("/home/ada\n/home/ada\n", 0), told.stderr
+    assert (await fs.stat("/home/ada", authority=SYSTEM)).success is False
+
+    wrote = await fs.cli("echo x > ~/notes.md; cat ~/notes.md", authority=ADA)
+    assert (wrote.stdout, wrote.exit_code) == ("x\n", 0), wrote.stderr
+    assert ok(await fs.stat("/home/ada", authority=SYSTEM)).one().kind == "directory"
+
+
+async def test_a_caller_with_no_home_and_a_file_system_that_keeps_none_have_home_at_the_root() -> None:
+    fs, plain = AsyncVirtualFileSystem(), AsyncVirtualFileSystem(homes=False)
+
+    assert (await fs.cli('echo "$HOME"', authority=PAIR)).stdout == "/\n"
+    assert (await plain.cli('echo "$HOME"', authority=ADA)).stdout == "/\n"
+
+
+async def test_a_home_an_env_names_is_replaced_by_the_callers() -> None:
+    fs = AsyncVirtualFileSystem()
+
+    handed = await run_line(fs, 'echo "$HOME"', ADA, env=[("HOME", "/x"), ("PATH", "/bin")])
+    tool = await fs._tool_cli('echo "$HOME"', env={"HOME": "/x"}, authority=ADA)
+
+    assert handed.stdout == "/home/ada\n"
+    assert tool.stdout == "/home/ada\n"
+    given = host_module._with_home([("HOME", "/x"), ("PATH", "/bin"), ("HOME", "/y")], fs, ADA)
+    assert given == [("PATH", "/bin"), ("HOME", "/home/ada")], "the machine is handed one HOME, the caller's"
+
+
+async def test_a_session_keeps_no_home_and_finds_the_callers_again_on_its_next_line() -> None:
+    fs = AsyncVirtualFileSystem()
+    session = await fs.session("c", principal="ada")
+
+    moved = await session.cli('export HOME=/x; echo "$HOME"')
+    again = await session.cli('echo "$HOME"')
+    stored = ShellState("/", (("HOME", "/"), ("PATH", "/bin")))
+    old, end = await host_module.run_session_cli(fs, 'echo "$HOME"', ADA, fs._lines, state=stored)
+
+    assert (moved.stdout, again.stdout) == ("/x\n", "/home/ada\n")
+    assert old.stdout == "/home/ada\n"
+    assert end is not None and "HOME" not in dict(end.env)

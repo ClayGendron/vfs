@@ -71,6 +71,38 @@ The call log is the record a [kernel](#kernel) keeps of every verb call, `cli` s
 
 The call log lives in four SQL tables (`vfs_calls`, `vfs_call_subjects`, `vfs_call_writers`, and `vfs_call_losses`) inside the root [storage](#storage)'s database, or in memory when the root is in memory. Records stay for at least `log_lifetime` (365 days by default) and are removed only when [`destroy`](#destroy) runs on the root's [trash](#trash). Pass `log_text=False` to omit arguments and printed streams, or `log=False` to write no call-log records while still minting a `call_id` for every call. See [Call Log](call-log.md).
 
+## Compiled cache
+
+The compiled cache is the folder where wasiverse, the library that runs programs for VFS, keeps each program compiled to this machine's code. It is apart from the [program store](#program-store), and `wasiverse download` fills both. A program found there starts at once, and one that is not there is compiled at its first run.
+
+A compiled program is machine code that the application's own process runs, so the folder must be private. It must belong to the user the application runs as, and on Linux and macOS its mode is `0700` and each file's `0600`. A cache that another user made is refused, and so is a copy of one, unless the host sets `VFS_TRUST_COPIED_PROGRAMS=1` for a cache it built itself. A refused cache stops no program: each process compiles the program again and warns with a message that starts `[cache]`. The variable `WASIVERSE_CACHE` names the folder, and where it is not set the platform's own cache folder is used.
+
+## Connected server
+
+A connected server is an external Model Context Protocol (MCP) server attached to a [kernel](#kernel) by `add_mcp` and served by the router under `/mcp/<name>`. It connects over Streamable HTTP or as a child process with no shell, creates no [mount](#mount), and appears as four directories (`prompts`, `resources`, `tools`, and the server directory itself) holding cleaned UTF-8 manuals, `resources/index`, and one file per advertised resource named by the first 16 hexadecimal characters of the SHA-256 of its URI.
+
+Every listing and manual read is answered from an immutable snapshot without waiting on the network, checked against the caller's rung in the root [storage](#storage). Only reading a resource file fetches a live body from the server, with no caching. When a server is down or its latest background walk failed, answers that show a [row](#row) of that server carry a warning while continuing to serve the last snapshot. See [Connect an MCP Server](../how-to/connect-an-mcp-server.md).
+
+## Context
+
+A context is the per-call object a [kernel](#kernel) hands to a host [tool](#tool) whose signature declares one parameter annotated `ToolContext` (for a plain `def` function) or `AsyncToolContext` (for an `async def` function). The parameter is excluded from the tool's schema and [manual](#manual), and a fresh instance is supplied on every `exec` call.
+
+A context exposes four read-only facts of the enclosing call — `authority`, `cwd`, immutable `env`, and `session` (the `SessionLabel` when run through a [session](#session), or `None`) — together with all 29 verbs of the file tree less `authority`. Relative paths are joined to `cwd`, and `glob`, `grep`, and `search` default to `cwd` when `paths` is omitted. Every nested call runs as the tool's caller, passes every matching [policy](#policy) as a [step](#step) of its own, writes a [call log](#call-log) record whose parent is the enclosing `exec`, and when run inside a session records changes under that session and [turn](#turn) without passing the session's write guard.
+
+A tool does through its context only what its caller may do. When the enclosing call returns, raises, passes its deadline, or is cancelled, the context ends: every nested call in flight through it is cancelled, and any later call on it returns a `vfs.cancelled` [answer](#answer) without touching [storage](#storage), policies, or the call log. A context guards against careless host code rather than untrusted code, cannot be pickled, and ending it closes neither the file tree nor any session.
+
+## Credential
+
+A credential is the secret a [connected server](#connected-server) asks of whoever calls it, with the one header it is sent in: a bearer token, written `Authorization: Bearer <token>`, or a value under a header the host names, such as `X-Api-Key`. A host makes one with `Credential.bearer` or `Credential.header`; the bare constructor is refused.
+
+A credential shows nothing of itself. Its `repr`, its `str` and every format hide the secret, it cannot be pickled or changed, and a copy of it is the same object. vfs writes it in one header of a request to the one origin the host registered and in no path, row, reply, error or log record. See [Credentials](python-api/credentials.md).
+
+## Credential store
+
+A credential store is an object of the host's own with one coroutine, `get`, that answers the [credential](#credential) for one caller on one [connected server](#connected-server), or `None` for a caller the host holds nothing for. It is asked with a `CredentialRequest`: the server's name, its resource and the caller's authority. How it keeps a credential, in a vault, a table or a token service, is the host's.
+
+A store may also have the coroutine `rejected`, which is told once when the server refuses, with status 401, a call, a read, a walk or an open that carried a credential `get` returned for the operation that sent it. vfs keeps no credential of its own, so the store is the one place a credential is cached. See [Credentials](python-api/credentials.md).
+
 ## Deleted row
 
 A deleted row is a file or a directory that was deleted and is kept, so that it can be brought back. A delete in VFS can be undone. The [entry](#entry) is not removed. It is marked as deleted and stays in its [storage](#storage).
@@ -85,9 +117,13 @@ Only `destroy` removes a deleted row for good, which is to [destroy](#destroy) i
 
 To destroy is to remove a [deleted row](#deleted-row) for good. No call undoes it. It is the one word VFS uses for the permanent act, in the verb `destroy` and in the kernel's own records.
 
-`destroy` acts on the [trash](#trash) alone. At a trash path, such as `/.vfs/trash/notes/plan.md`, it destroys the newest deleted row there, with every row deleted with it, whatever their age. At the head, `/.vfs/trash`, it runs the retention pass: it destroys every row deleted longer ago than the [mount](#mount)'s `trash_days`, and at the root's trash it also removes the kernel's expired records. A live file is never destroyed. Delete it first, then destroy its trash path; any other path is refused with `invalid`. Each row destroyed is reported at its trash path with the status `destroyed`.
+`destroy` acts on the [trash](#trash) alone. At a trash path, such as `/trash/notes/plan.md`, it destroys the newest deleted row there, with every row deleted with it, whatever their age. At the head, `/trash` (or `/trash/<mount>` for another mount), it runs the retention pass: it destroys every row deleted longer ago than the [mount](#mount)'s `trash_days`, and at `/trash` (the root's head) it also removes the kernel's expired records. A live file is never destroyed. Delete it first, then destroy its trash path; any other path (including the old seam address `/.vfs/trash`) is refused with `invalid`. Each row destroyed is reported at its face trash path with the status `destroyed`.
 
 Only the system actor destroys a row that everyone does not hold `read_write` on. Any other caller is refused with `permission_denied` there, whatever it owns or is granted. At the head, any other caller is refused wherever a posture of the mount is below `read_write`, so the retention pass is scheduled as the system actor. `destroy` is a developer's verb, and the tools an agent is given leave it out.
+
+## Door
+
+The door is the way a program that VFS runs calls a verb directly, such as `search`, as its caller. A program's other way to your files is to open them. The caller of the run asks for the door with `VFS_DOOR=1` in the variables of the run. The ask adds no right: each call is judged as the caller, and the [policies](#policy) and the [call log](#call-log) see it. See [The Door](programs.md#the-door).
 
 ## Entry
 
@@ -119,7 +155,7 @@ In code the envelope is `Outcome`. Every answer is an `Outcome` or a subclass of
 
 ## Executable bit
 
-The executable bit is the one mode bit a file stores. Set, the file may be run by naming it. Who may read or write a file is decided by grants, not by bits.
+The executable bit is the one mode bit a file stores. Running a file by naming it needs `read` at the path and the bit. Who may read or write a file is decided by grants, not by bits.
 
 `chmod` sets and clears it, at the level an `edit` needs, and a file's owner may change its own. A new file starts without it unless its write states it. An overwrite, an edit, an append, a move, a delete and a restore keep it, and a copy carries it. A directory carries no bit. A [storage](#storage) that keeps no bit refuses `chmod` and a write that states the bit.
 
@@ -155,6 +191,14 @@ A count is not a score. A `GrepHit` has no `score`, and a `SearchHit` has no `li
 Not every row of a verb that finds is a hit. `glob` finds entries by their names and finds nothing inside them, so its rows are plain rows of entries.
 
 The hits of the two verbs do not join. `&` and `|` between an [answer](#answer) of `grep` and an answer of `search` raise `TypeError`, since the joined row would be the hit of neither verb. To find lines in what a search ranked, hand `grep` the paths: `fs.grep("30 days", paths=ranked.paths)`.
+
+## Home
+
+A home is the directory a caller has for its own files, `/home` and then a name made from the caller's one subject, such as `/home/alice`. A caller with exactly one subject has one. A set of subjects, the system and a caller with no name have none. A line's `HOME` names it, so `~` and a bare `cd` reach it.
+
+A caller may always write in its own home, and no grant is stored for it: the right comes from a rule the root [storage](#storage) applies to every caller it is told the name of. The home is made the first time its owner writes beneath it, and `/home` is closed to everyone the first time a home is made. Another caller sees nothing of a home until its owner shares a file or a directory from it by a grant. Then that caller sees what was shared, and the directories on the way to it, and nothing else.
+
+A file system has homes unless it is built with `homes=False`, and where its root storage keeps them. The SQLite, Postgres and in-memory storages do. [Give Each Caller a Home](../how-to/give-each-caller-a-home.md) shows how a home is used and shared.
 
 ## Interrupt
 
@@ -193,6 +237,18 @@ The kernel is the object that holds the file tree and answers every call on it. 
 In code the kernel is `AsyncVirtualFileSystem`, with calls you `await`. `VirtualFileSystem` is the same kernel with plain calls. One kernel is one file tree. A kernel never holds another kernel, and two file trees are joined only through a storage.
 
 The name follows the kernel of an operating system, which every call on a file passes through.
+
+## Manifest
+
+A manifest is a file named exactly `SKILL.md`. It begins with a block of YAML between two lines `---`, its frontmatter, which holds the `name` and the `description` of a [skill](#skill), and then the skill's instructions in Markdown. **A manifest is well-formed when its frontmatter closes within 65,536 bytes and its `name` and `description` keep the rules of [the format of a skill](skill-format.md).** Only a well-formed manifest makes its directory a skill.
+
+`skills --check` in a line says whether a manifest is well-formed, and prints one line for each rule it breaks.
+
+## Manual
+
+A manual is the UTF-8 text stored at a [tool](#tool)'s path, `/bin/<name>`, a file of the root [storage](#storage) that the file system writes before the first call that can see `/bin`. It is built once when the tool is registered on a file system and ends with a single newline.
+
+A manual holds up to five blocks in fixed order: the function's docstring cleaned with `inspect.cleandoc` (omitted when empty), a `Usage:` line, an `Arguments:` block with one aligned row per parameter (a description of several lines folded to one; omitted when there is none), an `Input schema:` line of compact sorted-key JSON, and an optional `Output schema:` line when Pydantic can express the return annotation. An `Input:` line under `Usage:` says how connected input is bound, where the host named no input parameter and some required argument can take input. Reading a manual requires `read` at `/bin/<name>` and never calls the tool's function.
 
 ## Mount
 
@@ -236,6 +292,12 @@ Each page is a new read. VFS keeps no snapshot between pages. A file added or re
 
 Some calls take no page. `ls` of a batch of `paths` is refused with `invalid` when it passes `after` or `limit`. So is `glob` with `max_count`. `grep` takes no `after`. The `limit` of `search` is how many [hits](#hit) it returns, not a page.
 
+## Per-caller server
+
+A per-caller server is a [connected server](#connected-server) registered with a [credential store](#credential-store), so that it is called as its caller. It holds one connection for each caller, keyed by the actor and the subjects it acts for, each by name and kind, and each connection carries the [credential](#credential) the store returns for that caller. Each caller is shown the lists the server gave that caller.
+
+A server holds at most `caller_connections` such connections, 1,024 by default, and one no operation has used for an hour is closed by the next operation that looks. A caller with no name is refused before the store is asked. A listing from above and a `search` open no connection. See [Connect an MCP server](../how-to/connect-an-mcp-server.md#a-server-that-needs-a-credential).
+
 ## Policy
 
 A policy is a rule that the host writes as an `async` Python function marked with `@policy`. VFS calls the function just before each matching [step](#step) runs, and the function returns `Decision.allow()` or `Decision.deny(reason)` (or, once asking ships, awaits an [interrupt](#interrupt) asking its caller).
@@ -253,6 +315,12 @@ A policy can take access away and can never give it. For a change, VFS first pro
 
 A policy that breaks fails closed and refuses the step. That covers a policy that raises an error, one that returns anything other than a `Decision`, and one that takes longer than its timeout (10 seconds by default). Policies are not called for work VFS does as `Authority.system()`. See [Policies](python-api/policies.md).
 
+## Program store
+
+The program store is the folder on a host that holds the files of the programs downloaded there, such as Python and `jq`. The command `wasiverse download` fills it when the application is built. No call of VFS downloads a program, so a program whose files are not in the store when a file system starts is not offered.
+
+Each file is checked against the pinned release of wasiverse when a process first runs its program, and again when the file's identity, size or times change. A program whose files have gone, or have changed, does not run: its caller is answered `vfs.unavailable.program`, and the host's log names the program and the command that restores it. The variable `WASIVERSE_STORE` names the folder, and where it is not set the platform's own data folder is used. The same programs compiled to machine code are kept apart, in the [compiled cache](#compiled-cache).
+
 ## Request key
 
 A request key is a caller-chosen string (1 to 255 printable ASCII characters from `!` to `~`, passed as `request_key`) that names one mutating call so a resend after a lost reply does not apply the change twice.
@@ -260,6 +328,12 @@ A request key is a caller-chosen string (1 to 255 printable ASCII characters fro
 When a [storage](#storage) declaring the `replay` trait commits a keyed call, it keeps the [answer](#answer) alongside the change for that caller and key. Resending the exact same call by the same caller within the retention window returns the stored answer with one `vfs.replayed` info record and runs no write. Sending different arguments under a live key is refused as `vfs.invalid`; a refused call keeps no answer and runs fresh when retried.
 
 A request key is scoped per caller and per [mount](#mount): an anonymous caller cannot send one, another caller reusing the same key learns nothing of the first caller's receipt, and a batch spanning two mounts replays only the mount that committed.
+
+## Reserved name
+
+A reserved name is one of the seven Unix names kept as the first segment at the root of a file tree: `bin`, `dev`, `home`, `mcp`, `proc`, `tmp`, and `trash`.
+
+Four of the seven (`dev`, `mcp`, `proc`, and `trash`) are [views](#view) answered by the [kernel](#kernel) and stored in no [storage](#storage); `bin`, `home` and `tmp` are directories of the root storage, and only the system writes beneath `/bin`. No storage may be mounted at or beneath a reserved name, and no file mutation writes beneath a view. The same names inside a mount — such as `/data/bin` or `/data/trash` — are ordinary. See [The Root of a File System](../explanation/the-root-of-a-file-system.md).
 
 ## Rewind
 
@@ -328,6 +402,12 @@ A file in a session folder is an ordinary [entry](#entry) with versions, and it 
 
 A session has a folder where the root [storage](#storage) keeps session folders. The SQLite, Postgres and in-memory storages do.
 
+## Skill
+
+A skill is a directory that holds a well-formed [manifest](#manifest), a file named `SKILL.md` whose `name` is the directory's own name. **Nothing else marks a skill: it is stored, granted, moved and searched as any other directory, wherever it is.** A skill may hold scripts and other files beside its manifest, and they are ordinary files too.
+
+`skills` in a line of the shell lists each skill its caller may read, as the skill's directory and its description. [Give an agent skills](../how-to/give-an-agent-skills.md) shows how to install one, and [the format of a skill](skill-format.md) states the manifest in full.
+
 ## Stamp
 
 A stamp is a note that a [session](#session) keeps about one file. The note says that the agent was shown the file, and which version of it. The version is kept as the file's [vid](#vid).
@@ -369,15 +449,25 @@ In code a storage is any object with the members of `StorageBackend`. It has a n
 
 A kernel that is given no storage makes an `InMemoryStorage` for its root. A storage can also wrap another kernel, and that is the only way two file trees are joined.
 
+## Token audience
+
+A token audience is the service a token names as the one it is for: the server's resource, its URL with the scheme and host in lower case and no fragment. A [credential store](#credential-store) that mints or exchanges a token for a [connected server](#connected-server) names that server's resource as the token audience. It is not an [audience](#audience), which is the set of people a session acts for.
+
+## Tool
+
+A tool is a host-written Python function (plain `def`, `async def`, or a callable object with `name=`) marked with `@tool` and registered on a [kernel](#kernel) via `add_tool`. Decorating a function returns a frozen `Tool` descriptor and registers nothing; no [storage](#storage) stores a tool's function, only its manual.
+
+Once registered, the tool's [manual](#manual) is a file of the root storage at `/bin/<name>`, executable and marked as a tool's, written by the file system before the first call that can see `/bin` and shown as any file is by the caller's access level at that path (`list` for the bare name, `read` for the manual and to run it). A named caller holding `none` who lists, reads or runs the tool gets the same answer as if it were never registered. See [Tools](python-api/tools.md). An edge may name a tool's path as either end, as at any file.
+
 ## Trash
 
-The trash is a view of the [deleted rows](#deleted-row) of a [mount](#mount). For the root mount it is at `/.vfs/trash`, and for a mount at `/m` it is at `/m/.vfs/trash`. The view holds no rows of its own. It shows the deleted rows where they lie.
+The trash is one [view](#view) at `/trash` over the [deleted rows](#deleted-row) of every [mount](#mount). A deleted file is named there by its whole path from `/` with `/trash` in front: `/trash/notes/plan.md` for a row on the root mount, and `/trash/data/c.md` for a row deleted from `/data/c.md` on the mount at `/data`. The view holds no rows of its own; each deleted row stays in the [storage](#storage) that held it, and the router maps `/trash/<path>` to that storage's internal `/.vfs/trash/<local>` address (which is refused at every face).
 
-The trash shows the newest deleted row at each path. Each row reports its trash path, `/.vfs/trash/<path>`. For example, a file deleted at `/notes/plan.md` is listed as `/.vfs/trash/notes/plan.md`. Reading that path reads the deleted file, and listing a directory of the trash lists the deleted rows one level beneath it. A `glob` whose matches hold live rows and trash entries orders them by each row's own path, each trash entry right after the live row at its path, so `/.vfs/trash/p/f.txt` comes between `/p/f.txt` and `/q/f.txt`, and its pages repeat and lose nothing.
+`ls /trash` lists the root storage's deleted roots together with each mount's head (`/trash/<mount>`) at no extra storage statement cost, and `tree`, `glob`, `grep`, and `search` scoped at or beneath `/trash` fan out across the mounts beneath that path. A trash path above a deleted file is a directory, whether or not a directory was ever deleted there: after a delete of `/notes/plan.md` alone, `ls /trash/notes` lists `/trash/notes/plan.md`, and `/trash/notes` shows as a bare name. It is one only for a caller who may see the name of a deleted file beneath it, and to any other caller it is not found. Reading a trash path reads the deleted file, and a `glob` whose matches hold live rows and trash entries orders them in path order, so its pages repeat and lose nothing.
 
-`restore` takes the trash path, or the row's own path, and brings the row back to its own path. The two can differ. Where another caller's deleted file is the newest at a path, the trash path names that newer file, and a restore of it is refused. A caller still restores its own file by the file's own path.
+`restore` takes the face trash path, or the row's own path, and brings the row back to its own path inside the same mount. The two can differ. Where another caller's deleted file is the newest at a path, the trash path names that newer file, and a restore of it is refused. A caller still restores its own file by the file's own path.
 
-Nothing else is written through the trash. A write, an edit, a move or a delete at a trash path is refused. `destroy` of `/.vfs/trash` removes for good every row deleted longer ago than the mount's `trash_days`, and `destroy` of a trash path removes the deleted row there for good. See [destroy](#destroy).
+Nothing else is written through the trash. A write, an edit, a move or a delete at a trash path is refused. `destroy` of `/trash` (the default) runs the root mount's retention pass and removes the kernel's expired records, `destroy` of `/trash/<mount>` runs that mount's retention pass, and `destroy` of a trash path removes the deleted row there for good. See [destroy](#destroy).
 
 ## Trash history
 
@@ -408,3 +498,15 @@ A vid is only for comparing. A caller cannot read a version number out of it, an
 No change has to carry a vid. A change sent without one is made as it is sent.
 
 Every [row](#row) a call returns with a version carries its vid, as `EntryRow.vid`. `write`, `edit`, `delete`, `move`, `copy`, and `restore` take one back as `if_vid`, and a batch as `if_vids`; `move` and `copy` with `replace=True` also take `if_dest_vid` and `if_dest_vids` for the destination being replaced. [`AsyncVirtualFileSystem`](python-api/async-virtual-file-system.md) has each verb's details, and [`Vid`](python-api/entry.md#vfs.Vid) the value itself.
+
+## View
+
+A view is one of the four [reserved names](#reserved-name) at the root that the [kernel](#kernel) answers directly and no [storage](#storage) stores: `dev`, `mcp`, `proc`, and `trash`.
+
+The three served views (`dev`, `mcp`, and `trash`) appear as bare directories in `ls /` and `tree /` at zero storage statement cost; `/proc` is held and answers `not_found` until served. Mutations beneath a view are refused by the path grammar (except `restore` and `destroy` beneath `/trash`), and any shadowed rows stored at those names in a root storage are hidden at every face. See [The Root of a File System](../explanation/the-root-of-a-file-system.md).
+
+## Wasiverse word
+
+A Wasiverse word is a command word that a program of wasiverse, the library that runs programs in a sandbox, answers to: `jq`, `awk` and `rev` are three. It is a file of `/bin` with a [manual](#manual), as a [tool](#tool) is, and a caller who holds `read` there may run it.
+
+Some programs have several words. `jaq` runs the program `jq`, and `rev` is one of 16 words of the program `utils`. Each word is a file of its own, so an access level or a [policy](#policy) at one word says nothing of another. A word is listed where its program was in the [program store](#program-store) when the file system started. See [The Programs a Line Can Run](programs.md).

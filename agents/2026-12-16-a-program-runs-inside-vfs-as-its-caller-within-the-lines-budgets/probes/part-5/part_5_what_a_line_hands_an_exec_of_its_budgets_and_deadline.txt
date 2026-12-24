@@ -1,0 +1,8 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+direct exec: 0 {"active_line_budget": null, "exec_depth": 1}
+from a line under the file system's budgets: 0 {"deadline_left_s": 19.2, "exec_depth": 1, "fields": ["deadline", "fuel", "limits"], "fuel": 9000000000, "limits": {"depth": 200, "fuel_slice": 10000000, "function_depth": 256, "loop_iterations": 1000000, "memory_bytes": 67108864, "module_memory_bytes": 268435456, "nesting": 1000, "output_bytes": 16777216, "pipeline_stages": 64, "slice": 10000, "source_bytes": 1048576, "tokens": 100000, "verb_calls": 500}}
+from a line that lowers them: 0 {"deadline_left_s": 5.0, "exec_depth": 1, "fields": ["deadline", "fuel", "limits"], "fuel": 9000000000, "limits": {"depth": 200, "fuel_slice": 10000000, "function_depth": 256, "loop_iterations": 1000000, "memory_bytes": 67108864, "module_memory_bytes": 268435456, "nesting": 1000, "output_bytes": 4096, "pipeline_stages": 64, "slice": 10000, "source_bytes": 1048576, "tokens": 100000, "verb_calls": 40}}
+verb_calls 3, 'ls /; ls /; peek > /dev/null; echo reached': exit 137, stdout 'bin\ndev\nmcp\ntrash\n', stderr 'bash: the line stopped at its verb_calls budget of 3'
+verb_calls 3, 'ls /; ls /; ls /; peek > /dev/null; echo reached': exit 137, stdout 'bin\ndev\nmcp\ntrash\n', stderr 'bash: the line stopped at its verb_calls budget of 3'
+a tool past its own deadline, direct: 124 False ['vfs.timeout']
+the same from a line: 0 'after 124\n' 'bash: line 1: slow: deadline passed; the tool may still be running'

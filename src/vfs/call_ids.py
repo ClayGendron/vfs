@@ -174,6 +174,16 @@ def session_scope(label: SessionLabel, *, kernel: object | None = None) -> Gener
         _CURRENT_SESSION.reset(token)
 
 
+@contextmanager
+def no_session_scope() -> Generator[None]:
+    """Bind no session for the duration of the block, so a change the kernel makes there is no session's change."""
+    token = _CURRENT_SESSION.set(None)
+    try:
+        yield
+    finally:
+        _CURRENT_SESSION.reset(token)
+
+
 def current_session(kernel: object | None = None) -> SessionLabel | None:
     """Return the active session's label matching *kernel*, or ``None`` when none applies."""
     bound = _CURRENT_SESSION.get()

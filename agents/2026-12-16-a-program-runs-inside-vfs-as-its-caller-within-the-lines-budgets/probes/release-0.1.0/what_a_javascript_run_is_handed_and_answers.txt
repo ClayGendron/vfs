@@ -1,0 +1,176 @@
+node -v, its manual 2653 characters, line 2 '    node - run JavaScript with Node-style modules in the sandbox': exit 0 stopped None out 'wasiverse-js 0.1.0 (QuickJS-ng 0.18.0 + OXC; sandboxed node compatibility)\n' err ''
+    fuel 47.4 M, peak 9.1 MiB, calls []
+bun -v, its manual 2555 characters, line 2 '    bun - run TypeScript and JavaScript with Bun-style interfaces': exit 0 stopped None out 'wasiverse-js 0.1.0 (QuickJS-ng 0.18.0 + OXC; sandboxed bun compatibility)\n' err ''
+    fuel 47.4 M, peak 9.1 MiB, calls []
+js -v, its manual 4415 characters, line 2 '    js, qjs - run JavaScript and TypeScript in the sandbox': exit 0 stopped None out 'wasiverse-js 0.1.0 (QuickJS-ng 0.18.0 + OXC; sandboxed js compatibility)\n' err ''
+    fuel 47.4 M, peak 9.1 MiB, calls []
+qjs -v, its manual 4415 characters, line 2 '    js, qjs - run JavaScript and TypeScript in the sandbox': exit 0 stopped None out 'wasiverse-js 0.1.0 (QuickJS-ng 0.18.0 + OXC; sandboxed qjs compatibility)\n' err ''
+    fuel 47.4 M, peak 9.1 MiB, calls []
+argv of a script: exit 0 stopped None out '["node","s.js","a b","--c"] /work {"HOME":"/","PWD":"/work"}\n' err ''
+    fuel 48.0 M, peak 9.1 MiB, calls ['stat /work/s.js', 'read /work/s.js']
+argv of -e: exit 0 stopped None out '["node","-e","console.log(JSON.stringify(process.argv), process.cwd(), JSON.stringify(process.env));","a b"] /work {"HOME":"/","PWD":"/work"}\n' err ''
+    fuel 47.3 M, peak 9.1 MiB, calls []
+argv of bun run: exit 0 stopped None out '["bun","run","s.js","a"] /work {"HOME":"/","PWD":"/work"}\n' err ''
+    fuel 48.1 M, peak 9.1 MiB, calls ['stat /work/s.js', 'read /work/s.js']
+-p: exit 0 stopped None out '42\n' err ''
+    fuel 47.2 M, peak 9.1 MiB, calls []
+node --help reaching the program: exit 1 stopped None out '' err "Error: open '/work/--help': No such file or directory / at __fs_read (native) / at readFileSync (<wasiverse-bootstrap>:556:84) / at runScriptFile (<wasiverse-bootstrap>:1"
+    fuel 48.2 M, peak 9.1 MiB, calls ['stat /work/--help', 'stat /work/--help.ts', 'stat /work/--help.tsx', 'stat /work/--help.js', 'stat /work/--help.mjs', 'stat /work/--help.cjs', 'stat /work/--help.json', 'stat /work/--help/index.ts', 'stat /work/--help/index.js', 'read /work/--help']
+a runner's word: exit 1 stopped None out '' err "Error: open '/work/-Xhost-results': No such file or directory / at __fs_read (native) / at readFileSync (<wasiverse-bootstrap>:556:84) / at runScriptFile (<wasiverse-boot"
+    fuel 48.1 M, peak 9.1 MiB, calls ['stat /work/-Xhost-results', 'stat /work/-Xhost-results.ts', 'stat /work/-Xhost-results.tsx', 'stat /work/-Xhost-results.js', 'stat /work/-Xhost-results.mjs', 'stat /work/-Xhost-results.cjs', 'stat /work/-Xhost-results.json', 'stat /work/-Xhost-results/index.ts', 'stat /work/-Xhost-results/index.js', 'read /work/-Xhost-results']
+node -, a word that is a file here: exit 1 stopped None out '' err "Error: open '/work/-': No such file or directory / at __fs_read (native) / at readFileSync (<wasiverse-bootstrap>:556:84) / at runScriptFile (<wasiverse-bootstrap>:1573:3"
+    fuel 48.2 M, peak 9.1 MiB, calls ['stat /work/-', 'stat /work/-.ts', 'stat /work/-.tsx', 'stat /work/-.js', 'stat /work/-.mjs', 'stat /work/-.cjs', 'stat /work/-.json', 'stat /work/-/index.ts', 'stat /work/-/index.js', 'read /work/-']
+input by fs.readFileSync(0, "utf8"): exit 0 stopped None out '"a\\nb\\n"\n' err ''
+    fuel 47.6 M, peak 9.1 MiB, calls []
+input by fs.readFileSync("/dev/stdin", "utf8"): exit 0 stopped None out '"a\\nb\\n"\n' err ''
+    fuel 47.6 M, peak 9.1 MiB, calls []
+input by process.stdin.readAllSync().toString(): exit 0 stopped None out '"a\\nb\\n"\n' err ''
+    fuel 47.6 M, peak 9.1 MiB, calls []
+no input: exit 0 stopped None out '""\n' err ''
+    fuel 47.5 M, peak 9.1 MiB, calls []
+process.stdin.on: exit 1 stopped None out '' err 'TypeError: not a function / at <eval> (/work/eval.js:1:14) / at __eval_code (native) / at evalSnippet (<wasiverse-bootstrap>:1565:44) / at __wasiverse_main (<wasiverse-bo'
+    fuel 47.4 M, peak 9.1 MiB, calls []
+the program is the input: exit 0 stopped None out '42\n' err ''
+    fuel 47.4 M, peak 9.1 MiB, calls []
+end: process.exit(3): exit 3 stopped None out '' err ''
+    fuel 45.5 M, peak 9.1 MiB, calls []
+end: process.exit(300): exit 44 stopped None out '' err ''
+    fuel 45.5 M, peak 9.1 MiB, calls []
+end: process.exitCode = 4: exit 4 stopped None out '' err ''
+    fuel 47.3 M, peak 9.1 MiB, calls []
+end: process.exitCode = 4; process.exit(): exit 0 stopped None out '' err ''
+    fuel 45.5 M, peak 9.1 MiB, calls []
+end: console.log('before'); throw new Error('boom'): exit 1 stopped None out 'before\n' err 'Error: boom / at <eval> (/work/eval.js:1:34) / at __eval_code (native) / at evalSnippet (<wasiverse-bootstrap>:1565:44) / at __wasiverse_main (<wasiverse-bootstrap>:1730:'
+    fuel 47.5 M, peak 9.1 MiB, calls []
+end: Promise.reject(new Error('later')): exit 1 stopped None out '' err 'Error: later'
+    fuel 47.4 M, peak 9.1 MiB, calls []
+end: let x = ;: exit 1 stopped None out '' err "SyntaxError: unexpected token in expression: ';' / at /work/eval.js:1:9 / at __eval_code (native) / at evalSnippet (<wasiverse-bootstrap>:1565:44) / at __wasiverse_main ("
+    fuel 47.3 M, peak 9.1 MiB, calls []
+end: function f() { f(); } f(): exit 1 stopped None out '' err 'RangeError: Maximum call stack size exceeded / at f (/work/eval.js:1:15) / at f (/work/eval.js:1:15) / at f (/work/eval.js:1:15) / at f (/work/eval.js:1:15) / at f (/work'
+    fuel 51.2 M, peak 9.1 MiB, calls []
+end: try { (function f() { f(); })() } catch (e) { console.log(e.name) }: exit 0 stopped None out 'RangeError\n' err ''
+    fuel 51.7 M, peak 9.1 MiB, calls []
+timers and promises: exit 0 stopped None out 'first\npromise\nawaited\ntimer\n' err ''
+    fuel 48.7 M, peak 9.1 MiB, calls ['stat /work/s.mjs', 'read /work/s.mjs']
+an await nothing settles: exit 0 stopped None out 'a\n' err ''
+    fuel 48.0 M, peak 9.1 MiB, calls ['stat /work/s.mjs', 'read /work/s.mjs']
+a timer of an hour, 1 s allowed: exit None stopped timeout out '' err ''
+    fuel 0.0 M, peak 9.1 MiB, calls []
+a loop, 100 M of fuel: exit None stopped out of fuel out '' err ''
+    fuel 100.0 M, peak 9.1 MiB, calls []
+a caught allocation past the memory: exit 1 stopped None out '' err 'InternalError: out of memory / at <eval> (/work/eval.js:1:34) / at __eval_code (native) / at evalSnippet (<wasiverse-bootstrap>:1565:44) / at __wasiverse_main (<wasiverse'
+    fuel 47.4 M, peak 9.1 MiB, calls []
+allocations past the memory: exit 1 stopped None out '' err 'InternalError: out of memory / at <eval> (/work/eval.js:1:51) / at __eval_code (native) / at evalSnippet (<wasiverse-bootstrap>:1565:44) / at __wasiverse_main (<wasiverse'
+    fuel 571.4 M, peak 505.1 MiB, calls []
+an allocation of 400 MiB: exit 0 stopped None out '419430400\n' err ''
+    fuel 467.4 M, peak 409.1 MiB, calls []
+await in -e: exit 1 stopped None out '' err "SyntaxError: expecting ';' / at /work/eval.js:1:7 / at __eval_code (native) / at evalSnippet (<wasiverse-bootstrap>:1565:44) / at __wasiverse_main (<wasiverse-bootstrap>:"
+    fuel 47.2 M, peak 9.1 MiB, calls []
+await in -e with an import: exit 0 stopped None out '1\n' err ''
+    fuel 48.2 M, peak 9.1 MiB, calls []
+await in a .js that requires: exit 1 stopped None out '' err "SyntaxError: expecting ';' / at <input>:3:22 / at Function (native) / at runScriptFile (<wasiverse-bootstrap>:1579:90) / at __wasiverse_main (<wasiverse-bootstrap>:1736:3"
+    fuel 47.7 M, peak 9.1 MiB, calls ['stat /work/s.js', 'read /work/s.js']
+a read and a write: exit 0 stopped None out '' err ''
+    fuel 47.5 M, peak 9.1 MiB, calls ['read /work/in.txt', 'stat /work/out.txt', 'write /work/out.txt 0', 'write /work/out.txt 5']
+a write to a file that is there: exit 0 stopped None out '' err ''
+    fuel 47.4 M, peak 9.1 MiB, calls ['stat /work/in.txt', 'write /work/in.txt 0', 'write /work/in.txt 3']
+an append: exit 0 stopped None out '' err ''
+    fuel 47.4 M, peak 9.1 MiB, calls ['read /work/in.txt', 'write /work/in.txt 6']
+fs/promises: exit 0 stopped None out '' err ''
+    fuel 48.6 M, peak 9.1 MiB, calls ['stat /work/s.mjs', 'read /work/s.mjs', 'read /work/in.txt', 'stat /work/o', 'write /work/o 0', 'write /work/o 2']
+Bun.write and Bun.file: exit 1 stopped None out '' err "SyntaxError: expecting ';' / at /work/eval.js:1:7 / at __eval_code (native) / at evalSnippet (<wasiverse-bootstrap>:1565:44) / at __wasiverse_main (<wasiverse-bootstrap>:"
+    fuel 47.4 M, peak 9.1 MiB, calls []
+the same without await: exit 0 stopped None out '' err ''
+    fuel 47.7 M, peak 9.1 MiB, calls ['read /work/d.json', 'stat /work/o.json', 'write /work/o.json 0', 'write /work/o.json 7']
+rename, mkdir, unlink: exit 0 stopped None out '' err ''
+    fuel 47.6 M, peak 9.1 MiB, calls ['stat /work/n', 'stat /work/n', 'mkdir /work/n', 'stat /work/n/m', 'stat /work/n/m', 'stat /work/n', 'mkdir /work/n/m', 'stat /work/in.txt', 'stat /work/b.txt', 'rename /work/in.txt /work/b.txt', 'stat /work/b.txt', 'remove /work/b.txt']
+a missing file, caught: exit 0 stopped None out "ENOENT open 'gone': No such file or directory\n" err ''
+    fuel 47.6 M, peak 9.1 MiB, calls ['read /work/gone']
+a write refused with EACCES, caught: exit 0 stopped None out "EACCES open '/kept/EACCES': Permission denied\n" err ''
+    fuel 47.6 M, peak 9.1 MiB, calls ['stat /kept/EACCES', 'write /kept/EACCES 0']
+a write refused with EROFS, caught: exit 0 stopped None out "EROFS open '/kept/EROFS': Read-only file system\n" err ''
+    fuel 47.6 M, peak 9.1 MiB, calls ['stat /kept/EROFS', 'write /kept/EROFS 0']
+a write refused with ESTALE, caught: exit 0 stopped None out "EIO open '/kept/ESTALE': Stale file handle\n" err ''
+    fuel 47.6 M, peak 9.1 MiB, calls ['stat /kept/ESTALE', 'write /kept/ESTALE 0']
+a write refused with EDQUOT, caught: exit 0 stopped None out "EIO open '/kept/EDQUOT': Quota exceeded\n" err ''
+    fuel 47.6 M, peak 9.1 MiB, calls ['stat /kept/EDQUOT', 'write /kept/EDQUOT 0']
+a write refused with EFBIG, caught: exit 0 stopped None out "EIO open '/kept/EFBIG': File too large\n" err ''
+    fuel 47.6 M, peak 9.1 MiB, calls ['stat /kept/EFBIG', 'write /kept/EFBIG 0']
+a write refused with ENOSPC, caught: exit 0 stopped None out "EIO open '/kept/ENOSPC': No space left on device\n" err ''
+    fuel 47.6 M, peak 9.1 MiB, calls ['stat /kept/ENOSPC', 'write /kept/ENOSPC 0']
+a write refused, not caught: exit 1 stopped None out '' err "Error: open '/kept/ESTALE': Stale file handle / at __fs_write (native) / at writeFileSync (<wasiverse-bootstrap>:578:77) / at <eval> (/work/eval.js:1:29) / at __eval_code"
+    fuel 47.4 M, peak 9.1 MiB, calls ['stat /kept/ESTALE', 'write /kept/ESTALE 0']
+bun:sqlite on a stored file: exit 0 stopped None out '42\n' err ''
+    fuel 48.3 M, peak 9.2 MiB, calls ['stat /work/t.db', 'read /work/t.db', 'write /work/t.db 0', 'read /dev/urandom', 'stat /work/t.db-journal', 'stat /work/t.db-journal', 'stat /work/t.db', 'read /work/t.db-journal', 'write /work/t.db-journal 0', 'write /work/t.db-journal 512', 'read /work', 'write /work/t.db-journal 512', 'write /work/t.db 8192', 'stat /work/t.db-journal', 'remove /work/t.db-journal', 'stat /work/t.db-journal', 'stat /work/t.db', 'read /work/t.db-journal', 'write /work/t.db-journal 0', 'write /work/t.db-journal 8720', 'read /work', 'write /work/t.db-journal 8720', 'write /work/t.db 8192', 'stat /work/t.db-journal', 'remove /work/t.db-journal', 'stat /work/t.db-journal']
+a tmpdir: exit 0 stopped None out '/tmp\n' err ''
+    fuel 47.4 M, peak 9.1 MiB, calls []
+the door with no tools: exit 1 stopped None out '' err 'ToolProtocolError: this session has no tools: the caller passed none / at ToolError (<wasiverse-bootstrap>:1001:13) / at ToolProtocolError (<wasiverse-bootstrap>:1006:1) '
+    fuel 47.9 M, peak 9.1 MiB, calls []
+decode 0.25 MiB of UTF-8: exit 0 stopped None out '262117\n' err ''
+    fuel 1237.9 M, peak 9.8 MiB, calls ['read /work/in.txt']
+decode 1 MiB of UTF-8: exit 0 stopped None out '1048549\n' err ''
+    fuel 4794.2 M, peak 12.0 MiB, calls ['read /work/in.txt']
+decode 2 MiB of UTF-8: exit 0 stopped None out '2097131\n' err ''
+    fuel 9513.9 M, peak 15.0 MiB, calls ['read /work/in.txt']
+decode 4 MiB of UTF-8: exit 0 stopped None out '4194279\n' err ''
+    fuel 19250.9 M, peak 21.0 MiB, calls ['read /work/in.txt']
+decode 5 MiB of UTF-8: exit None stopped out of fuel out '' err ''
+    fuel 20000.0 M, peak 25.0 MiB, calls ['read /work/in.txt']
+decode 1 MiB as latin1: exit 0 stopped None out '1048549\n' err ''
+    fuel 4534.2 M, peak 12.0 MiB, calls ['read /work/in.txt']
+decode 1 MiB of standard input: exit 0 stopped None out '1048549\n' err ''
+    fuel 4794.2 M, peak 12.0 MiB, calls []
+parse 1 MiB of JSON lines: exit 0 stopped None out '456750\n' err ''
+    fuel 5310.5 M, peak 13.7 MiB, calls ['read /work/in.txt']
+import 1 MiB of JSON: exit 0 stopped None out '36540\n' err ''
+    fuel 5449.0 M, peak 13.3 MiB, calls ['stat /work/s.mjs', 'read /work/s.mjs', 'stat /work/d.json', 'read /work/d.json']
+write 10 MiB of text: exit 0 stopped None out '' err ''
+    fuel 692.8 M, peak 19.1 MiB, calls ['stat /work/o', 'write /work/o 0', 'write /work/o 10485760']
+print 1 MiB of text: exit 0 stopped None out 1048577 bytes err ''
+    fuel 115.1 M, peak 12.1 MiB, calls []
+decode 10 MiB of ASCII in pieces of 8 KiB: exit 0 stopped None out '10485760\n' err ''
+    fuel 2149.5 M, peak 41.0 MiB, calls ['read /work/in.txt']
+hash 10 MiB of bytes: exit 0 stopped None out '64\n' err ''
+    fuel 1444.3 M, peak 41.0 MiB, calls ['read /work/in.txt']
+types in s.js under bun: exit 1 stopped None out '' err 'SyntaxError: Missing initializer in const declaration / Expected a semicolon or an implicit semicolon after a statement, but found none / at __oxc_transpile (native) / at'
+    fuel 47.7 M, peak 9.1 MiB, calls ['stat /work/s.js', 'read /work/s.js']
+types in s.mjs under bun: exit 1 stopped None out '' err 'SyntaxError: Missing initializer in const declaration / Expected a semicolon or an implicit semicolon after a statement, but found none / at __oxc_transpile (native) / at'
+    fuel 47.7 M, peak 9.1 MiB, calls ['stat /work/s.mjs', 'read /work/s.mjs']
+types in s.ts under bun: exit 0 stopped None out '42\n' err ''
+    fuel 47.9 M, peak 9.1 MiB, calls ['stat /work/s.ts', 'read /work/s.ts']
+types in s.ts under node: exit 0 stopped None out '42\n' err ''
+    fuel 47.9 M, peak 9.1 MiB, calls ['stat /work/s.ts', 'read /work/s.ts']
+types in an imported m.js under bun: exit 1 stopped None out '' err 'SyntaxError: missing initializer for variable / at /work/m.js:1:8 / at __eval_code (native) / at runScriptFile (<wasiverse-bootstrap>:1583:48) / at __wasiverse_main (<was'
+    fuel 48.0 M, peak 9.1 MiB, calls ['stat /work/s.mjs', 'read /work/s.mjs', 'stat /work/m.js', 'read /work/m.js']
+types in bun -e: exit 0 stopped None out '42\n' err ''
+    fuel 47.5 M, peak 9.1 MiB, calls []
+types in bun's input: exit 0 stopped None out '42\n' err ''
+    fuel 47.6 M, peak 9.1 MiB, calls []
+types in node -e: exit 1 stopped None out '' err 'SyntaxError: missing initializer for variable / at /work/eval.js:1:8 / at __eval_code (native) / at evalSnippet (<wasiverse-bootstrap>:1565:44) / at __wasiverse_main (<wa'
+    fuel 47.4 M, peak 9.1 MiB, calls []
+import ./x beside x.jsx: exit 1 stopped None out '' err "Error: open '/work/x': No such file or directory / at __fs_read (native) / at readFileSync (<wasiverse-bootstrap>:556:84) / at __load_module_source (<wasiverse-bootstrap>"
+    fuel 48.6 M, peak 9.1 MiB, calls ['stat /work/s.mjs', 'read /work/s.mjs', 'stat /work/x', 'stat /work/x.ts', 'stat /work/x.tsx', 'stat /work/x.js', 'stat /work/x.mjs', 'stat /work/x.cjs', 'stat /work/x.json', 'stat /work/x/index.ts', 'stat /work/x/index.js', 'read /work/x']
+import of a .js that sets module.exports: exit 1 stopped None out '' err "SyntaxError: Could not find export 'default' in module '/work/x.js' / at __eval_code (native) / at runScriptFile (<wasiverse-bootstrap>:1583:48) / at __wasiverse_main (<w"
+    fuel 47.9 M, peak 9.1 MiB, calls ['stat /work/s.mjs', 'read /work/s.mjs', 'stat /work/x.js', 'read /work/x.js']
+import with no name of a .cjs: exit 1 stopped None out '' err 'ReferenceError: exports is not defined'
+    fuel 47.9 M, peak 9.1 MiB, calls ['stat /work/s.mjs', 'read /work/s.mjs', 'stat /work/x.cjs', 'read /work/x.cjs']
+require of a .js that exports: exit 1 stopped None out '' err 'SyntaxError: unsupported keyword: export / at <input>:3:1 / at Function (native) / at loadCommonJs (<wasiverse-bootstrap>:1552:88) / at require (<wasiverse-bootstrap>:153'
+    fuel 48.1 M, peak 9.1 MiB, calls ['stat /work/s.js', 'read /work/s.js', 'stat /work/x.js', 'read /work/x.js']
+await below a comment naming require(: exit 1 stopped None out '' err "SyntaxError: expecting ';' / at <input>:4:7 / at Function (native) / at runScriptFile (<wasiverse-bootstrap>:1579:90) / at __wasiverse_main (<wasiverse-bootstrap>:1736:37"
+    fuel 47.7 M, peak 9.1 MiB, calls ['stat /work/s.js', 'read /work/s.js']
+a throw in an ES module file: exit 1 stopped None out '1\n' err 'Error: boom'
+    fuel 47.9 M, peak 9.1 MiB, calls ['stat /work/s.mjs', 'read /work/s.mjs']
+a throw in a CommonJS file: exit 1 stopped None out '1\n' err 'Error: boom / at anonymous (<input>:4:11) / at runScriptFile (<wasiverse-bootstrap>:1580:78) / at __wasiverse_main (<wasiverse-bootstrap>:1736:37)'
+    fuel 47.9 M, peak 9.1 MiB, calls ['stat /work/s.cjs', 'read /work/s.cjs']
+the code of each import error: exit 0 stopped None out "ENOENT open '/work/no': No such file or directory\nundefined Cannot find module 'no'\n" err ''
+    fuel 48.7 M, peak 9.1 MiB, calls ['stat /work/no', 'stat /work/no.ts', 'stat /work/no.tsx', 'stat /work/no.js', 'stat /work/no.mjs', 'stat /work/no.cjs', 'stat /work/no.json', 'stat /work/no/index.ts', 'stat /work/no/index.js', 'read /work/no']
+bun test over four folders: exit 0 stopped None out 'hidden\nin node_modules\n(pass) one\n1 pass, 0 fail\n' err ''
+    fuel 50.1 M, peak 9.1 MiB, calls ['list /work', 'stat /work/.h', 'stat /work/.h', 'list /work/.h', 'stat /work/.h/c.spec.mjs', 'stat /work/a', 'stat /work/a.test.js', 'stat /work/d.test.cjs', 'stat /work/node_modules', 'stat /work/node_modules', 'list /work/node_modules', 'stat /work/node_modules/p', 'stat /work/node_modules/p', 'list /work/node_modules/p', 'stat /work/node_modules/p/b.test.js', 'stat /work/.h/c.spec.mjs', 'read /work/.h/c.spec.mjs', 'stat /work/a.test.js', 'read /work/a.test.js', 'stat /work/node_modules/p/b.test.js', 'read /work/node_modules/p/b.test.js']
+bun test, one file of two not readable: exit 1 stopped None out '' err "Error: open '/work/unreadable.test.js': Permission denied"
+    fuel 48.6 M, peak 9.1 MiB, calls ['list /work', 'stat /work/a', 'stat /work/a.test.js', 'stat /work/unreadable.test.js', 'stat /work/a.test.js', 'read /work/a.test.js', 'stat /work/unreadable.test.js', 'read /work/unreadable.test.js']
+bun test, no test file: exit 0 stopped None out '0 pass, 0 fail\n' err ''
+    fuel 47.5 M, peak 9.1 MiB, calls ['list /work', 'stat /work/a']
+a loop after a line, 100 M of fuel: exit None stopped out of fuel out '1\n' err ''
+    fuel 100.0 M, peak 9.1 MiB, calls []
+decode 4 MiB of two-byte characters: exit 0 stopped None out '2097152\n' err ''
+    fuel 13485.5 M, peak 25.0 MiB, calls ['read /work/in.txt']

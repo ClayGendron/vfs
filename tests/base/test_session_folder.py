@@ -375,7 +375,7 @@ async def test_a_folder_of_an_ended_life_is_ended_before_the_sessions_own_is_mad
 
     assert await standing(fs, "/tmp/ann/c") == [("/tmp/ann/c", False, await life_of_row(fs, "c"))]
     assert kinds(await session.read("/tmp/ann/c/old.txt")) == [ErrorKind.not_found]
-    assert kinds(await session.restore("/.vfs/trash/tmp/ann/c/gone.txt")) == [ErrorKind.not_found]
+    assert kinds(await session.restore("/trash/tmp/ann/c/gone.txt")) == [ErrorKind.not_found]
 
 
 async def test_deleted_rows_of_an_ended_folder_are_purged_before_a_folder_is_made(fs: AsyncVirtualFileSystem) -> None:
@@ -617,7 +617,7 @@ async def test_a_named_callers_retention_on_an_open_root_runs_after_the_first_se
         after = await kernel.destroy(authority=ANN)
 
         assert after.success, after.errors
-        assert [str(row.path) for row in after.rows] == ["/.vfs/trash/docs/b.txt"]
+        assert [str(row.path) for row in after.rows] == ["/trash/docs/b.txt"]
     finally:
         await kernel.close()
 
@@ -634,10 +634,10 @@ async def test_a_named_callers_retention_leaves_a_sessions_expired_trash_and_the
         named = await kernel.destroy(authority=ANN)
 
         assert named.success, named.errors
-        assert [str(row.path) for row in named.rows] == ["/.vfs/trash/docs/a.txt"]
+        assert [str(row.path) for row in named.rows] == ["/trash/docs/a.txt"]
         assert [row[0] for row in await standing(kernel, "/tmp/ann/c") if row[1]] == ["/tmp/ann/c/t.txt"]
         system = await kernel.destroy(authority=SYSTEM)
-        assert [str(row.path) for row in system.rows] == ["/.vfs/trash/tmp/ann/c/t.txt"]
+        assert [str(row.path) for row in system.rows] == ["/trash/tmp/ann/c/t.txt"]
         assert not [row for row in await standing(kernel, "/tmp/ann/c") if row[1]]
     finally:
         await kernel.close()

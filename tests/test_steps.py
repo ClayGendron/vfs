@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
+from collections import UserList
 from collections.abc import Callable, Mapping
 from dataclasses import MISSING, FrozenInstanceError, dataclass, field, fields
 from pathlib import Path as FilePath
@@ -29,7 +30,6 @@ from vfs.steps import (
     MkedgeStep,
     MoveStep,
     Mutation,
-    ReadStep,
     Step,
     WriteStep,
     rows_of,
@@ -385,16 +385,16 @@ def test_paths_and_subtree_of_each_verb() -> None:
         ("delete", {"path": "/dir", "cascade": True}, (Path("/dir"),), True),
         ("delete", {"path": "/dir", "cascade": False}, (Path("/dir"),), False),
         ("delete", {"paths": ["/a", "/b"], "cascade": True}, (Path("/a"), Path("/b")), True),
-        ("restore", {"path": "/.vfs/trash/a.md"}, (Path("/.vfs/trash/a.md"), Path("/a.md")), True),
+        ("restore", {"path": "/trash/a.md"}, (Path("/trash/a.md"), Path("/a.md")), True),
         (
             "restore",
-            {"path": "/.vfs/trash/a.md", "to": "/b.md"},
-            (Path("/.vfs/trash/a.md"), Path("/b.md"), Path("/a.md")),
+            {"path": "/trash/a.md", "to": "/b.md"},
+            (Path("/trash/a.md"), Path("/b.md"), Path("/a.md")),
             True,
         ),
         ("restore", {"paths": ["/a.md", "/b.md"]}, (Path("/a.md"), Path("/b.md")), True),
-        ("destroy", {"path": "/.vfs/trash"}, (Path("/.vfs/trash"),), True),
-        ("destroy", {"path": "/.vfs/trash/a.md"}, (Path("/.vfs/trash/a.md"), Path("/a.md")), True),
+        ("destroy", {"path": "/trash"}, (Path("/trash"),), True),
+        ("destroy", {"path": "/trash/a.md"}, (Path("/trash/a.md"), Path("/a.md")), True),
         ("accept_body", {"path": "/a.md"}, (Path("/a.md"),), False),
         ("versions", {"path": "/a.md"}, (Path("/a.md"),), False),
         ("versions", {"paths": ["/a.md", "/b.md"]}, (Path("/a.md"), Path("/b.md")), False),
@@ -466,19 +466,19 @@ def _listing_call(op: Op, root: str) -> dict[str, object]:
 @pytest.mark.parametrize("op", ["read", "stat", "ls", "restore", "destroy"])
 def test_a_trash_address_on_a_second_mount_shows_the_original_path(op: Op) -> None:
     alice = Authority.of(Principal("alice"))
-    call = {"path": "/work/.vfs/trash/contracts/old.md"}
+    call = {"path": "/trash/work/contracts/old.md"}
     step = steps_module.build(op, call, authority=alice, mount_of=_deepest_of("/work"))
-    assert step.reach == (Path("/work/.vfs/trash/contracts/old.md"), Path("/work/contracts/old.md"))
+    assert step.reach == (Path("/trash/work/contracts/old.md"), Path("/work/contracts/old.md"))
     assert step.touches("/work/contracts") is True
 
 
 def test_a_batch_of_trash_addresses_shows_each_mounts_original_path() -> None:
     alice = Authority.of(Principal("alice"))
-    call = {"paths": ["/.vfs/trash/a.md", "/work/.vfs/trash/b.md", "/work/c.md"]}
+    call = {"paths": ["/trash/a.md", "/trash/work/b.md", "/work/c.md"]}
     step = steps_module.build("read", call, authority=alice, mount_of=_deepest_of("/work"))
     assert step.reach == (
-        Path("/.vfs/trash/a.md"),
-        Path("/work/.vfs/trash/b.md"),
+        Path("/trash/a.md"),
+        Path("/trash/work/b.md"),
         Path("/work/c.md"),
         Path("/a.md"),
         Path("/work/b.md"),
@@ -488,29 +488,19 @@ def test_a_batch_of_trash_addresses_shows_each_mounts_original_path() -> None:
 def test_a_trash_address_is_read_in_the_deepest_mount_that_holds_it() -> None:
     alice = Authority.of(Principal("alice"))
     mount_of = _deepest_of("/work", "/work/deep")
-    nested = steps_module.build("read", {"path": "/work/deep/.vfs/trash/a.md"}, authority=alice, mount_of=mount_of)
-    assert nested.reach == (Path("/work/deep/.vfs/trash/a.md"), Path("/work/deep/a.md"))
-    outer = steps_module.build("read", {"path": "/work/.vfs/trash/deep/a.md"}, authority=alice, mount_of=mount_of)
-    assert outer.reach == (Path("/work/.vfs/trash/deep/a.md"), Path("/work/deep/a.md"))
+    nested = steps_module.build("read", {"path": "/trash/work/deep/a.md"}, authority=alice, mount_of=mount_of)
+    assert nested.reach == (Path("/trash/work/deep/a.md"), Path("/work/deep/a.md"))
+    head = steps_module.build("ls", {"path": "/trash/work/deep"}, authority=alice, mount_of=mount_of)
+    assert head.reach == (Path("/trash/work/deep"), Path("/work/deep"))
 
 
 @pytest.mark.parametrize(("mount", "prefix"), [("/", ""), ("/work", "/work")])
 @pytest.mark.parametrize("op", ["ls", "tree", "glob", "grep", "search"])
 def test_the_bare_trash_root_of_a_mount_shows_the_mounts_root(op: Op, mount: str, prefix: str) -> None:
     alice = Authority.of(Principal("alice"))
-    trash = f"{prefix}/.vfs/trash"
+    trash = f"/trash{prefix}"
     step = steps_module.build(op, _listing_call(op, trash), authority=alice, mount_of=_deepest_of("/work"))
     assert step.reach == (Path(trash), Path(mount))
-    assert step.touches(f"{prefix}/contracts") is True
-
-
-@pytest.mark.parametrize(("mount", "prefix"), [("/", ""), ("/work", "/work")])
-@pytest.mark.parametrize("op", ["ls", "tree", "glob", "grep", "search"])
-def test_the_meta_root_holding_trash_head_shows_the_mounts_root(op: Op, mount: str, prefix: str) -> None:
-    alice = Authority.of(Principal("alice"))
-    meta = f"{prefix}/.vfs"
-    step = steps_module.build(op, _listing_call(op, meta), authority=alice, mount_of=_deepest_of("/work"))
-    assert step.reach == (Path(meta), Path(mount))
     assert step.touches(f"{prefix}/contracts") is True
 
 
@@ -547,13 +537,13 @@ def test_traverse_reaches_subtree_for_fs_outbound_and_mount_root_otherwise() -> 
 @pytest.mark.parametrize("op", ["stat", "read", "versions", "grants"])
 def test_a_step_that_is_no_subtree_step_touches_the_mounts_root_alone_at_the_bare_trash_root(op: Op) -> None:
     alice = Authority.of(Principal("alice"))
-    step = steps_module.build(op, {"path": "/work/.vfs/trash"}, authority=alice, mount_of=_deepest_of("/work"))
-    assert step.reach == (Path("/work/.vfs/trash"), Path("/work"))
+    step = steps_module.build(op, {"path": "/trash/work"}, authority=alice, mount_of=_deepest_of("/work"))
+    assert step.reach == (Path("/trash/work"), Path("/work"))
     assert step.touches("/work") is True
     assert step.touches("/work/contracts") is False
 
 
-@pytest.mark.parametrize("trash", ["/.vfs/trash", "/work/.vfs/trash"])
+@pytest.mark.parametrize("trash", ["/trash", "/trash/work"])
 def test_a_destroy_of_the_bare_trash_root_shows_no_other_path(trash: str) -> None:
     alice = Authority.of(Principal("alice"))
     step = steps_module.build("destroy", {"path": trash}, authority=alice, mount_of=_deepest_of("/work"))
@@ -563,25 +553,25 @@ def test_a_destroy_of_the_bare_trash_root_shows_no_other_path(trash: str) -> Non
 
 def test_a_batch_naming_the_mounts_root_and_its_trash_root_shows_the_root_once() -> None:
     alice = Authority.of(Principal("alice"))
-    call = {"paths": ["/work", "/work/.vfs/trash"]}
+    call = {"paths": ["/work", "/trash/work"]}
     step = steps_module.build("stat", call, authority=alice, mount_of=_deepest_of("/work"))
-    assert step.reach == (Path("/work"), Path("/work/.vfs/trash"))
+    assert step.reach == (Path("/work"), Path("/trash/work"))
 
 
 def test_trash_text_in_a_path_no_mount_heads_shows_no_original_path() -> None:
     alice = Authority.of(Principal("alice"))
-    call = {"path": "/work/.vfs/trash/contracts/old.md"}
+    call = {"path": "/work/trash/contracts/old.md"}
     rooted = steps_module.build("read", call, authority=alice)
     elsewhere = steps_module.build("read", call, authority=alice, mount_of=_deepest_of("/other"))
-    assert rooted.reach == elsewhere.reach == (Path("/work/.vfs/trash/contracts/old.md"),)
+    assert rooted.reach == elsewhere.reach == (Path("/work/trash/contracts/old.md"),)
 
 
 def test_a_restore_to_on_a_second_mount_shows_the_sources_original_and_the_destination() -> None:
     alice = Authority.of(Principal("alice"))
-    call = {"path": "/work/.vfs/trash/contracts/old.md", "to": "/work/open/out.md"}
+    call = {"path": "/trash/work/contracts/old.md", "to": "/work/open/out.md"}
     step = steps_module.build("restore", call, authority=alice, mount_of=_deepest_of("/work"))
     assert step.reach == (
-        Path("/work/.vfs/trash/contracts/old.md"),
+        Path("/trash/work/contracts/old.md"),
         Path("/work/open/out.md"),
         Path("/work/contracts/old.md"),
     )
@@ -589,10 +579,10 @@ def test_a_restore_to_on_a_second_mount_shows_the_sources_original_and_the_desti
 
 def test_a_step_made_by_hand_takes_the_mount_route() -> None:
     alice = Authority.of(Principal("alice"))
-    path = Path("/work/.vfs/trash/contracts/old.md")
-    step = ReadStep(path=path, authority=alice, mount_of=_deepest_of("/work"))
-    assert step.reach == (path, Path("/work/contracts/old.md"))
-    assert ReadStep(path=path, authority=alice).reach == (path,)
+    path = Path("/trash/work")
+    step = steps_module.DestroyStep(path=path, authority=alice, mount_of=_deepest_of("/work"))
+    assert step.reach == (path,)
+    assert steps_module.DestroyStep(path=path, authority=alice).reach == (path, Path("/work"))
 
 
 def test_a_single_form_keeps_its_form() -> None:
@@ -657,3 +647,30 @@ def test_a_ten_thousand_entry_step_copies_no_entry(monkeypatch: pytest.MonkeyPat
     assert len(step.reach) == 10_000
     assert all(step.entries[i] is entries[i] for i in range(10_000))
     assert copies == 0
+
+
+def test_str_set_step_fields_coerce_sets_and_sequences_to_frozenset() -> None:
+    """Mutant: reallocate an existing frozenset or fail to normalize dict_keys, UserList, or duplicate sequences."""
+    alice = Authority.of(Principal("alice"))
+    existing = frozenset({"content", "size_bytes"})
+    step_existing = steps_module.build("read", {"path": "/a.md", "columns": existing}, authority=alice)
+    assert isinstance(step_existing, steps_module.ReadStep)
+    assert step_existing.columns is existing
+
+    step_none = steps_module.build("read", {"path": "/a.md", "columns": None}, authority=alice)
+    assert isinstance(step_none, steps_module.ReadStep)
+    assert step_none.columns is None
+
+    for raw, expected in (
+        ({"content", "size_bytes"}, existing),
+        ({"content": 1, "size_bytes": 2}.keys(), existing),
+        (["content", "content", "size_bytes"], existing),
+        (("content", "size_bytes"), existing),
+        (UserList(["content", "content", "size_bytes"]), existing),
+        ([], frozenset()),
+        ({}.keys(), frozenset()),
+        (UserList(), frozenset()),
+    ):
+        step = steps_module.build("read", {"path": "/a.md", "columns": raw}, authority=alice)
+        assert isinstance(step, steps_module.ReadStep)
+        assert type(step.columns) is frozenset and step.columns == expected

@@ -22,12 +22,13 @@ from vfs.results import (
     Ranking,
     Rows,
     Run,
+    Rungs,
     Versions,
     as_answer,
     classified,
     refused,
 )
-from vfs.storage import protocol
+from vfs.storage import RUNGS_AT, protocol
 
 if TYPE_CHECKING:
     import pathlib
@@ -175,6 +176,17 @@ def test_an_answer_is_held_to_the_type_it_was_asked_for() -> None:
     with pytest.raises(TypeError) as wrong:
         as_answer(Outcome(ops=("ls",)), Rows[EntryRow])
     assert str(wrong.value) == "expected an answer of Rows[EntryRow], and got one of Outcome"
+
+
+def test_rungs_is_absent_from_answers() -> None:
+    """Rungs is asked only in process, never stored or sent on the wire, so ANSWERS omits it."""
+    assert RUNGS_AT not in ANSWERS
+    assert Rungs not in ANSWERS.values()
+    err = classified(ErrorKind.backend_unavailable, detail="offline")
+    with pytest.raises(KeyError):
+        refused(RUNGS_AT, err)
+    answer = refused(RUNGS_AT, err, answer=Rungs)
+    assert type(answer) is Rungs and answer.ops == (RUNGS_AT,) and answer.rungs is None and answer.errors == [err]
 
 
 # ---------------------------------------------------------------------------

@@ -19,24 +19,24 @@ in one place (:func:`named_paths`), which passes each through the path gate.
 
 from __future__ import annotations
 
-import posixpath
 from functools import partial
-from typing import TYPE_CHECKING, Final, Literal, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 
 from vfs.deadline import current_verb_ceilings
 from vfs.offload import at_the_wall, call_offloaded, offload_pool
-from vfs.paths import resolve_path
+from vfs.paths import absolute_from_cwd, resolve_path
 from vfs.results import ErrorKind, kind_family
 from vfs.results.kinds import KIND_CONTRACTS
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from vfs.authority import Authority
     from vfs.models import Change, EdgeChange, EntryRow, GrepHit
     from vfs.ops import AuthoredProvenance, CaseMode, GrepOutputMode, Rung
     from vfs.paths import ObjectKind
     from vfs.results import Grants, Graph, Outcome, Ranking, ResultError, Rows, Versions
+    from vfs.results.execution import ExecStreams
 
 FILES_FROM: Final = "files-from"
 """The long option that names a list of paths; it has no letter."""
@@ -67,7 +67,17 @@ _HOST_ERROR_TABLE: Final[dict[str, tuple[str, str]]] = {
     ErrorKind.unavailable: ("io", "Input/output error"),
     ErrorKind.cross_mount: ("cross_device", "Invalid cross-device link"),
 }
-"""Single dotted-family mapping from router error kind to ``(wire_error_code, strerror_text)``."""
+"""Dotted-family mapping from router error kind to ``(wire_error_code, strerror_text)`` shared with :func:`reason`."""
+
+_WIRE_HOST_ERROR_TABLE: Final[dict[str, tuple[str, str]]] = {
+    **_HOST_ERROR_TABLE,
+    ErrorKind.timeout: ("timed_out", "Connection timed out"),
+    ErrorKind.budget_exhausted: ("temporarily_unavailable", "Resource temporarily unavailable"),
+}
+"""Full dotted-family wire mapping including timeouts and non-truncated budget exhaustion."""
+
+_STAT_MISS_KINDS: Final = frozenset({ErrorKind.not_found, ErrorKind.wrong_kind, ErrorKind.invalid})
+"""``stat`` refusal kinds treated as ordinary lookup misses rather than line warnings."""
 
 INCOMPLETE: Final = "the answer is incomplete"
 """What a program prints before a verb's own words for an answer that a budget cut short."""
@@ -97,8 +107,8 @@ class Router(Protocol):
 
     async def read(
         self,
-        path: str,
-        /,
+        path: str | None = ...,
+        paths: Sequence[str] | None = ...,
         *,
         columns: frozenset[str],
         authority: Authority | None,
@@ -143,7 +153,9 @@ class Router(Protocol):
         paths: Sequence[str] | None,
         kind: ObjectKind | None,
         max_count: int | None = ...,
+        after: str | None = ...,
         limit: int | None = ...,
+        columns: frozenset[str] | None = ...,
         authority: Authority | None,
     ) -> Rows[EntryRow]: ...
 
@@ -236,6 +248,42 @@ class Router(Protocol):
     async def revoke(self, path: str, principal: str, /, *, authority: Authority | None) -> Grants: ...
 
     async def grants(self, path: str, /, *, authority: Authority | None) -> Grants: ...
+
+    async def exec_takes_input(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str] = ...,
+        /,
+        *,
+        authority: Authority | None = ...,
+    ) -> bool: ...
+
+    async def exec_streams(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str] = ...,
+        *,
+        arguments: dict[str, Any] | None = ...,
+        stdin: bytes | None = ...,
+        cwd: str = ...,
+        env: Mapping[str, str] | None = ...,
+        authority: Authority | None = ...,
+    ) -> ExecStreams: ...
+
+    def hop_budget(self) -> int:
+        """How deeply nested ``exec`` calls may run, the ceiling a line's ``bash FILE`` is held to."""
+        ...
+
+    async def _shell_words_held(self, *, authority: Authority) -> frozenset[str] | list[ResultError]:
+        """The words vfs ships that *authority* holds at ``read``, by one rights question, or its errors.
+
+        Private on purpose: the shell host alone asks it, once a machine, and it is no verb of the public file system.
+        """
+        ...
+
+    def keeps_homes(self) -> bool:
+        """Whether each named caller has a home beneath ``/home``, which a line's ``HOME`` names."""
+        ...
 
 
 class Caller(Protocol):
@@ -360,18 +408,34 @@ def cut_short(fact: ResultError) -> bool:
     return fact.kind == ErrorKind.truncated and fact.severity == "warning"
 
 
-def _host_error_entry(kind: str) -> tuple[str, str] | None:
-    """Lookup ``(wire_code, strerror_text)`` for ``kind`` or its nearest dotted parent."""
+def _lookup_host_error(table: Mapping[str, tuple[str, str]], kind: str) -> tuple[str, str] | None:
+    """Lookup ``(wire_code, strerror_text)`` for ``kind`` or its nearest dotted parent in ``table``."""
     value = str(kind_family(kind) or kind)
-    while value not in _HOST_ERROR_TABLE and "." in value:
+    if value == ErrorKind.truncated:
+        return None
+    while value not in table and "." in value:
         value = value.rsplit(".", 1)[0]
-    return _HOST_ERROR_TABLE.get(value)
+    return table.get(value)
 
 
 def host_error_code(kind: str) -> str:
     """The wire host-error code for a refusal of ``kind``: its row, else its nearest parent's, else ``invalid``."""
-    entry = _host_error_entry(kind)
+    entry = _lookup_host_error(_WIRE_HOST_ERROR_TABLE, kind)
     return "invalid" if entry is None else entry[0]
+
+
+def host_error_message(kind: str) -> str:
+    """The Unix ``strerror`` text for a refusal of ``kind``, matching the shell machine's host errors."""
+    entry = _lookup_host_error(_WIRE_HOST_ERROR_TABLE, kind)
+    return "Invalid argument" if entry is None else entry[1]
+
+
+def is_stat_miss(kind: str) -> bool:
+    """Whether a ``stat`` refusal of ``kind`` is an ordinary lookup miss rather than a line warning."""
+    value = str(kind_family(kind) or kind)
+    while value not in _STAT_MISS_KINDS and "." in value:
+        value = value.rsplit(".", 1)[0]
+    return value in _STAT_MISS_KINDS
 
 
 def reason(fact: ResultError) -> str:
@@ -383,7 +447,7 @@ def reason(fact: ResultError) -> str:
     if fact.kind == ErrorKind.wrong_kind:
         return "Is a directory" if (fact.data or {}).get("kind") == "directory" else "Not a directory"
     if fact.path is not None:
-        entry = _host_error_entry(fact.kind)
+        entry = _lookup_host_error(_HOST_ERROR_TABLE, fact.kind)
         if entry is not None:
             return entry[1]
     contract = KIND_CONTRACTS.get(fact.kind)
@@ -403,7 +467,7 @@ def quoted(word: str) -> str:
 
 def absolute(cwd: str, path: str) -> str:
     """``path`` as an absolute vfs path, read from ``cwd`` as the machine reads it."""
-    return "/" + posixpath.normpath(posixpath.join(cwd, path)).lstrip("/")
+    return absolute_from_cwd(cwd, path)
 
 
 def listed(data: bytes, cwd: str) -> list[tuple[str, str]]:

@@ -1,0 +1,65 @@
+$ perl -e 'unlink "/ro/f"; print "said\n"'
+  status 0, success True
+  printed to stdout: 'said\n'
+  printed to stderr: ''
+  held: WARNING /ro/f: Permission denied — Target a path this caller may access, or request access. (retry: never)
+$ perl -e 'unlink "/ro/f"; print "said\n"' 2>/dev/null
+  status 0, success True
+  printed to stdout: 'said\n'
+  printed to stderr: ''
+  held: WARNING /ro/f: Permission denied — Target a path this caller may access, or request access. (retry: never)
+$ perl -e 'unlink "/ro/f"' && echo saved
+  status 0, success True
+  printed to stdout: 'saved\n'
+  printed to stderr: ''
+  held: WARNING /ro/f: Permission denied — Target a path this caller may access, or request access. (retry: never)
+$ cat /absent
+  status 1, success True
+  printed to stdout: ''
+  printed to stderr: 'cat: /absent: No such file or directory\n'
+  held: WARNING /absent: Not found — Check the path with ls or glob, or create the entry first. (retry: never)
+$ cat /absent 2>/dev/null; echo on
+  status 0, success True
+  printed to stdout: 'on\n'
+  printed to stderr: ''
+  held: WARNING /absent: Not found — Check the path with ls or glob, or create the entry first. (retry: never)
+$ cat /closed/f 2>/dev/null; echo on
+  status 0, success True
+  printed to stdout: 'on\n'
+  printed to stderr: ''
+  held: WARNING /closed: Not found (target /closed/f) — Check the path with ls or glob, or create the entry first. (retry: never)
+$ echo x > /ro/f
+  status 1, success True
+  printed to stdout: ''
+  printed to stderr: 'bash: line 1: /ro/f: Permission denied\n'
+  held: WARNING /ro/f: Permission denied — Target a path this caller may access, or request access. (retry: never)
+$ echo x > /ro/f 2>/dev/null; echo on
+  status 0, success True
+  printed to stdout: 'on\n'
+  printed to stderr: 'bash: line 1: /ro/f: Permission denied\n'
+  held: WARNING /ro/f: Permission denied — Target a path this caller may access, or request access. (retry: never)
+$ rm /ro/f; echo on
+  status 0, success True
+  printed to stdout: 'on\n'
+  printed to stderr: "rm: cannot remove '/ro/f': Permission denied\n"
+  held: WARNING /ro/f: Permission denied — Target a path this caller may access, or request access. (retry: never)
+$ rm /ro/f 2>/dev/null || true
+  status 0, success True
+  printed to stdout: ''
+  printed to stderr: ''
+  held: WARNING /ro/f: Permission denied — Target a path this caller may access, or request access. (retry: never)
+$ test -f /absent || echo none
+  status 0, success True
+  printed to stdout: 'none\n'
+  printed to stderr: ''
+$ grep -r x / >/dev/null 2>&1; echo on
+  status 0, success True
+  printed to stdout: 'on\n'
+  printed to stderr: ''
+$ rg x / >/dev/null 2>&1; echo on
+  status 0, success True
+  printed to stdout: 'on\n'
+  printed to stderr: ''
+  held: WARNING /dev/stderr: Invalid: a stream belongs to a line of the shell — Fix the flagged parameter and retry. (retry: never)
+  held: WARNING /dev/stdin: Invalid: a stream belongs to a line of the shell — Fix the flagged parameter and retry. (retry: never)
+  held: WARNING /dev/stdout: Invalid: a stream belongs to a line of the shell — Fix the flagged parameter and retry. (retry: never)

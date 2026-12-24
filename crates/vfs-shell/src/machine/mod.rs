@@ -6,8 +6,9 @@
 
 mod arith;
 pub(crate) mod bounds;
-mod builtins;
-pub(crate) use builtins::{builtin_names, read_answer};
+pub(crate) mod builtins;
+pub use builtins::builtin_names;
+pub(crate) use builtins::read_answer;
 pub(crate) mod children;
 mod deparse;
 pub(crate) mod exec;
@@ -60,8 +61,8 @@ pub struct Limits {
     pub slice: u64,
     /// Bytes the line may write to its standard output and error, together.
     pub output_bytes: u64,
-    /// Requests the line may send that its host may answer with a call of a verb: every
-    /// request but a `Value`, a `Wait` and a `Feed`, which the host answers without one.
+    /// Requests the line may send that its host may answer with a call of a verb: every request
+    /// but a `Value`, a `Wait`, a `Feed` and a `Drop`, which the host answers without one.
     pub verb_calls: u64,
 }
 
@@ -129,6 +130,12 @@ pub struct Config {
     pub host_manuals: Vec<(String, String)>,
     /// Host-provided short names mapping an alias to the canonical manual name.
     pub host_spellings: Vec<(String, String)>,
+    /// The default `PATH` searched by `command -p`, whatever the line changes `PATH` to.
+    pub default_path: String,
+    /// Bare command names refused outright before `PATH` lookup (never reported by `type`/`which`/`hash`).
+    pub refused_programs: Vec<String>,
+    /// Builtins of bash the caller may not run: each answers as a file on `PATH` the caller lacks.
+    pub refused_builtins: Vec<String>,
 }
 
 impl Default for Config {
@@ -145,6 +152,9 @@ impl Default for Config {
             brand: crate::manuals::DEFAULT_BRAND.to_owned(),
             host_manuals: Vec::new(),
             host_spellings: Vec::new(),
+            default_path: "/bin".to_owned(),
+            refused_programs: Vec::new(),
+            refused_builtins: Vec::new(),
         }
     }
 }
@@ -215,6 +225,9 @@ pub enum ValueKind {
     Hostname,
     /// The host's own system name.
     System,
+    /// Milliseconds on the host's monotonic clock, from no fixed start: two readings measure what
+    /// a call between them spent.
+    Clock,
 }
 
 impl ValueKind {
@@ -225,6 +238,7 @@ impl ValueKind {
         ValueKind::User,
         ValueKind::Hostname,
         ValueKind::System,
+        ValueKind::Clock,
     ];
 
     /// Canonical wire name of this value kind.
@@ -235,6 +249,7 @@ impl ValueKind {
             ValueKind::User => "user",
             ValueKind::Hostname => "hostname",
             ValueKind::System => "system",
+            ValueKind::Clock => "clock",
         }
     }
 
@@ -246,6 +261,7 @@ impl ValueKind {
             "user" => Some(ValueKind::User),
             "hostname" => Some(ValueKind::Hostname),
             "system" => Some(ValueKind::System),
+            "clock" => Some(ValueKind::Clock),
             _ => None,
         }
     }
@@ -328,12 +344,46 @@ pub enum Request {
         piped: bool,
     },
     /// Give a program the host runs the next bytes of its standard input, `eof` once they end,
-    /// and take what it has written since. `program` is the key of its `Start`.
+    /// and take what it has written since. `program` is the key of its `Start` or `Execute`.
     Feed {
         program: RequestKey,
         data: Vec<u8>,
         eof: bool,
     },
+    /// Leave a program before its status came: its reader has gone, or its input cannot be read.
+    /// The host ends it, lets go of all it holds for it, and answers `Done`; no `Feed` of it follows.
+    Drop {
+        program: RequestKey,
+    },
+    /// Look up command candidates on `PATH` (or a single slash path) in one batch.
+    /// `command` is the bare command name when resolving a command to execute, so a miss
+    /// may answer with a host hint; `None` for slash paths and query builtins. A single slash
+    /// path that goes through a file answers `HostError::NotADirectory`.
+    Lookup {
+        candidates: Vec<String>,
+        command: Option<String>,
+    },
+    /// Execute a resolved file or tool at `path` via `exec` (or directly as a script when
+    /// `interpreter` is true for `bash FILE` / `sh FILE`).
+    Execute {
+        path: String,
+        args: Vec<String>,
+        cwd: String,
+        piped: bool,
+        env: Vec<(String, String)>,
+        interpreter: bool,
+        arg0: Option<String>,
+        timeout_ms: Option<u64>,
+    },
+}
+
+/// One visible candidate returned in [`Reply::Found`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LookupEntry {
+    pub index: usize,
+    pub kind: EntryKind,
+    pub executable: bool,
+    pub readable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -365,6 +415,10 @@ pub enum HostError {
     Busy,
     /// A move or link across mount boundaries: `EXDEV`.
     CrossDevice,
+    /// The operation's deadline passed before it finished: `ETIMEDOUT`.
+    TimedOut,
+    /// A runtime budget was exhausted before the operation could run: `EAGAIN`.
+    TemporarilyUnavailable,
 }
 
 impl Request {
@@ -372,7 +426,10 @@ impl Request {
     pub const fn is_counted(&self) -> bool {
         !matches!(
             self,
-            Request::Value { .. } | Request::Wait { .. } | Request::Feed { .. }
+            Request::Value { .. }
+                | Request::Wait { .. }
+                | Request::Feed { .. }
+                | Request::Drop { .. }
         )
     }
 
@@ -410,6 +467,8 @@ impl HostError {
         HostError::Io,
         HostError::Busy,
         HostError::CrossDevice,
+        HostError::TimedOut,
+        HostError::TemporarilyUnavailable,
     ];
 
     /// Canonical wire name of this error.
@@ -426,6 +485,8 @@ impl HostError {
             HostError::Io => "io",
             HostError::Busy => "busy",
             HostError::CrossDevice => "cross_device",
+            HostError::TimedOut => "timed_out",
+            HostError::TemporarilyUnavailable => "temporarily_unavailable",
         }
     }
 
@@ -443,6 +504,8 @@ impl HostError {
             "io" => HostError::Io,
             "busy" => HostError::Busy,
             "cross_device" => HostError::CrossDevice,
+            "timed_out" => HostError::TimedOut,
+            "temporarily_unavailable" => HostError::TemporarilyUnavailable,
             _ => return None,
         })
     }
@@ -461,6 +524,8 @@ impl HostError {
             HostError::Io => "Input/output error",
             HostError::Busy => "Device or resource busy",
             HostError::CrossDevice => "Invalid cross-device link",
+            HostError::TimedOut => "Connection timed out",
+            HostError::TemporarilyUnavailable => "Resource temporarily unavailable",
         }
     }
 }
@@ -490,11 +555,15 @@ pub enum Reply {
         entries: Vec<Entry>,
         next: Option<String>,
     },
+    /// To a `Lookup`: every candidate the caller can see, by candidate index.
+    Found {
+        entries: Vec<LookupEntry>,
+    },
     Text(String),
     Error(HostError),
     /// To a `Start`: run the library's program of that name.
     Library,
-    /// To a `Start`: the host runs the program; feed it. `input` says the program reads its
+    /// To a `Start` or `Execute`: the host runs the program; feed it. `input` says the program reads its
     /// standard input: without it the machine reads none, and each feed says the input ended.
     Started {
         input: bool,
@@ -505,12 +574,14 @@ pub enum Reply {
         stderr: Vec<u8>,
         status: Option<i32>,
     },
-    /// To a `Start`: the host will not run the program. The line prints the message and the
-    /// command exits with the status, 126 for a program the host knows and cannot run.
+    /// To a `Start`, `Lookup`, `Execute`, or `Feed`: the host will not run the program. The line
+    /// prints the message and the command exits with the status.
     Refused {
         status: i32,
         message: String,
     },
+    /// To an `Execute` or `Feed`: the host ended the call at its `timeout_ms` bound.
+    TimedOut,
 }
 
 // ---------------------------------------------------------------------------

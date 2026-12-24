@@ -7,6 +7,8 @@ import ast
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from vfs import AsyncVirtualFileSystem, ops
 from vfs.authority import Authority, Principal
 from vfs.native import extension
@@ -18,10 +20,12 @@ from vfs.shell import host as host_module
 from vfs.shell import invocation as invocation_module
 from vfs.shell import manuals as manuals_module
 from vfs.shell import unavailable as unavailable_module
-from vfs.shell.host_components import OpenFileCache, ProgramRunner, RefusalLog
+from vfs.shell.host_components import ExecRunner, OpenFileCache, ProgramRunner, RefusalLog
+from vfs.shell.invocation import READS, Ran, Reads
+from vfs.shell.programs import PROGRAMS
 
 if TYPE_CHECKING:
-    import pytest
+    from vfs.results.execution import ExecStreams
 
 SYSTEM = Authority.system()
 ADA = Authority.of(Principal("ada"))
@@ -47,7 +51,7 @@ def test_refused_and_unknown_programs_live_together_in_unavailable() -> None:
     assert "curl" in unavailable_module.REFUSED_PROGRAMS
     assert "wget" in unavailable_module.REFUSED_PROGRAMS
     assert "git" in unavailable_module.UNKNOWN_PROGRAMS
-    assert "rg" in unavailable_module.UNKNOWN_PROGRAMS
+    assert "docker" in unavailable_module.UNKNOWN_PROGRAMS
     assert host_module.REFUSED_PROGRAMS is unavailable_module.REFUSED_PROGRAMS
     assert host_module.UNKNOWN_PROGRAMS is unavailable_module.UNKNOWN_PROGRAMS
 
@@ -123,7 +127,9 @@ async def test_open_file_cache_shares_and_evicts_and_program_runner_runs() -> No
     assert (kind2, payload2) == ("data", (b"def", True))
     assert not cache._opens
     runner = ProgramRunner(log)
-    assert runner is not None
+    # A name no table of the host holds is not found, whatever words the line was handed.
+    no_caller: Any = None
+    assert await runner.start(no_caller, {"name": "no-such-program"}) == ("error", "not_found")
 
 
 async def test_caller_rights_and_copy_move_laws_hold_on_vfs_host() -> None:
@@ -139,9 +145,9 @@ async def test_caller_rights_and_copy_move_laws_hold_on_vfs_host() -> None:
     # mv onto existing directory moves inside it
     mv_res = await fs.cli("mv /dir/f.txt /dst && cat /dst/f.txt", authority=ADA)
     assert (mv_res.exit_code, mv_res.stdout) == (0, "hi\n")
-    # /.vfs/trash is never reported can_write=True
+    # /trash is never reported can_write=True
     assert (await fs.delete("/dst/f.txt", authority=ADA)).success
-    ls_trash = await fs.ls("/.vfs/trash", columns=host_module.LIST_COLUMNS, authority=ADA)
+    ls_trash = await fs.ls("/trash", columns=host_module.LIST_COLUMNS, authority=ADA)
     assert all(not row.can_write for row in ls_trash.rows)
 
 
@@ -161,3 +167,65 @@ def test_vfs_grep_manual_derives_from_crate_and_does_not_list_served_flags_as_no
     crate_opts = crate_grep.split("\nOptions:\n", 1)[1].split("\nNot served:", 1)[0]
     host_opts = text.split("\nOptions:\n", 1)[1].split("\nNot served:", 1)[0]
     assert host_opts == crate_opts.replace("FILE: host index", "FILE: see On vfs")
+
+
+async def test_exec_runner_reraises_a_timeout_its_own_bound_did_not_cause() -> None:
+    """ExecRunner re-raises an inner TimeoutError when its own scope did not expire."""
+    fs = AsyncVirtualFileSystem()
+    try:
+        log = RefusalLog()
+
+        async def _raise_inner_timeout(**_kwargs: object) -> ExecStreams:
+            raise TimeoutError
+
+        runner = ExecRunner(fs, ADA, log, run_interpreter=_raise_inner_timeout)
+        with pytest.raises(TimeoutError):
+            await runner.execute(
+                {
+                    "key": "0#1",
+                    "path": "/work/s.sh",
+                    "args": [],
+                    "cwd": "/",
+                    "piped": False,
+                    "env": [],
+                    "interpreter": True,
+                    "arg0": "s.sh",
+                    "timeout_ms": 5_000,
+                }
+            )
+    finally:
+        await fs.close()
+
+
+async def test_a_command_dropped_while_it_gathers_its_input_never_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A script and a program of the host left before their input ends are let go of, and neither is called with it."""
+    ran: list[str] = []
+
+    async def script(**_kwargs: object) -> ExecStreams:
+        ran.append("script")
+        raise AssertionError
+
+    async def program(_caller: object, asked: invocation_module.Invocation) -> Ran | Reads:
+        if asked.stdin is None:
+            return READS
+        ran.append("program")
+        return Ran((), 0)
+
+    monkeypatch.setitem(PROGRAMS, "reader", program)
+    fs = AsyncVirtualFileSystem()
+    try:
+        scripts = ExecRunner(fs, ADA, RefusalLog(), run_interpreter=script)
+        programs = ProgramRunner(RefusalLog())
+        started = {"key": "0#1", "cwd": "/", "args": [], "piped": True}
+        fed = {"program": "0#1", "data": b"half", "eof": False}
+        asked = {**started, "path": "/work/s.sh", "env": [], "interpreter": True}
+        assert await scripts.execute(asked) == ("started", True)
+        assert await scripts.feed(fed) == ("output", (b"", b"", None))
+        caller: Any = None
+        assert await programs.start(caller, {**started, "name": "reader"}) == ("started", True)
+        assert await programs.feed(caller, fed) == ("output", (b"", b"", None))
+        scripts.drop("0#1")
+        programs.drop("0#1")
+        assert (scripts.owns("0#1"), scripts._reading, programs._reading, ran) == (False, {}, {}, [])
+    finally:
+        await fs.close()

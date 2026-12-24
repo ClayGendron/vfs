@@ -1,0 +1,303 @@
+--- python: create, by open(path, 'w')
+    exit 0 stopped None stdout b'' stderr b''
+    file calls {'close': 1, 'open': 1, 'stat_handle': 1, 'stat_path': 1, 'write': 1} refused ()
+      ('stat_path', '/work')
+      ('open', '/work/new.txt', {'create': True, 'truncate': True, 'access': 'wo'})
+      ('write', 1, 5, 0, '')
+      ('close', 1, 'commit=True')
+--- python: truncate and rewrite
+    exit 0 stopped None stdout b'' stderr b''
+    file calls {'close': 1, 'open': 1, 'stat_handle': 1, 'stat_path': 1, 'write': 1} refused ()
+      ('stat_path', '/work')
+      ('open', '/work/a.txt', {'create': True, 'truncate': True, 'access': 'wo'})
+      ('write', 1, 3, 0, '')
+      ('close', 1, 'commit=True')
+--- python: open to write and write nothing
+    exit 0 stopped None stdout b'' stderr b''
+    file calls {'close': 1, 'open': 1, 'stat_handle': 1, 'stat_path': 1} refused ()
+      ('stat_path', '/work')
+      ('open', '/work/a.txt', {'create': True, 'truncate': True, 'access': 'wo'})
+      ('close', 1, 'commit=True')
+--- python: append
+    exit 0 stopped None stdout b'' stderr b''
+    file calls {'close': 1, 'open': 1, 'stat_handle': 2, 'stat_path': 1, 'write': 1} refused ()
+      ('stat_path', '/work')
+      ('open', '/work/a.txt', {'create': True, 'access': 'wo', 'append': True})
+      ('write', 1, 4, None, 'append')
+      ('close', 1, 'commit=True')
+--- python: write in the middle
+    exit 0 stopped None stdout b'' stderr b''
+    file calls {'close': 1, 'open': 1, 'stat_handle': 1, 'stat_path': 1, 'write': 1} refused ()
+      ('stat_path', '/work')
+      ('open', '/work/a.txt', {'access': 'rw'})
+      ('write', 1, 2, 2, '')
+      ('close', 1, 'commit=True')
+--- python: exclusive create of a file that is there
+    exit 0 stopped None stdout b'20\n' stderr b''
+    file calls {'open': 1, 'stat_path': 1} refused ()
+      ('stat_path', '/work')
+      ('open', '/work/a.txt', {'create': True, 'exclusive': True, 'access': 'wo'})
+--- python: truncate
+    exit 0 stopped None stdout b'' stderr b''
+    file calls {'close': 2, 'open': 2, 'set_size': 2, 'stat_handle': 1, 'stat_path': 1} refused ()
+      ('stat_path', '/work')
+      ('open', '/work/a.txt', {'access': 'rw'})
+      ('set_size', 1, 3)
+      ('close', 1, 'commit=True')
+      ('open', '/work/b.txt', {'access': 'wo'})
+      ('set_size', 2, 1)
+      ('close', 2, 'commit=True')
+--- python: a 1 MiB body in one write
+    exit 0 stopped None stdout b'' stderr b''
+    file calls {'close': 1, 'open': 1, 'stat_handle': 1, 'stat_path': 1, 'write': 16} refused ()
+      ('stat_path', '/work')
+      ('open', '/work/big', {'create': True, 'truncate': True, 'access': 'wo'})
+      ('write', 1, 65536, 0, '')  ... 16 writes, 1048576 bytes, last ('write', 1, 65536, 983040, '')
+      ('close', 1, 'commit=True')
+--- python: 1,000 prints
+    exit 0 stopped None stdout b'' stderr b''
+    file calls {'close': 1, 'open': 1, 'stat_handle': 1, 'stat_path': 1, 'write': 2} refused ()
+      ('stat_path', '/work')
+      ('open', '/work/n.txt', {'create': True, 'truncate': True, 'access': 'wo'})
+      ('write', 1, 65536, 0, '')  ... 2 writes, 100000 bytes, last ('write', 1, 34464, 65536, '')
+      ('close', 1, 'commit=True')
+--- python: flush, fsync, more, close
+    exit 0 stopped None stdout b'' stderr b''
+    file calls {'close': 1, 'open': 1, 'stat_handle': 1, 'stat_path': 1, 'sync': 1, 'write': 2} refused ()
+      ('stat_path', '/work')
+      ('open', '/work/s', {'create': True, 'truncate': True, 'access': 'wo'})
+      ('write', 1, 1, 0, '')
+      ('sync', 1)
+      ('write', 1, 1, 1, '')
+      ('close', 1, 'commit=True')
+--- python: rename, replace, remove, mkdir, makedirs, rmdir
+    exit 0 stopped None stdout b'55\n' stderr b''
+    file calls {'mkdir': 3, 'remove': 1, 'rename': 2, 'rmdir': 2, 'stat_path': 2} refused ()
+      ('stat_path', '/work')
+      ('rename', '/work/a.txt', '/work/c.txt')
+      ('rename', '/work/c.txt', '/work/b.txt')
+      ('remove', '/work/b.txt')
+      ('mkdir', '/work/d')
+      ('stat_path', '/work/e')
+      ('mkdir', '/work/e')
+      ('mkdir', '/work/e/f')
+      ('rmdir', '/work/d')
+      ('rmdir', '/work/full')
+--- python: write, rename while open, write, close
+    exit 0 stopped None stdout b'' stderr b''
+    file calls {'close': 1, 'open': 1, 'rename': 1, 'stat_handle': 1, 'stat_path': 1, 'write': 2} refused ()
+      ('stat_path', '/work')
+      ('open', '/work/t', {'create': True, 'truncate': True, 'access': 'wo'})
+      ('write', 1, 1, 0, '')
+      ('rename', '/work/t', '/work/u')
+      ('write', 1, 1, 1, '')
+      ('close', 1, 'commit=True')
+--- python: write, remove while open, write, close
+    exit 0 stopped None stdout b'' stderr b''
+    file calls {'close': 1, 'open': 1, 'remove': 1, 'stat_handle': 1, 'stat_path': 1, 'write': 2} refused ()
+      ('stat_path', '/work')
+      ('open', '/work/t', {'create': True, 'truncate': True, 'access': 'wo'})
+      ('write', 1, 1, 0, '')
+      ('remove', '/work/t')
+      ('write', 1, 1, 1, '')
+      ('close', 1, 'commit=True')
+--- python: shutil.copy2, chmod and a link
+    exit 0 stopped None stdout b'58\n' stderr b''
+    file calls {'close': 2, 'open': 2, 'read_at': 3, 'set_times': 1, 'stat_handle': 2, 'stat_path': 7, 'symlink': 1, 'write': 1} refused ()
+      ('stat_path', '/work')
+      ('stat_path', '/work/c.txt')
+      ('stat_path', '/work/a.txt')
+      ('stat_path', '/work/c.txt')
+      ('stat_path', '/work/a.txt')
+      ('stat_path', '/work/c.txt')
+      ('open', '/work/a.txt', {'access': 'ro'})
+      ('open', '/work/c.txt', {'create': True, 'truncate': True, 'access': 'wo'})
+      ('read_at', 1, 0, 65536)
+      ('read_at', 1, 9, 65536)
+      ('read_at', 1, 9, 65536)
+      ('write', 2, 9, 0, '')
+      ('close', 2, 'commit=True')
+      ('close', 1, 'commit=True')
+      ('stat_path', '/work/a.txt')
+      ('set_times', "[('atim', ('ns', 0)), ('follow_symlinks', True), ('handle', None), ('kind', 'fs'), ('mount_id', 1), ('mtim', ('ns', 0)), ('op', 'set_times'), ('path', 'work/c.txt')]")
+--- python: a name with a colon, and one that ends in a dot
+    exit 0 stopped None stdout b'a:b.txt 28\nend. 28\ncon.txt 28\n' stderr b''
+    file calls {'open': 3, 'stat_path': 1} refused ()
+      ('stat_path', '/work')
+--- python: exit 3 with a file open
+    exit 3 stopped None stdout b'' stderr b''
+    file calls {'close': 1, 'open': 1, 'stat_handle': 1, 'stat_path': 1, 'write': 1} refused ()
+      ('stat_path', '/work')
+      ('open', '/work/t', {'create': True, 'truncate': True, 'access': 'wo'})
+      ('write', 1, 1, 0, '')
+      ('close', 1, 'commit=True')
+--- python: an uncaught exception with a file open
+    exit 1 stopped None stdout b'' stderr b'", line 1, in <module>\n    f=open(\'t\',\'w\'); f.write(\'x\'); f.flush(); raise ValueError\n                                              ^^^^^^^^^^^^^^^^\nValueError\n'
+    file calls {'close': 1, 'open': 2, 'stat_handle': 1, 'stat_path': 1, 'write': 1} refused ()
+      ('stat_path', '/work')
+      ('open', '/work/t', {'create': True, 'truncate': True, 'access': 'wo'})
+      ('write', 1, 1, 0, '')
+      ('open', '/work/<unknown>', {'access': 'ro'})
+      ('close', 1, 'commit=True')
+--- python: out of fuel with a file open
+    exit None stopped 'out of fuel' stdout b'' stderr b''
+    file calls {'close': 1, 'open': 2, 'stat_handle': 2, 'stat_path': 1, 'write': 2} refused (RefusedWrite(mount='/', method='close', paths=('/work/t',), errno=<Errno.ECANCELED: 11>, at='end', cause='stopped'),)
+      ('stat_path', '/work')
+      ('open', '/work/kept', {'create': True, 'truncate': True, 'access': 'wo'})
+      ('write', 1, 1, 0, '')
+      ('close', 1, 'commit=True')
+      ('open', '/work/t', {'create': True, 'truncate': True, 'access': 'wo'})
+      ('write', 2, 1, 0, '')
+      ('close', 2, 'commit=False')
+--- python: out of time with a file open
+    exit None stopped 'timeout' stdout b'' stderr b''
+    file calls {'open': 1, 'stat_handle': 1, 'stat_path': 1, 'write': 1} refused (RefusedWrite(mount='/', method='close', paths=('/work/t',), errno=<Errno.ECANCELED: 11>, at='end', cause='stopped'),)
+      ('stat_path', '/work')
+      ('open', '/work/t', {'create': True, 'truncate': True, 'access': 'wo'})
+      ('write', 1, 1, 0, '')
+      ('close', 1, 'commit=False')
+--- python: out of file calls with a file open
+    exit None stopped 'out of file calls' stdout b'' stderr b''
+    file calls {'open': 1, 'stat_handle': 1, 'stat_path': 1, 'write': 57} refused (RefusedWrite(mount='/', method='close', paths=('/work/t',), errno=<Errno.ECANCELED: 11>, at='end', cause='stopped'),)
+      ('stat_path', '/work')
+      ('open', '/work/t', {'create': True, 'truncate': True, 'access': 'wo'})
+      ('write', 1, 2, 0, '')  ... 57 writes, 114 bytes, last ('write', 1, 2, 112, '')
+      ('close', 1, 'commit=False')
+--- awk: print > file, print >> file
+    exit 0 stopped None stdout b'' stderr b''
+    file calls {'close': 2, 'open': 2, 'stat_path': 3, 'write': 3} refused ()
+      ('stat_path', '/work')
+      ('stat_path', '/work/out.txt')
+      ('open', '/work/out.txt', {'create': True, 'truncate': True, 'access': 'wo'})
+      ('write', 1, 2, 0, '')  ... 2 writes, 4 bytes, last ('write', 1, 2, 2, '')
+      ('stat_path', '/work/a.txt')
+      ('open', '/work/a.txt', {'create': True, 'access': 'wo', 'append': True})
+      ('write', 2, 2, None, 'append')
+      ('close', 1, 'commit=True')
+      ('close', 2, 'commit=True')
+--- jq: a filter, which writes no file
+    exit 0 stopped None stdout b'41\n' stderr b''
+    file calls {'close': 2, 'open': 2, 'read_at': 2, 'stat_handle': 2, 'stat_path': 1} refused ()
+      ('stat_path', '/work')
+      ('open', '/work/d.json', {'access': 'ro'})
+      ('open', '/work/d.json', {'access': 'ro'})
+      ('read_at', 2, 0, 32)
+      ('read_at', 2, 9, 32)
+      ('close', 2, 'commit=True')
+      ('close', 1, 'commit=True')
+--- sed: -i
+    exit 0 stopped None stdout b'' stderr b''
+    file calls {'close': 2, 'open': 2, 'read_at': 2, 'remove': 1, 'rename': 1, 'stat_path': 2, 'write': 1} refused ()
+      ('stat_path', '/work')
+      ('stat_path', '/work/a.txt')
+      ('remove', '/work/.!42!a.txt')
+      ('open', '/work/.!42!a.txt', {'create': True, 'truncate': True, 'access': 'wo'})
+      ('open', '/work/a.txt', {'access': 'ro'})
+      ('read_at', 2, 0, 1024)
+      ('read_at', 2, 9, 1024)
+      ('close', 2, 'commit=True')
+      ('write', 1, 9, 0, '')
+      ('close', 1, 'commit=True')
+      ('rename', '/work/.!42!a.txt', '/work/a.txt')
+--- perl: -pi
+    exit 0 stopped None stdout b'' stderr b''
+    file calls {'close': 3, 'open': 3, 'read_at': 2, 'readdir_page': 1, 'rename': 1, 'stat_handle': 3, 'stat_path': 3, 'write': 1} refused ()
+      ('stat_path', '/work')
+      ('stat_path', '/work/a.txt')
+      ('open', '/work/a.txt', {'access': 'ro'})
+      ('open', '/work/XXZgj6V0', {'create': True, 'exclusive': True, 'access': 'rw'})
+      ('stat_path', '/work')
+      ('open', '/work', {'folder_only': True, 'access': 'ro'})
+      ('read_at', 1, 0, 65536)
+      ('read_at', 1, 9, 65536)
+      ('write', 2, 9, 0, '')
+      ('close', 2, 'commit=True')
+      ('rename', '/work/XXZgj6V0', '/work/a.txt')
+      ('close', 3, 'commit=True')
+      ('close', 1, 'commit=True')
+--- perl: -pi.bak
+    exit 0 stopped None stdout b'' stderr b''
+    file calls {'close': 3, 'link': 2, 'open': 3, 'read_at': 2, 'readdir_page': 1, 'rename': 2, 'stat_handle': 3, 'stat_path': 3, 'write': 1} refused ()
+      ('stat_path', '/work')
+      ('stat_path', '/work/a.txt')
+      ('open', '/work/a.txt', {'access': 'ro'})
+      ('open', '/work/XXDSgl3t', {'create': True, 'exclusive': True, 'access': 'rw'})
+      ('stat_path', '/work')
+      ('open', '/work', {'folder_only': True, 'access': 'ro'})
+      ('read_at', 1, 0, 65536)
+      ('read_at', 1, 9, 65536)
+      ('write', 2, 9, 0, '')
+      ('close', 2, 'commit=True')
+      ('rename', '/work/a.txt', '/work/a.txt.bak')
+      ('rename', '/work/XXDSgl3t', '/work/a.txt')
+      ('close', 3, 'commit=True')
+      ('close', 1, 'commit=True')
+--- ln (utils): a hard link and a symbolic link
+    exit 1 stopped None stdout b'' stderr b'ln: l: Not supported (os error 58)\n'
+    file calls {'link': 1, 'stat_path': 1} refused ()
+      ('stat_path', '/work')
+--- ln -s (utils)
+    exit 1 stopped None stdout b'' stderr b'ln: l: Not supported (os error 58)\n'
+    file calls {'stat_path': 1, 'symlink': 1} refused ()
+      ('stat_path', '/work')
+--- node: writeFileSync, appendFileSync, renameSync, rmSync
+    exit 0 stopped None stdout b'' stderr b''
+    file calls {'close': 2, 'open': 2, 'remove': 1, 'rename': 1, 'stat_path': 2, 'write': 2} refused ()
+      ('stat_path', '/work')
+      ('open', '/work/n', {'create': True, 'truncate': True, 'access': 'wo'})
+      ('write', 1, 1, 0, '')
+      ('close', 1, 'commit=True')
+      ('open', '/work/n', {'create': True, 'access': 'wo', 'append': True})
+      ('write', 2, 1, None, 'append')
+      ('close', 2, 'commit=True')
+      ('rename', '/work/n', '/work/m')
+      ('stat_path', '/work/m')
+      ('remove', '/work/m')
+--- sqlite3: create a table and a row
+    exit 0 stopped None stdout b'' stderr b'-- warning: cannot find home directory; cannot read ~/.sqliterc\n'
+    file calls {'close': 5, 'open': 6, 'read_at': 5, 'remove': 2, 'stat_handle': 4, 'stat_path': 12, 'sync': 8, 'write': 14} refused ()
+      ('stat_path', '/work')
+      ('stat_path', '/work/x.db')
+      ('stat_path', '/work/x.db')
+      ('stat_path', '/work/create table t(a); insert into t values (1);')
+      ('stat_path', '/work/x.db')
+      ('stat_path', '/work')
+      ('stat_path', '/work/x.db')
+      ('open', '/work/x.db', {'create': True, 'access': 'rw'})
+      ('read_at', 1, 0, 100)
+      ('stat_path', '/work/x.db-journal')
+      ('stat_path', '/work/x.db-journal')
+      ('read_at', 1, 24, 16)
+      ('stat_path', '/work/x.db')
+      ('open', '/work/x.db-journal', {'create': True, 'access': 'rw'})
+      ('write', 2, 512, 0, '')
+      ('read_at', 2, 512, 8)
+      ('sync', 2)
+      ('open', '/work', {'access': 'ro'})
+      ('sync', 3)
+      ('close', 3, 'commit=True')
+      ('write', 2, 12, 0, '')
+      ('sync', 2)
+      ('write', 1, 4096, 0, '')  ... 2 writes, 8192 bytes, last ('write', 1, 4096, 4096, '')
+      ('sync', 1)
+      ('close', 2, 'commit=True')
+      ('remove', '/work/x.db-journal')
+      ('stat_path', '/work/x.db-journal')
+      ('read_at', 1, 24, 16)
+      ('stat_path', '/work/x.db')
+      ('open', '/work/x.db-journal', {'create': True, 'access': 'rw'})
+      ('write', 4, 512, 0, '')  ... 7 writes, 8720 bytes, last ('write', 4, 4, 8716, '')
+      ('read_at', 4, 9216, 8)
+      ('sync', 4)
+      ('open', '/work', {'access': 'ro'})
+      ('sync', 5)
+      ('close', 5, 'commit=True')
+      ('write', 4, 12, 0, '')
+      ('sync', 4)
+      ('write', 1, 4096, 0, '')  ... 2 writes, 8192 bytes, last ('write', 1, 4096, 4096, '')
+      ('sync', 1)
+      ... 3 more
+--- python, over a provider that answers by path: truncate and rewrite
+    exit 0 stopped None stdout b'' stderr b''
+    file calls {'close': 1, 'open': 1, 'stat_handle': 1, 'write': 1} refused ()
+      ('write', '/work/a.txt', 0)  ... 2 writes, 3 bytes, last ('write', '/work/a.txt', 3)

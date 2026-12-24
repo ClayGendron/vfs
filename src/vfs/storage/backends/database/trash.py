@@ -68,7 +68,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol, cast
 
-from sqlalchemy import and_, bindparam, case, column, delete, false, func, literal, select, true, update, values
+from sqlalchemy import and_, bindparam, case, column, delete, false, func, literal, not_, select, true, update, values
 from sqlalchemy.exc import IntegrityError
 from ulid import ULID
 
@@ -104,6 +104,8 @@ from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.cutoffs import retention_cutoff
 from vfs.storage.backends.database.descent import (
     LIKE_ESCAPE,
+    NOTHING_KEPT,
+    KeptApart,
     ancestor_chain,
     bound_descendants,
     classify_miss,
@@ -113,7 +115,7 @@ from vfs.storage.backends.database.descent import (
     descendant_pattern,
     hinted,
     newest_deleted,
-    outside_tmp,
+    outside_kept,
     rows_by_path,
     subtree_filter,
     targets_with_ancestors,
@@ -147,7 +149,8 @@ from vfs.storage.backends.database.session_changes import ChangeNote, notes_of
 from vfs.storage.backends.database.session_folders import folder_life, stamp_crossed
 from vfs.storage.backends.database.staging import occupant_exists, required_refusal
 from vfs.storage.backends.database.trash_history import record_change
-from vfs.storage.grants import LEVEL_RANK, ancestors_and_self
+from vfs.storage.grants import LEVEL_RANK, ancestors_and_self, covers
+from vfs.storage.protocol import TOOL_HEADS
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
@@ -615,7 +618,7 @@ async def destroy_plan(
     authority: Authority,
     shows: Admits | None,
     trash_days: int,
-    keeps_folders: bool = False,
+    kept: KeptApart = NOTHING_KEPT,
 ) -> DestroyPlan:
     """Judge a ``destroy`` at *path* without mutating: trash-path set or head posture and expiry check.
 
@@ -623,8 +626,8 @@ async def destroy_plan(
     runs the sliced retention pass instead, which judges each slice under the same cutoff rule; this
     branch answers the same refusals in one bounded read, writing nothing and taking no lock, as a
     pre-flight must. It stays beside the trash-path branch so ``judge_destroy`` has one plan to ask.
-    With *keeps_folders* a named caller's plan reads no posture row at ``/tmp`` and no expired root
-    beneath it, as its slices destroy none.
+    With *kept* a named caller's plan reads no posture row at or beneath ``/tmp``, ``/home`` or a
+    tool head it keeps and no expired root there, as its slices destroy none.
     """
     entry = tables.entry
     open_only = not authority.is_system
@@ -640,7 +643,10 @@ async def destroy_plan(
             return DestroyPlan(refusals=(miss,))
         scope = entry.c.trash_root_id == row["entry_id"]
         members = (await session.execute(select(*columns).where(scope).order_by(entry.c.path))).mappings().all()
-        if open_only and await _any_below_open(session, tables, profile, membership_budget, members):
+        if open_only and (
+            _beneath_tool_heads(kept, members)
+            or await _any_below_open(session, tables, profile, membership_budget, members)
+        ):
             return DestroyPlan(refusals=(classified(ErrorKind.permission_denied, path),))
         return DestroyPlan(root_id=row["entry_id"], members=tuple(members))
     stored_days = (
@@ -649,7 +655,7 @@ async def destroy_plan(
     days = trash_days if stored_days is None else int(stored_days)
     if not open_only:
         return DestroyPlan(cutoff=retention_cutoff(datetime.now(UTC), days))
-    if await posture_below_open(session, tables, keeps_folders=keeps_folders):
+    if await posture_below_open(session, tables, kept=kept):
         return DestroyPlan(refusals=(classified(ErrorKind.permission_denied, path),))
     cutoff = retention_cutoff(datetime.now(UTC), days)
     # One bounded read checks whether any expired tombstoned set holds a row below read_write.
@@ -658,7 +664,7 @@ async def destroy_plan(
         select(entry.c.entry_id)
         .select_from(entry.join(root, entry.c.trash_root_id == root.c.entry_id))
         .where(root.c.deleted_at < cutoff, tombstoned_roots(root), entry.c.everyone_level != _OPEN)
-        .where(*outside_tmp(root, profile, keeps_folders=keeps_folders))
+        .where(*outside_kept(root, profile, kept))
         .limit(1)
     )
     if (await session.execute(below_open)).first() is not None:
@@ -679,7 +685,7 @@ async def destroy_expired_roots(
     mint: VidMint,
     limit: int,
     now: datetime | None = None,
-    keeps_folders: bool = False,
+    kept: KeptApart = NOTHING_KEPT,
 ) -> tuple[Rows[Change], bool]:
     """Destroy at most *limit* oldest expired tombstoned roots (each with its whole set) in one serialized slice.
 
@@ -688,9 +694,11 @@ async def destroy_expired_roots(
     When *cutoff* is a callable, it is awaited inside the serialized
     transaction after authorization and posture checks pass, and a
     refusal it answers in place of a cutoff refuses the slice. With
-    *keeps_folders* a named caller's slice reads no posture row at
-    ``/tmp`` and takes no root beneath it; what a session deleted stays
-    until the system authority's pass or the end of its folder.
+    *kept* a named caller's slice reads no posture row at or beneath
+    ``/tmp``, ``/home`` or a tool head it keeps and takes no root there;
+    what a session deleted stays until the system authority's pass or
+    the end of its folder, and what a home or a tool head deleted until
+    the system authority's pass.
     """
     if limit < 1:
         raise ValueError(f"limit must be at least 1, got {limit}")
@@ -702,12 +710,12 @@ async def destroy_expired_roots(
         return refused("destroy", *refusals), False
     if open_only:
         await watch_postures(session, tables)
-        if await posture_below_open(session, tables, keeps_folders=keeps_folders):
+        if await posture_below_open(session, tables, kept=kept):
             return refused("destroy", classified(ErrorKind.permission_denied, path)), False
     cutoff_at = cutoff if isinstance(cutoff, datetime) else await cutoff(session)
     if isinstance(cutoff_at, ResultError):
         return refused("destroy", cutoff_at), False
-    reached = outside_tmp(entry, profile, keeps_folders=keeps_folders and open_only)
+    reached = outside_kept(entry, profile, kept if open_only else NOTHING_KEPT)
     expired = (
         select(*snapshot_columns(entry))
         .where(entry.c.deleted_at < cutoff_at, tombstoned_roots(entry), *reached)
@@ -896,20 +904,25 @@ async def tombstone_roots(
     return refusal
 
 
-async def posture_below_open(session: AsyncSession, tables: VFSTables, *, keeps_folders: bool = False) -> bool:
+async def posture_below_open(session: AsyncSession, tables: VFSTables, *, kept: KeptApart = NOTHING_KEPT) -> bool:
     """Whether a posture row of the mount holds a level other than ``read_write``.
 
     One read of the everyone range of the grants key, which stops at the
     first such row. The posture rows are judged and not the labels on the
     entries, which lag a posture change by the length of its relabel.
-    With *keeps_folders* the posture row at ``/tmp`` is left out: the
-    storage wrote it itself, and a named caller's pass reaches nothing
-    beneath ``/tmp`` whatever that row says.
+    Where *kept* says the storage keeps session folders, the posture row
+    at ``/tmp`` is left out; where it keeps homes, every posture row at
+    and beneath ``/home`` is, and where it keeps tools, every one at and
+    beneath ``/bin`` and ``/mcp``: a host sets these as the system, and a
+    named caller's pass reaches nothing beneath them whatever they say.
     """
     grants = tables.grants
     below = (grants.c.principal_id == EVERYONE_NAME) & (grants.c.level != "read_write")
-    if keeps_folders:
+    if kept.folders:
         below &= grants.c.path_prefix != TMP_ROOT
+    for root in (root for root in kept.roots() if root != TMP_ROOT):
+        beneath = func.substr(grants.c.path_prefix, 1, len(root) + 1) == root + "/"
+        below &= (grants.c.path_prefix != root) & not_(beneath)
     return (await session.execute(select(grants.c.path_prefix).where(below).limit(1))).first() is not None
 
 
@@ -1523,7 +1536,7 @@ async def _restore_moved_entry(
     *,
     now: datetime,
 ) -> ResultError | None:
-    """Restore *plan.row* (and its delete-set descendants) at *plan.dest*, updating labels and parent."""
+    """Restore *plan.row* (and its delete-set descendants) at *plan.dest*, updating labels and parent, mark cleared."""
     stmt = (
         update(entry)
         .where(
@@ -1537,6 +1550,7 @@ async def _restore_moved_entry(
             name=plan.dest.name,
             ext=plan.dest.ext,
             everyone_level=label_of(plan.postures, str(plan.dest)),
+            tool=False,
             **_LIVE_AGAIN,
             version=entry.c.version + 1,
             updated_at=now,
@@ -1554,6 +1568,7 @@ async def _restore_moved_entry(
             .values(
                 path=bindparam("b_path"),
                 everyone_level=bindparam("b_level"),
+                tool=False,
                 **_LIVE_AGAIN,
             )
         )
@@ -1595,6 +1610,11 @@ def _observe_destroyed(row: Mapping[Any, Any], mint: VidMint) -> Change:
         status="destroyed",
         deleted_at=row["deleted_at"],
     )
+
+
+def _beneath_tool_heads(kept: KeptApart, rows: Sequence[Mapping[Any, Any]]) -> bool:
+    """Whether the storage keeps tools and one of *rows* stands at or beneath a tool head, where no caller destroys."""
+    return kept.tools and any(covers(head, row["path"]) for row in rows for head in TOOL_HEADS)
 
 
 async def _any_below_open(

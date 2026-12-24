@@ -1,0 +1,9 @@
+cost  1000 loops-150 99,245 bytes: compiled; 3,856 MiB, 6.8 s of processor, 2.9 s
+cost  1000 branches  152,556 bytes: compiled; 124 MiB, 3.3 s of processor, 3.3 s
+cost    50 small     1,181,819 bytes: compiled; 453 MiB, 5.0 s of processor, 3.8 s
+cost    50 branches  1,021,559 bytes: compiled; 186 MiB, 7.3 s of processor, 4.8 s
+cost    50 loops-2   1,048,139 bytes: compiled; 384 MiB, 14.8 s of processor, 10.4 s
+cost    50 loops-10  1,048,733 bytes: compiled; 337 MiB, 14.0 s of processor, 10.9 s
+cost    50 loops-150 1,047,456 bytes: compiled; 229 MiB, 13.4 s of processor, 12.9 s
+cost    50 small     4,776,940 bytes: compiled; 1,801 MiB, 18.9 s of processor, 14.7 s
+cost    50 loops-2   killed at 0.4 GiB and 45.0 s

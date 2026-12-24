@@ -1,0 +1,9 @@
+awk, first run: exits [0], the run's own peak 1 MiB; the host holds 1 MiB more while alive, 1 a run, 1 after; most at any moment 22
+awk: exits [0], the run's own peak 1 MiB; the host holds 0 MiB more while alive, 0 a run, 0 after; most at any moment 21
+python, no image, first run: exits [0], the run's own peak 40 MiB; the host holds 11 MiB more while alive, 11 a run, 10 after; most at any moment 67
+python, no image: exits [0], the run's own peak 40 MiB; the host holds 2 MiB more while alive, 2 a run, 1 after; most at any moment 57
+the image loaded: 237 MiB
+python, one fork: exits [0], the run's own peak 237 MiB; the host holds 238 MiB more while alive, 238 a run, 0 after; most at any moment 303
+python, one fork again: exits [0], the run's own peak 237 MiB; the host holds 238 MiB more while alive, 238 a run, 1 after; most at any moment 305
+python, two forks: exits [0, 0], the run's own peak 237 MiB; the host holds 474 MiB more while alive, 237 a run, 0 after; most at any moment 541
+python, one fork holding 250 MiB more: exits [0], the run's own peak 487 MiB; the host holds 487 MiB more while alive, 487 a run, 0 after; most at any moment 554

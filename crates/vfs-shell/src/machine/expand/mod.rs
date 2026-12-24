@@ -85,8 +85,7 @@ pub async fn expand_fields(
                 None => {
                     if sh.options.shopt("failglob") {
                         let text: String = chars.iter().map(|(c, _)| *c).collect();
-                        sh.error_text(&format!("bash: line {}: no match: {}\n", sh.lineno, text))
-                            .await?;
+                        sh.error_line(&format!("no match: {text}")).await?;
                         // As any expansion error in bash, it ends the rest of the line, not just the command.
                         return Err(Flow::Discard(1));
                     }
@@ -842,13 +841,11 @@ pub async fn eval_arith(ctx: &Ctx<'_>, sh: &mut Shell, text: &str) -> Result<i64
     match arith::evaluate(sh, text) {
         Ok(value) => Ok(value),
         Err(ArithFailure::Error(message)) => {
-            sh.error_text(&format!("bash: line {}: {}\n", sh.lineno, message))
-                .await?;
+            sh.error_line(&message).await?;
             Err(Flow::Discard(1))
         }
         Err(ArithFailure::Unbound(message)) => {
-            sh.error_text(&format!("bash: line {}: {}\n", sh.lineno, message))
-                .await?;
+            sh.error_line(&message).await?;
             Err(Flow::ExpansionExit)
         }
         Err(ArithFailure::Flow(flow)) => Err(flow),

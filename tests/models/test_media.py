@@ -10,6 +10,7 @@ from vfs.models.media import (
     RENDER_STATUSES,
     RENDERED_STATUSES,
     SOURCES,
+    WASM,
     ZIP,
     sniff_mime,
 )
@@ -23,6 +24,8 @@ TIFF_LE = b"II*\x00\x08\x00\x00\x00"
 TIFF_BE = b"MM\x00*\x00\x00\x00\x08"
 WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 "
 PKZIP = b"PK\x03\x04\x14\x00\x06\x00"
+WASM_CORE = b"\x00asm\x01\x00\x00\x00"
+WASM_COMPONENT = b"\x00asm\x0d\x00\x01\x00"
 
 
 @pytest.mark.parametrize(
@@ -36,6 +39,7 @@ PKZIP = b"PK\x03\x04\x14\x00\x06\x00"
         (TIFF_LE, "image/tiff"),
         (TIFF_BE, "image/tiff"),
         (WEBP, "image/webp"),
+        (WASM_CORE, WASM),
     ],
 )
 def test_magic_decides_the_family_over_any_declaration(head: bytes, mime: str) -> None:
@@ -45,6 +49,12 @@ def test_magic_decides_the_family_over_any_declaration(head: bytes, mime: str) -
 
 def test_a_riff_container_that_is_not_webp_is_not_an_image() -> None:
     assert sniff_mime(b"RIFF\x24\x00\x00\x00WAVEfmt ") == OCTET_STREAM
+
+
+def test_a_wasm_component_is_not_sniffed_as_a_core_module() -> None:
+    """Mutant: match the four magic bytes alone, and a component reads as application/wasm."""
+    assert sniff_mime(WASM_COMPONENT) == OCTET_STREAM
+    assert sniff_mime(WASM_COMPONENT, declared="application/x-wasm-component") == "application/x-wasm-component"
 
 
 class TestZipContainers:

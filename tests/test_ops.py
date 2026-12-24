@@ -355,7 +355,7 @@ def test_router_public_verbs_are_exactly_the_registered_ops() -> None:
         for name, _member in inspect.getmembers(AsyncVirtualFileSystem, inspect.iscoroutinefunction)
         if not name.startswith("_")
     }
-    assert verbs - MANAGEMENT_METHODS - FRONT_METHODS == ALL_OPS
+    assert verbs - MANAGEMENT_METHODS - FRONT_METHODS - ops.LINE_METHODS == ALL_OPS
 
 
 def test_the_shell_is_a_front_and_no_op() -> None:

@@ -1,9 +1,10 @@
 //! The programs that run another: `xargs`, `timeout` and `env` with a
 //! command. Each hands the machine an argument vector, and the machine runs
-//! it as a utility (`machine::children`): a builtin, a library program or a
-//! host program by its first word, never a function, with its other words
-//! intact. A name nothing answers to is reported by the program that asked,
-//! with status 127; a path to a file or a directory, with 126.
+//! it as a utility (`machine::children`): a builtin, a library program, a
+//! host program, or a runnable file on `PATH` (or at a slash path), never a
+//! function, with its other words intact. A name nothing answers to is
+//! reported by the program that asked, with status 127; a non-runnable file
+//! or a directory, with 126.
 //!
 //! `xargs [OPTION]... [COMMAND [ARG]...]` serves `-n N`/`--max-args=N`,
 //! `-I R`/`--replace[=R]` (`{}` when no `R`), `-0`/`--null`,
@@ -25,13 +26,13 @@
 //! `-k DURATION`/`--kill-after`, `--preserve-status`, `--foreground` and
 //! `-v`/`--verbose`; `-s` names a signal Linux knows, or is refused with 125, and
 //! `-v` names it when the interval passes. A duration is a `sleep`
-//! interval; 0 runs the command unbounded. The interval bounds what the command
-//! and everything it starts wait on the host's clock, never a sibling pipeline
-//! stage: a command that would wait past it is stopped
-//! there, and `timeout` exits 124 (128 and the signal's number with `-s KILL` or
-//! `--preserve-status`). Its verb
-//! calls are bounded by the line's own deadline, not by the interval. Status
-//! 125 on its own misuse, 127 when the command is not found.
+//! interval; 0 runs the command unbounded. The interval bounds each `sleep`
+//! and each `Execute` call the command and its children start, never a sibling
+//! pipeline stage, and the time each call takes on the host's clock is spent
+//! from it: a command that would wait past it is stopped there, and no call
+//! starts once nothing is left, and `timeout` exits 124 (128 and the signal's number with `-s KILL` or
+//! `--preserve-status`). Other verb calls stay bounded by the line's own
+//! deadline. Status 125 on its own misuse, 127 when the command is not found.
 //!
 //! `env [--] [NAME=VALUE]... [COMMAND [ARG]...]` runs the command with each
 //! `NAME` exported at `VALUE` in it alone; with no command it prints the
@@ -51,7 +52,7 @@ pub const ARGV_BYTE_BUDGET: usize = 128 << 10;
 const CHILD_FAILED: i32 = 123;
 const CHILD_ABORTED: i32 = 124;
 const NOT_FOUND: i32 = 127;
-/// A path to a file or a directory, which is no command: 126, as for every program here.
+/// A non-runnable file or a directory: 126, as for every program here.
 const NOT_RUNNABLE: i32 = 126;
 const XARGS_USAGE: i32 = 1;
 /// GNU's warnings when `-I` and `-n` are both given: the later one wins.
@@ -221,11 +222,9 @@ pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, parsed: Parsed) -> Result
                 .await?;
                 return Ok(NOT_FOUND);
             }
-            Child::NotACommand => {
-                prog.err(&format!(
-                    "failed to run command ‘{name}’: Permission denied"
-                ))
-                .await?;
+            Child::NotACommand { reason } => {
+                prog.err(&format!("failed to run command ‘{name}’: {reason}"))
+                    .await?;
                 return Ok(NOT_RUNNABLE);
             }
             Child::Ran(0) => {}
@@ -374,12 +373,10 @@ pub async fn timeout(ctx: &Ctx<'_>, prog: &mut Prog<'_>, parsed: Parsed) -> Resu
             .await?;
             Ok(NOT_FOUND)
         }
-        Child::NotACommand => {
+        Child::NotACommand { reason } => {
             let name = command.first().cloned().unwrap_or_default();
-            prog.err(&format!(
-                "failed to run command ‘{name}’: Permission denied"
-            ))
-            .await?;
+            prog.err(&format!("failed to run command ‘{name}’: {reason}"))
+                .await?;
             Ok(NOT_RUNNABLE)
         }
         Child::Ran(_) if reached => {
@@ -513,8 +510,8 @@ pub async fn env(ctx: &Ctx<'_>, prog: &mut Prog<'_>, parsed: Parsed) -> Result<i
                 .await?;
             Ok(ENV_NOT_FOUND)
         }
-        Child::NotACommand => {
-            prog.err(&format!("‘{name}’: Permission denied")).await?;
+        Child::NotACommand { reason } => {
+            prog.err(&format!("‘{name}’: {reason}")).await?;
             Ok(NOT_RUNNABLE)
         }
         Child::Ran(status) => Ok(status),

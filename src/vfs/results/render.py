@@ -33,7 +33,7 @@ import re
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeGuard, TypeVar
 
 from vfs.models import Change, EntryRow, GrepHit, GrepLine, Row, SearchHit, SearchRegion
-from vfs.paths import MAX_PATH_LENGTH, byte_length, trash_path_of
+from vfs.paths import MAX_STORED_PATH_LENGTH, byte_length, face_trash_path_of
 from vfs.pattern_matching.grep import split_lines
 from vfs.results.cut import Block, Body, checked_budget, cut_body
 from vfs.results.kinds import (
@@ -943,7 +943,11 @@ def _error_hint(error: ResultError, family: ErrorKind, contract: KindContract, *
             trash_path = data.get(TRASH_PATH_KEY)
             if not isinstance(trash_path, str):
                 derived = _derived_trash_path(error)
-                trash_path = str(error.path) if byte_length(derived) > MAX_PATH_LENGTH else derived
+                trash_path = (
+                    str(error.path)
+                    if error.path is not None and byte_length(str(error.path)) > MAX_STORED_PATH_LENGTH
+                    else derived
+                )
             if takes_parents:
                 return f"Restore {trash_path} first, or pass parents=True."
             return f"Restore {trash_path} first."
@@ -953,15 +957,9 @@ def _error_hint(error: ResultError, family: ErrorKind, contract: KindContract, *
 
 
 def _derived_trash_path(error: ResultError) -> str:
-    """Mount-aware fallback trash path for a trashed ancestor when ``vfs.trash_path`` is absent."""
+    """Fallback face trash path for a trashed ancestor when ``vfs.trash_path`` is absent."""
     assert error.path is not None
-    if error.source is not None and str(error.source) != "/":
-        try:
-            local = error.path.without_mount(error.source)
-        except ValueError:
-            return trash_path_of(str(error.path))
-        return f"{error.source}{trash_path_of(str(local))}"
-    return trash_path_of(str(error.path))
+    return face_trash_path_of(str(error.path))
 
 
 # Functions whose body ignores per-field projection columns — a

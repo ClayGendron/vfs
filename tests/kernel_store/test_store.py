@@ -678,8 +678,8 @@ async def test_first_touch_on_postgres_takes_a_lock_of_its_own() -> None:
         (
             POSTGRES_PLACE,
             "drop these tables in schema tenant_a: vfs_session_stamps, vfs_session_turns, vfs_sessions, "
-            "vfs_audience_members, vfs_audiences, vfs_call_losses, vfs_call_writers, vfs_call_subjects, vfs_calls, "
-            "vfs_kernel_meta",
+            "vfs_audience_members, vfs_audiences, vfs_call_losses, vfs_call_writers, vfs_call_subjects, "
+            "vfs_call_claims, vfs_calls, vfs_kernel_meta",
         ),
         (RecordPlace(url="postgresql+asyncpg://app@db/vfs", label="the default schema"), "in the default schema"),
     ],
@@ -1584,3 +1584,107 @@ async def test_query_once_opens_a_place_through_its_async_creator(place: RecordP
         assert len(opened) == before + 1
     finally:
         await store.close()
+
+
+@pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
+async def test_the_format_moves_by_one_and_a_store_at_the_last_refuses(
+    place: RecordPlace, stores: Callable[..., KernelStore]
+) -> None:
+    """Format version is 8 and a store stamped at format 7 is refused with schema_mismatch naming vfs_call_claims."""
+    assert KERNEL_FORMAT_VERSION == 8
+    prior = stores()
+    await prior.ensure_ready()
+    meta = prior.tables.meta
+    await prior.commit(lambda tx: tx.execute(update(meta).values(format_version=KERNEL_FORMAT_VERSION - 1)))
+    await prior.close()
+
+    reopened = stores()
+    try:
+        with pytest.raises(KernelStoreUnavailable) as refused:
+            await reopened.ensure_ready()
+        err = refused.value.error
+        assert (err.kind, err.data) == (
+            ErrorKind.schema_mismatch,
+            {"found": 7, "expected": 8},
+        )
+        assert "vfs_call_claims" in err.message
+    finally:
+        await reopened.close()
+
+
+@pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
+async def test_warm_confirm_opens_one_pooled_connection_once_and_query_once_reuses_it(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Warming the confirm engine pays the first connect and dialect init once, leaving one idle connection."""
+    store = stores()
+    await store.ensure_ready()
+    assert store._confirm_core is None
+
+    await store.warm_confirm()
+    confirms = store._confirm_core
+    assert confirms is not None
+    pool = confirms.engine.sync_engine.pool
+    assert isinstance(pool, AsyncAdaptedQueuePool)
+    assert (pool.checkedin(), pool.checkedout()) == (1, 0)
+
+    # A second warm_confirm is a no-op and opens no additional connection.
+    await store.warm_confirm()
+    assert (pool.checkedin(), pool.checkedout()) == (1, 0)
+
+    # query_once reuses the warm connection without growing the pool.
+    assert await store.query_once(_one, deadline=Deadline.after(30)) == 1
+    assert (pool.checkedin(), pool.checkedout()) == (1, 0)
+
+
+@pytest.mark.parametrize("place", [IN_MEMORY], indirect=True)
+async def test_warm_confirm_in_memory_keeps_single_connection_with_no_second_engine(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """In-memory stores share one StaticPool connection, so warm_confirm creates no confirm engine."""
+    store = stores()
+    await store.ensure_ready()
+    await store.warm_confirm()
+    assert store._confirm_core is None
+    await store.warm_confirm()
+    assert store._confirm_core is None
+
+
+@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+async def test_warm_confirm_classifies_a_failed_connect_as_unavailable(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """A driver failure while warming the confirm engine surfaces as KernelStoreUnavailable."""
+    store = stores()
+    await store.ensure_ready()
+    confirm, _gate = store._ensure_confirm_core()
+
+    @event.listens_for(confirm.engine.sync_engine, "do_connect")
+    def _broken(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError("network unreachable")
+
+    with pytest.raises(KernelStoreUnavailable) as refused:
+        await store.warm_confirm()
+    assert refused.value.error.kind is ErrorKind.unavailable
+    assert store._confirm_warmed is False
+
+
+@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+async def test_concurrent_cold_warm_confirm_opens_only_one_connection(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Concurrent cold warm_confirm calls share one warm-up and open only one pooled connection."""
+    store = stores()
+    await store.ensure_ready()
+    confirm, _gate = store._ensure_confirm_core()
+    connects: list[int] = []
+
+    @event.listens_for(confirm.engine.sync_engine, "connect")
+    def _count_connect(_dbapi_connection: Any, _record: Any) -> None:
+        connects.append(1)
+
+    await asyncio.gather(*(store.warm_confirm() for _ in range(4)))
+    pool = confirm.engine.sync_engine.pool
+    assert isinstance(pool, AsyncAdaptedQueuePool)
+    assert len(connects) == 1
+    assert (pool.checkedin(), pool.checkedout()) == (1, 0)

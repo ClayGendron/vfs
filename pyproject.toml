@@ -34,14 +34,17 @@ classifiers = [
 ]
 dependencies = [
     "pydantic>=2.0",
-    # SQLAlchemy 2.1 breaks vfs on SQLite: it reuses one cursor, which vfs closes on a refused statement, and commit()
-    # on a closed connection does nothing, hiding a lost write. Admit 2.1 once that commit raises and the suite passes.
-    "sqlalchemy[asyncio]>=2.0,<2.1",
+    # 2.0.46 is the first whose aiosqlite connection closes with no event loop. 2.1 breaks SQLite: vfs closes the one
+    # cursor it reuses, and commit() on a closed connection hides a lost write. Admit 2.1 once that commit raises.
+    "sqlalchemy[asyncio]>=2.0.46,<2.1",
     "aiosqlite>=0.20",
     "unidiff>=0.7",
     "pyyaml>=6.0.3",
     "python-ulid>=3.1.0",
     "sqlite-vec>=0.1.6",
+    # An exact pin: a release fixes each program's files and manual, and the tests hold for the release they ran on.
+    # The cost is that a security fix of the sandbox reaches an application only through a release of vfs.
+    "wasiverse==0.1.1",
 ]
 
 [project.scripts]
@@ -185,6 +188,7 @@ markers = [
     "needs(*ops): ops a storage-conformance test requires the backend to declare",
     "postgres: conformance leg against a real PostgreSQL server (VFS_TEST_POSTGRES_URL)",
     "postgres_psycopg: conformance leg against a real PostgreSQL server on psycopg 3 (VFS_TEST_POSTGRES_PSYCOPG_URL)",
+    "programs(*names): the wasiverse programs a test runs, each of which must be downloaded",
 ]
 
 [tool.coverage.run]

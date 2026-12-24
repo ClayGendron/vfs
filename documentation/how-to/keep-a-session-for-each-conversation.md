@@ -40,7 +40,7 @@ scout.id, scout.owner_id
 
 `principal` is the id of the person the session is for, and `actor` is the id of the program making the calls. Every call through the handle is made as Scout acting for Ada. A session that several people share takes `audience=[...]` in place of `principal`; [When People Join or Leave](#when-people-join-or-leave) shows it.
 
-An id may hold anything one segment of a VFS path may hold, written as a path keeps it, up to 255 bytes, so it is always safe as the name of a folder. It may not be `.`, `..`, `.vfs` or `.agents`. It is kept exactly as given. When you pass no id, VFS makes one that no one can guess, and `scout.id` holds it.
+An id may hold anything one segment of a VFS path may hold, written as a path keeps it, up to 255 bytes, so it is always safe as the name of a folder. It may not be `.`, `..` or `.vfs`. It is kept exactly as given. When you pass no id, VFS makes one that no one can guess, and `scout.id` holds it.
 
 **A session is stored under its owner and its id.** `scout.owner_id` is the owner, and here it is Ada. Another person who passes `"conv_123"` is not refused. That person gets a session of their own under the same id, and reaches nothing of Ada's. [Who Owns a Session](#who-owns-a-session) says exactly what the owner is.
 
@@ -337,7 +337,7 @@ The owner of a session is the people it is for: one person, an audience of sever
 
 An agent often makes several calls at once within a turn, and a session allows it. Each call records what it saw for its own files, and two calls that touch different files do not meet. Two calls that change the same file meet at the file, where the second is refused as changed.
 
-Each change through a session first checks that the session still stands, and gives that check a tenth of a second. When dozens of changes arrive at once, a few can miss it. Such a change answers `vfs.unavailable`, marked as one to send again, and nothing was changed. Send it again.
+Each change through a session first checks that the session still stands, and gives that check two seconds. When dozens of changes arrive at once, a few can miss it. Such a change answers `vfs.unavailable`, marked as one to send again, and nothing was changed. Send it again.
 
 Two whole turns running on one session at the same time is a different matter. It happens when a user sends a message from two devices at once. VFS does not put turns in a queue. Your application should run one turn of a conversation at a time, as chat frameworks advise.
 

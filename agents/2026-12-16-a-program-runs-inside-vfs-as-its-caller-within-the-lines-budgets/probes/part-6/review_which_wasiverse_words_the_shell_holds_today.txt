@@ -1,0 +1,3 @@
+words: 31
+held by the shell: {'sed': 'a library shell program'}
+served if all installed: 30

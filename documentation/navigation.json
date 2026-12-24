@@ -39,8 +39,12 @@
             "/how-to/find-things-in-steps",
             "/how-to/hand-one-search-to-the-next",
             "/how-to/keep-a-session-for-each-conversation",
+            "/how-to/give-each-caller-a-home",
             "/how-to/rewind-a-conversation-and-put-its-files-back",
             "/how-to/interrupt-a-job-and-ask-a-person",
+            "/how-to/give-an-agent-a-tool",
+            "/how-to/give-an-agent-skills",
+            "/how-to/connect-an-mcp-server",
             "/how-to/expose-over-mcp"
           ]
         }
@@ -60,6 +64,9 @@
             "/reference/python-api/sessions",
             "/reference/python-api/steps",
             "/reference/python-api/policies",
+            "/reference/python-api/tools",
+            "/reference/python-api/skills",
+            "/reference/python-api/credentials",
             "/reference/python-api/operations",
             "/reference/python-api/results",
             "/reference/python-api/authority",
@@ -86,13 +93,13 @@
           "pages": ["/reference/call-log", "/reference/rights-history", "/reference/trash-history"]
         },
         { "title": null, "pages": ["/reference/access-levels"] },
-        { "title": null, "pages": ["/reference/shell"] },
+        { "title": null, "pages": ["/reference/shell", "/reference/programs", "/reference/skill-format"] },
         { "title": null, "pages": ["/reference/glossary"] }
       ]
     },
     {
       "title": "Explanation",
-      "groups": [{ "title": null, "pages": ["/explanation/why-vfs-stores-files-in-a-database", "/explanation/how-jobs-sessions-and-turns-fit-together"] }]
+      "groups": [{ "title": null, "pages": ["/explanation/why-vfs-stores-files-in-a-database", "/explanation/the-root-of-a-file-system", "/explanation/how-jobs-sessions-and-turns-fit-together"] }]
     },
     {
       "title": "Maintainers",

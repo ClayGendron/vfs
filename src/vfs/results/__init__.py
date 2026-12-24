@@ -6,8 +6,8 @@ vocabulary; ``render`` and ``projection`` shape answers for output;
 ``execution`` defines ``Run``, what ``cli`` and ``exec`` return,
 ``ranking`` defines ``Ranking``, what ``search`` returns, ``graph``
 defines ``Graph``, what ``traverse`` returns, ``grants`` defines
-``Grants``, what the rights verbs return, and ``maintenance`` defines
-``Maintenance``, what an index pass returns.
+``Grants`` and ``Rungs``, what the rights verbs and ``rungs_at`` return,
+and ``maintenance`` defines ``Maintenance``, what an index pass returns.
 
 :data:`ANSWERS` names the type each verb answers with, and :func:`refused`
 builds a verb's refusal as an empty answer of that type:
@@ -29,8 +29,8 @@ from vfs.results.envelope import (
     validation_message,
     wrong_kind,
 )
-from vfs.results.execution import Run, SavedStream
-from vfs.results.grants import Grant, Grants, Membership, RelabelReport
+from vfs.results.execution import Run, SavedBlock, SavedStream
+from vfs.results.grants import Grant, Grants, Membership, RelabelReport, Rungs
 from vfs.results.graph import Graph
 from vfs.results.kinds import (
     KIND_CONTRACTS,
@@ -66,6 +66,8 @@ __all__ = [
     "RetryClass",
     "Rows",
     "Run",
+    "Rungs",
+    "SavedBlock",
     "SavedStream",
     "Severity",
     "Versions",
@@ -127,7 +129,10 @@ ANSWERS: Final[dict[str, type[Outcome]]] = {
 Listed, never derived. A payload or a stored answer of a verb is read by
 ``ANSWERS[op].from_payload``, since the type names the row: read as an
 unparametrized ``Rows``, a row comes back holding its path alone. The
-unrouted methods that say only whether they failed answer the bare ``Outcome``."""
+unrouted methods that say only whether they failed answer the bare ``Outcome``.
+``rungs_at`` is omitted here because it is asked only in process and its
+:class:`Rungs` answer is never stored or sent on the wire; build its refusal
+with ``refused(RUNGS_AT, error, answer=Rungs)``."""
 
 # ---------------------------------------------------------------------------
 # A verb's refusal

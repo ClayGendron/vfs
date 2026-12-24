@@ -1,0 +1,67 @@
+== the stored type of each
+   /work/a.txt text None
+   /work/big.wasm bytes application/wasm
+   /work/component bytes application/octet-stream
+   /work/component.wasm bytes application/wasm
+   /work/declared-text.wasm text application/wasm
+   /work/declared.wasm bytes application/wasm
+   /work/m.wasm bytes application/wasm
+   /work/named.sh text None
+   /work/no-bit.wasm bytes application/wasm
+   /work/no-start.wasm bytes application/wasm
+   /work/opens-it.wasm bytes application/wasm
+   /work/outer.sh text None
+   /work/secret.txt text None
+   /work/secret.wasm bytes application/wasm
+   /work/typed-as-text bytes application/wasm
+== today
+m.wasm: exit 126 success False '' '' [('vfs.wrong_kind', '/work/m.wasm', 'Wrong kind: cannot execute binary file: Exec format error')]
+no-bit.wasm: exit 126 success False '' '' [('vfs.permission_denied', '/work/no-bit.wasm', 'Permission denied: the file does not carry the executable bit')]
+declared.wasm: exit 126 success False '' '' [('vfs.wrong_kind', '/work/declared.wasm', 'Wrong kind: cannot execute binary file: Exec format error')]
+declared-text.wasm: exit 0 success True 'text\n' '' 
+component.wasm: exit 126 success False '' '' [('vfs.wrong_kind', '/work/component.wasm', 'Wrong kind: cannot execute binary file: Exec format error')]
+big.wasm: exit 137 success False '' '' [('vfs.budget_exhausted', '/work/big.wasm', 'Budget exhausted: source budget of 1048576 exceeded')]
+== with the prototype, by exec
+m.wasm: exit 7 success True '/work/m.wasm\x00a b\x00*\x00--help\x00|A=1\x00PWD=/work\x00|alpha\nin' '' 
+   level of the depth of exec held: [1]
+no-bit.wasm: exit 126 success False '' '' [('vfs.permission_denied', '/work/no-bit.wasm', 'Permission denied: the file does not carry the executable bit')]
+declared.wasm: exit 126 success False '' '' [('vfs.wrong_kind', '/work/declared.wasm', 'Wrong kind: no magic')]
+declared-text.wasm: exit 0 success True 'text\n' '' 
+component.wasm: exit 126 success False '' '' [('vfs.wrong_kind', '/work/component.wasm', 'Wrong kind: no magic')]
+component: exit 126 success False '' '' [('vfs.wrong_kind', '/work/component', 'Wrong kind: cannot execute binary file: Exec format error')]
+typed-as-text: exit 7 success True '/work/typed-as-text\x00|LANG=C.UTF-8\x00PWD=/\x00|alpha\n' '' 
+no-start.wasm: exit 126 success False '' '' [('vfs.wrong_kind', '/work/no-start.wasm', 'Wrong kind: cannot execute binary file: the program lacks the export `_start`')]
+big.wasm: exit 137 success False '' '' [('vfs.budget_exhausted', '/work/big.wasm', 'Budget exhausted')]
+named.sh: exit 126 success False '' '' [('vfs.wrong_kind', '/work/named.sh', 'Wrong kind: /work/m.wasm: bad interpreter: No such file or directory')]
+schema arguments: exit 2 success False '' '' [('vfs.invalid', '/work/m.wasm', 'Invalid: a stored file takes no schema arguments; pass words in args instead')]
+the system actor: exit 2 success False '' '' [('vfs.invalid', 'None', "Invalid: a line never runs as the system actor; name the caller's authority")]
+a caller with no name: exit 7 success True '/work/m.wasm\x00|LANG=C.UTF-8\x00PWD=/\x00|alpha\n' '' 
+under the byte ceiling of a wire reply: exit 7 success True '/work/m.wasm\x00|LANG=C.UTF-8\x00PWD=/\x00|alpha\n' '' 
+== judged as its caller
+   [policy asked: ExecStep /work/secret.wasm]
+bob, the module denied: exit 126 success False '' '' [('vfs.permission_denied.policy', '/work/secret.wasm', 'Refused by a policy: not for bob (policy no_secret_for_bob)')]
+   [policy asked: ExecStep /work/opens-it.wasm]
+   [policy asked: ReadStep /work/opens-it.wasm]
+   [policy asked: ReadStep /work/opens-it.wasm]
+   [policy asked: ReadStep /work/secret.txt]
+bob, the file it opens denied: exit 2 success True '/work/opens-it.wasm\x00|LANG=C.UTF-8\x00PWD=/\x00|' '' 
+== in a line
+$ ./m.wasm x 'a b' </dev/null: exit 7 success True '/work/m.wasm\x00x\x00a b\x00|HOME=/home/ann\x00LC_ALL=C.UTF-8\x00PATH=/bin\x00PWD=/work\x00TZ=UTC\x00|alpha\n' '' 
+$ PATH=/work:$PATH; m.wasm </dev/null: exit 7 success True '/work/m.wasm\x00|HOME=/home/ann\x00LC_ALL=C.UTF-8\x00PATH=/work:/bin\x00PWD=/work\x00TZ=UTC\x00|alpha\n' '' 
+$ printf x | ./m.wasm | wc -c: exit 0 success True '79\n' '' 
+$ ./outer.sh: exit 7 success True '/work/m.wasm\x00from-a-script\x00|HOME=/home/ann\x00LC_ALL=C.UTF-8\x00PATH=/bin\x00PWD=/work\x00TZ=UTC\x00|alpha\nx' '' 
+$ bash m.wasm: exit 126 success True '' 'bash: line 1: bash: m.wasm: cannot execute binary file\n' [('vfs.wrong_kind', '/work/m.wasm', 'Wrong kind: cannot execute binary file: Exec format error')]
+$ ./no-start.wasm; echo after $?: exit 0 success True 'after 126\n' 'bash: line 1: ./no-start.wasm: cannot execute binary file: the program lacks the export `_' [('vfs.wrong_kind', '/work/no-start.wasm', 'Wrong kind: cannot execute binary file: the program lacks the export `_start`')]
+$ test -x m.wasm && file m.wasm: exit 0 success True 'm.wasm: data\n' '' 
+== a body that changes
+the same bytes: exit 7 success True '/work/m.wasm\x00|LANG=C.UTF-8\x00PWD=/\x00|alpha\n' '' 
+   compiled: 0
+rewritten: exit 0 success True '' '' 
+   compiled: 1
+the bit taken away: exit 126 success False '' '' [('vfs.permission_denied', '/work/m.wasm', 'Permission denied: the file does not carry the executable bit')]
+== the call log of one run
+   {'verb': 'exec', 'status': 'ok', 'path': '/work/opens-it.wasm'}
+   {'verb': 'read', 'status': 'ok', 'path': '/work/opens-it.wasm', 'arguments': '{"columns":{"length":5,"first":["content","executable","mime_type","si'}
+   {'verb': 'read', 'status': 'ok', 'path': '/work/opens-it.wasm', 'arguments': '{"columns":{"length":3,"first":["data","executable","source"]},"range"'}
+   {'verb': 'read', 'status': 'error', 'path': '/work/secret.txt'}
+   {'verb': 'cli', 'status': 'ok', 'path': '/'}

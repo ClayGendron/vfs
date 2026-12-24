@@ -1,0 +1,6 @@
+500 groups: success=False rows=0 [('vfs.invalid', ")))))))))))))))))))))))))))))))))))': groups nest too deeply")]
+100,000 groups: success=False rows=0 [('vfs.invalid', ")))))))))))))))))))))))))))))))))))': groups nest too deeply")]
+a{99999999999}: success=False rows=0 [('vfs.invalid', "ttern 'a{99999999999}': a number in the pattern is too large")]
+a repeat of 5,000 digits: success=False rows=0 [('vfs.invalid', "99999999999999999999}': a number in the pattern is too large")]
+grep -rE: status 0, stdout 'before\nafter\n', stderr 'grep: Regular expression too big\n', errors []
+grep -r: status 0, stdout 'before\nafter\n', stderr 'grep: Regular expression too big\n', errors []

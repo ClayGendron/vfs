@@ -194,6 +194,7 @@ class KernelStore:
         # The one-try reads' own engine and gate, made at the first of them and closed with the store.
         self._confirm_core: EngineCore | None = None
         self._confirm_gate: asyncio.Semaphore | None = None
+        self._confirm_warmed = False
         # The transactions that are a commit's, by identity: a point is taken in a writer alone.
         self._writers: set[int] = set()
         self._ready = False
@@ -203,6 +204,7 @@ class KernelStore:
         self._warned_of_format = False
         # Made on the caller's loop at first use: construction binds nothing to a loop.
         self._touch: asyncio.Lock | None = None
+        self._confirm_warm_lock: asyncio.Lock | None = None
         self._idle: asyncio.Event | None = None
         self._in_flight = 0
         self._key = advisory_key(self.tables.meta.fullname)
@@ -311,22 +313,58 @@ class KernelStore:
             core = self._engine_core()
             if isinstance(core.engine.sync_engine.pool, StaticPool):
                 return await self._once(core, fn, None)
-            if self._confirm_core is None:
-                self._confirm_core = self._confirm_engine_core()
-                self._confirm_gate = asyncio.Semaphore(CONFIRM_CONNECTIONS)
-            gate = self._confirm_gate
-            assert gate is not None, "the gate is made with the engine"
+            confirm, gate = self._ensure_confirm_core()
             try:
                 async with asyncio.timeout(deadline.remaining()):
                     await gate.acquire()
             except TimeoutError:
                 raise KernelStoreUnavailable(classified(ErrorKind.unavailable, retryable=True, detail=_LATE)) from None
             try:
-                return await self._once(self._confirm_core, fn, deadline)
+                result = await self._once(confirm, fn, deadline)
+                self._confirm_warmed = True
+                return result
             finally:
                 gate.release()
         finally:
             self._leave()
+
+    async def warm_confirm(self) -> None:
+        """Open and initialize the one-try read engine's first connection outside any confirm deadline.
+
+        A confirm runs inside a mount's write transaction under its deadline, so
+        paying the first connect and dialect initialization there would hold the
+        mount open for the handshake and can trip the deadline on a cold process.
+        A store in memory shares its one connection and opens no second engine;
+        once warmed, later calls return without I/O. Concurrent cold callers
+        share one warm-up under a lock so only one connection is opened eagerly.
+        """
+        if self._confirm_warmed:
+            return
+        if self._confirm_warm_lock is None:
+            self._confirm_warm_lock = asyncio.Lock()
+        async with self._confirm_warm_lock:
+            if self._confirm_warmed:
+                return
+            self._enter()
+            try:
+                await self._first_touch()
+                core = self._engine_core()
+                if isinstance(core.engine.sync_engine.pool, StaticPool):
+                    self._confirm_warmed = True
+                    return
+                confirm, _gate = self._ensure_confirm_core()
+
+                async def body() -> None:
+                    async with confirm.engine.connect():
+                        pass
+
+                try:
+                    await confirm.with_retry(lambda: self._try(body, core=confirm))
+                except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
+                    raise self._unavailable(exc) from exc
+                self._confirm_warmed = True
+            finally:
+                self._leave()
 
     async def commit(self, fn: Callable[[Transaction], Awaitable[T]], *, repeatable: bool = False) -> T:
         """Run *fn* on one writer transaction and commit it when *fn* returns; return what *fn* returns.
@@ -688,6 +726,14 @@ class KernelStore:
         arguments = {name: value for name, value in given.items() if name not in _POOL_KEYS}
         arguments |= {"poolclass": AsyncAdaptedQueuePool, "pool_size": CONFIRM_CONNECTIONS, "max_overflow": 0}
         return EngineCore(url=self._url, engine_arguments=arguments, vector=False)
+
+    def _ensure_confirm_core(self) -> tuple[EngineCore, asyncio.Semaphore]:
+        """Build the one-try read engine and its admission gate once."""
+        if self._confirm_core is None:
+            self._confirm_core = self._confirm_engine_core()
+            self._confirm_gate = asyncio.Semaphore(CONFIRM_CONNECTIONS)
+        assert self._confirm_gate is not None, "the gate is made with the engine"
+        return self._confirm_core, self._confirm_gate
 
     async def _once(self, core: EngineCore, fn: Callable[[Transaction], Awaitable[T]], deadline: Deadline | None) -> T:
         """One try of a read on *core*: out of reach where the engine's attempts are, under *deadline* elsewhere."""

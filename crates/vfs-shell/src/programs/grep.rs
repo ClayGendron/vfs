@@ -182,7 +182,7 @@ pub async fn grep(prog: &mut Prog<'_>, parsed: Result<Parsed, Misuse>) -> Result
             continue;
         }
         match prog.stat(operand).await? {
-            Some((EntryKind::Directory, _, _)) => {
+            Ok(Some((EntryKind::Directory, _, _))) => {
                 if !options.recursive {
                     if !options.silent {
                         prog.err(&format!("{operand}: Is a directory")).await?;
@@ -197,11 +197,17 @@ pub async fn grep(prog: &mut Prog<'_>, parsed: Result<Parsed, Misuse>) -> Result
                 };
                 walk(prog, operand, &shown_root, &mut targets).await?;
             }
-            Some(_) => targets.push((operand.clone(), operand.clone())),
-            None => {
+            Ok(Some(_)) => targets.push((operand.clone(), operand.clone())),
+            Ok(None) => {
                 if !options.silent {
                     prog.err(&format!("{operand}: No such file or directory"))
                         .await?;
+                }
+                status_error = true;
+            }
+            Err(error) => {
+                if !options.silent {
+                    prog.err(&format!("{operand}: {}", describe(error))).await?;
                 }
                 status_error = true;
             }

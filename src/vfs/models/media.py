@@ -61,6 +61,7 @@ MAX_RENDER_GENERATION_LENGTH: Final = 64
 OCTET_STREAM: Final = "application/octet-stream"
 ZIP: Final = "application/zip"
 PDF: Final = "application/pdf"
+WASM: Final = "application/wasm"
 DOCX: Final = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 XLSX: Final = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 PPTX: Final = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
@@ -101,6 +102,7 @@ _MAGIC: Final[tuple[tuple[bytes, str], ...]] = (
     (b"II*\x00", "image/tiff"),
     (b"MM\x00*", "image/tiff"),
     (b"PK\x03\x04", ZIP),
+    (b"\x00asm\x01\x00\x00\x00", WASM),
 )
 SNIFF_LENGTH: Final = 16
 
@@ -108,10 +110,12 @@ SNIFF_LENGTH: Final = 16
 def sniff_mime(head: bytes, *, declared: str | None = None, ext: str | None = None) -> str:
     """The media type of a body whose first bytes are *head*.
 
-    Magic decides the family. A zip container is one of the Office
-    types when the extension or the declared type says so, else a plain
-    zip. A body no signature matches keeps the declared type, or is an
-    octet stream.
+    Magic decides the family: PDF, PNG, JPEG, GIF, TIFF, WebP, ZIP, and
+    core WebAssembly modules (``application/wasm``; components keep
+    their declared type or ``application/octet-stream``). A zip
+    container is one of the Office types when the extension or the
+    declared type says so, else a plain zip. A body no signature matches
+    keeps the declared type, or is an octet stream.
     """
     if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
         return "image/webp"

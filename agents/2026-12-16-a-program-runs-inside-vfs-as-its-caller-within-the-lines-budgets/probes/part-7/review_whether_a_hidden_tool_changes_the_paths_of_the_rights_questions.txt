@@ -1,0 +1,12 @@
+ls /bin: rows equal True; questions equal in number False; in paths False
+   with jb:    [('/.vfs/bin', '/.vfs/bin/aaa', '/.vfs/bin/jb', '/.vfs/bin/jqz', '/.vfs/bin/zzz')]
+   without jb: [('/.vfs/bin', '/.vfs/bin/aaa', '/.vfs/bin/jqz', '/.vfs/bin/zzz')]
+ls /bin limit=1: rows equal True; questions equal in number False; in paths False
+   with jb:    [('/.vfs/bin', '/.vfs/bin/aaa', '/.vfs/bin/jb', '/.vfs/bin/jqz', '/.vfs/bin/zzz')]
+   without jb: [('/.vfs/bin', '/.vfs/bin/aaa', '/.vfs/bin/jqz', '/.vfs/bin/zzz')]
+glob * /bin: rows equal True; questions equal in number False; in paths False
+   with jb:    [('/.vfs/bin', '/.vfs/bin/aaa', '/.vfs/bin/jb', '/.vfs/bin/jqz', '/.vfs/bin/zzz')]
+   without jb: [('/.vfs/bin', '/.vfs/bin/aaa', '/.vfs/bin/jqz', '/.vfs/bin/zzz')]
+grep tool /bin: rows equal True; questions equal in number False; in paths False
+   with jb:    [('/.vfs/bin/aaa', '/.vfs/bin/jb', '/.vfs/bin/jqz', '/.vfs/bin/zzz')]
+   without jb: [('/.vfs/bin/aaa', '/.vfs/bin/jqz', '/.vfs/bin/zzz')]

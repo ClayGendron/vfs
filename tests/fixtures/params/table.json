@@ -547,7 +547,7 @@
         "minimum": null,
         "maximum": null,
         "choices": null,
-        "default": "/.vfs/trash",
+        "default": "/trash",
         "default_type": "str",
         "doc": "the trash view's head runs retention; a trash path beneath it destroys the newest deleted root there"
       },
@@ -2021,7 +2021,7 @@
         "choices": null,
         "default": null,
         "default_type": "NoneType",
-        "doc": "the input; None leaves it unconnected and b'' connects it empty"
+        "doc": "the input; None leaves it unconnected (no input for a stored file) and b'' connects it empty"
       },
       {
         "name": "cwd",
@@ -2045,7 +2045,7 @@
         "choices": null,
         "default": null,
         "default_type": "NoneType",
-        "doc": "its environment, names to values; None hands none"
+        "doc": "its environment, names to values; None hands none to a storage and a line's default environment to a stored file"
       },
       {
         "name": "authority",

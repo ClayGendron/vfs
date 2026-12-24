@@ -38,7 +38,7 @@ from vfs.models import (
     measure_text,
 )
 from vfs.models.version import line_count
-from vfs.paths import Path, skill_path, tool_path
+from vfs.paths import Path
 
 # ---------------------------------------------------------------------------
 # model_fields_set — the repo-wide explicitness contract
@@ -146,17 +146,6 @@ class TestConstructionValidation:
         assert Entry(path=Path("/a/b.txt"), content="x").parent_dir == Path("/a")
         assert Entry(path=Path("/top.txt"), content="x").parent_dir == Path("/")
 
-    def test_tool_and_skill_units_are_plain_directories(self) -> None:
-        for path in (tool_path("clone-repo"), skill_path("pdf-processing")):
-            entry = Entry(path=path)
-            assert entry.kind == "directory"
-            assert entry.content is None
-            assert entry.ext is None
-
-    def test_with_content_rejected_on_a_unit_directory(self) -> None:
-        with pytest.raises(ValueError, match="Cannot set content on a directory"):
-            Entry(path=tool_path("clone-repo")).with_content("x")
-
     def test_directory_with_dotted_name_carries_its_ext(self) -> None:
         entry = Entry(path=Path("/a/foo.bar"), kind="directory")
         assert entry.kind == "directory"
@@ -227,14 +216,8 @@ class TestAuthoringIntent:
     def test_reserved_directories_refuse_content(self) -> None:
         # Structural spots are never the name lottery: content aimed at them
         # is a caller error, not a file in disguise.
-        for path in (
-            Path("/.vfs"),
-            Path("/.agents"),
-            tool_path("clone-repo"),
-            skill_path("pdf-processing"),
-        ):
-            with pytest.raises(ValidationError, match="structurally a directory"):
-                Entry(path=path, content="x")
+        with pytest.raises(ValidationError, match="structurally a directory"):
+            Entry(path=Path("/.vfs"), content="x")
 
     def test_unhashable_kind_is_a_clean_validation_error(self) -> None:
         for bad_kind in (["directory"], {"directory": 1}):
@@ -295,6 +278,48 @@ def test_a_row_of_a_directory_carries_no_bit() -> None:
     assert stamped.executable is None
     assert "executable" in stamped.populated
     assert EntryRow(path=Path("/f"), kind="file", executable=False).executable is False
+
+
+# ---------------------------------------------------------------------------
+# A relative spelling kept for a tool's context
+# ---------------------------------------------------------------------------
+
+
+def test_an_entry_keeps_a_relative_spelling_and_equals_no_absolute_one() -> None:
+    """Mutant: keep no spelling, keep it as a field, or leave it out of ``==``."""
+    at = datetime(2026, 12, 17, tzinfo=UTC)
+    relative = Entry(path="x.md", created_at=at, updated_at=at)
+    absolute = Entry(path="/x.md", created_at=at, updated_at=at)
+    assert relative.path == "/x.md"
+    assert relative != absolute
+    assert relative == Entry(path="x.md", created_at=at, updated_at=at)
+    exclude = {"created_at", "updated_at"}
+    assert relative.model_dump(exclude=exclude) == absolute.model_dump(exclude=exclude)
+    assert relative.model_dump_json() == absolute.model_dump_json()
+    assert Edge(source="a.md", target="/b.md", edge_type="t") != Edge(source="/a.md", target="/b.md", edge_type="t")
+    assert Edge(source="a.md", target="/b.md", edge_type="t") == Edge(source="a.md", target="/b.md", edge_type="t")
+    assert Edge(source="/a.md", target="b.md", edge_type="t") != Edge(source="/a.md", target="/b.md", edge_type="t")
+
+
+def test_a_path_value_keeps_no_spelling() -> None:
+    """Mutant: keep the spelling of a ``Path`` value or of an absolute string."""
+    at = datetime(2026, 12, 17, tzinfo=UTC)
+    assert Entry(path=Path("x.md"), created_at=at, updated_at=at) == Entry(path="/x.md", created_at=at, updated_at=at)
+    assert Edge(source=Path("a.md"), target=Path("b.md"), edge_type="t") == Edge(
+        source="/a.md", target="/b.md", edge_type="t"
+    )
+
+
+def test_a_relative_spelling_refused_at_construction_stays_refused() -> None:
+    """Mutant: admit a relative spelling whose place from ``/`` is refused, deferring to a tool's directory."""
+    with pytest.raises(ValueError, match="root path"):
+        Entry(path="..", content="x")
+    with pytest.raises(ValueError, match="reserved path"):
+        Entry(path=".vfs", content="x")
+    with pytest.raises(ValueError, match="source must not be the root"):
+        Edge(source="..", target="/b.md", edge_type="t")
+    with pytest.raises(ValueError, match="reserved metadata path"):
+        Edge(source=".vfs/trash/a.md", target="/b.md", edge_type="t")
 
 
 # ---------------------------------------------------------------------------
@@ -754,6 +779,13 @@ class TestEdge:
     def test_meta_endpoint_rejected(self) -> None:
         with pytest.raises(ValidationError, match="target must not be a reserved metadata path"):
             Edge(source=Path("/a.md"), target=Path("/.vfs/trash/x"), edge_type="imports")
+
+    def test_an_end_beneath_the_meta_root_is_admitted_outside_the_trash(self) -> None:
+        for refused in ("/.vfs", "/.vfs/trash", "/.vfs/trash/x"):
+            with pytest.raises(ValidationError, match="must not be a reserved metadata path"):
+                Edge(source=Path(refused), target=Path("/a.md"), edge_type="uses")
+        edge = Edge(source=Path("/a.md"), target=Path("/.vfs/bin/x"), edge_type="uses")
+        assert edge.target == "/.vfs/bin/x"
 
     def test_unlawful_edge_type_rejected(self) -> None:
         for bad in ("im/ports", "", ".."):

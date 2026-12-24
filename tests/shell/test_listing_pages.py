@@ -118,6 +118,7 @@ async def test_a_revoke_between_pages_shows_no_name_past_it(monkeypatch: pytest.
     monkeypatch.setattr(host_module, "LISTING_PAGE", 2)
     fs = AsyncVirtualFileSystem()
     assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+    assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
     files = [Entry(path=f"/d/f{at}", content="") for at in range(5)]
     assert (await fs.write(files, parents=True, authority=SYSTEM)).success
     assert (await fs.grant("/d", "ada", "read", authority=SYSTEM)).success

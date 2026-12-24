@@ -1,0 +1,4 @@
+A: verb_calls 10, thirty `hold` in sequence: exit 137; `exec` calls made 3; each handed verb_calls [10]; most at once 1
+A:   stderr 'bash: the line stopped at its verb_calls budget of 10'
+B: verb_calls 100, four `hold` in the background: exit 0, stdout 'heldheldheldhelddone'; `exec` calls made 4; most in flight at once 1
+B:   stderr ''

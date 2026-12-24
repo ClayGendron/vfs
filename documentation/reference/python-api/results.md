@@ -41,9 +41,10 @@ Each verb answers with one type, and the type says what the answer holds. The fi
 | `grant`, `revoke`, `grants`, `set_posture`, `add_member`, `remove_member` | `Grants` | the grants or the memberships the call wrote, removed or listed |
 | `cli`, `exec` | `Run` | what a program printed and how it exited |
 | `rebuild`, `refresh` | `Maintenance` | what an index pass rendered, embedded, and reclaimed from expired trash |
+| `rungs_at` | `Rungs` | each distinct path asked mapped to the highest rung the caller holds there |
 | `install_extensions`, `holds` | `Outcome` | nothing more: the envelope says whether the call failed |
 
-`rebuild`, `refresh` and `holds` are methods of a storage backend, and no verbs of the file system. `install_extensions` is a method of both.
+`rebuild`, `refresh`, `holds` and `rungs_at` are methods of a storage backend, and no verbs of the file system. `install_extensions` is a method of both.
 
 ## The Row of Each Verb
 
@@ -278,14 +279,16 @@ from vfs import (
 `cli` and `exec` return a `Run`: what was printed and how it exited. Its `success` says whether the line or the thing was run as written, and `exit_code` says how it fared, so a program that ran and exited 1 is `success=True` with `exit_code=1`. A `Run` holds no rows and has no length. `statuses` and `fuel_used` are a line's, and `exec` leaves them empty and 0. [The Shell](../shell.md) says how a line runs.
 
 ```python
-from vfs import Run, SavedStream
+from vfs import Run, SavedBlock, SavedStream
 ```
 
 ::: vfs.Run
 
-A `cli` or an `exec` made through a [session](../glossary.md#session) returns at most 32,768 characters of its two streams. A stream past its share keeps its first whole lines and one marker line, and the whole stream is saved as a file in the [session folder](../glossary.md#session-folder). `Run.saved` names each file with a `SavedStream`.
+A `cli` or an `exec` made through a [session](../glossary.md#session) returns at most 32,768 characters of its two streams. A stream past its share keeps its first whole lines and one marker line, and the whole stream is saved as a file in the [session folder](../glossary.md#session-folder). `Run.saved` names each saved stream with a `SavedStream` and each binary block saved from a connected server's tool reply with a `SavedBlock`.
 
 ::: vfs.SavedStream
+
+::: vfs.SavedBlock
 
 ## The Text of an Answer
 

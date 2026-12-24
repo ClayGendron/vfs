@@ -35,6 +35,7 @@ from vfs.base import AsyncVirtualFileSystem
 from vfs.call_log import LOG_LIFETIME
 from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.mounts import Kernel
+from vfs.offload import TOOL_WORKERS
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 from vfs.rerank import BM25Rerank
 from vfs.results import ErrorKind, Grants, Graph, Outcome, Ranking, Rows, Versions, classified, refused
@@ -45,12 +46,16 @@ from vfs.sync_session import Session
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
+    from collections.abc import Set as AbstractSet
     from concurrent.futures import Future
     from datetime import timedelta
+    from os import PathLike
     from types import TracebackType
 
     from vfs.authority import Authority
+    from vfs.credentials import Credential, CredentialStore
     from vfs.decisions import Policy
+    from vfs.embedding.provider import EmbeddingProvider
     from vfs.models import Edge, Entry
     from vfs.mounts import EdgeLocation, Location, Mount, OpenMount
     from vfs.ops import AuthoredProvenance, ByteRange, CaseMode, GrepOutputMode, Op, TwoPathOperation
@@ -62,6 +67,7 @@ if TYPE_CHECKING:
     from vfs.storage import StorageBackend
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
+    from vfs.tools import Tool
     from vfs.vid import Vid
 
 # What a coroutine run on the loop answers with, which the hop that waits for it returns.
@@ -125,6 +131,17 @@ class VirtualFileSystem(Kernel):
     ``session_lifetime`` is how long a session lives after its last use, as on
     :class:`~vfs.base.AsyncVirtualFileSystem`: one year by default, ``None`` for no expiry, and a floor that only
     ``destroy`` of the root's trash enforces.
+
+    ``homes`` gives each named caller a home beneath ``/home``, as on :class:`~vfs.base.AsyncVirtualFileSystem`: on
+    by default, and off with ``homes=False``.
+
+    ``tool_places`` is how many plain tools, the ones written with ``def``, run at once here, as on
+    :class:`~vfs.base.AsyncVirtualFileSystem`: a whole number from 1, and 32 by default.
+
+    ``tool_embedder`` and ``tool_vectors`` say how ``search`` ranks connected MCP servers' tool manuals
+    under ``/mcp`` by their vectors, as on :class:`~vfs.base.AsyncVirtualFileSystem`.
+
+    ``python_image`` is the file every run of Python starts from, as on :class:`~vfs.base.AsyncVirtualFileSystem`.
     """
 
     __slots__ = ("_calls", "_closed", "_fs", "_loop", "_thread", "_warned")
@@ -145,10 +162,15 @@ class VirtualFileSystem(Kernel):
         default_authority: Authority | None = None,
         policies: Iterable[Policy] = (),
         shell_budgets: Mapping[str, int] | None = None,
+        tool_places: int = TOOL_WORKERS,
         log: bool = True,
         log_text: bool = True,
         log_lifetime: timedelta | None = LOG_LIFETIME,
         session_lifetime: timedelta | None = SESSION_LIFETIME,
+        homes: bool = True,
+        tool_embedder: EmbeddingProvider | None = None,
+        tool_vectors: bool = True,
+        python_image: str | PathLike[str] | None = None,
     ) -> None:
         # Construction binds nothing to a loop, so it runs here and a refused
         # argument raises the router's own error with no thread left behind.
@@ -166,10 +188,15 @@ class VirtualFileSystem(Kernel):
             default_authority=default_authority,
             policies=policies,
             shell_budgets=shell_budgets,
+            tool_places=tool_places,
             log=log,
             log_text=log_text,
             log_lifetime=log_lifetime,
             session_lifetime=session_lifetime,
+            homes=homes,
+            tool_embedder=tool_embedder,
+            tool_vectors=tool_vectors,
+            python_image=python_image,
         )
         self._attach(router)
 
@@ -353,6 +380,63 @@ class VirtualFileSystem(Kernel):
         """Return the wrapped kernel's registered policies in registration order."""
         return self._fs.policies()
 
+    def add_tool(self, tool: Tool) -> None:
+        """Register *tool* on the wrapped kernel without hopping to the loop thread."""
+        self._fs.add_tool(tool)
+
+    def remove_tool(self, name: str) -> None:
+        """Remove the tool named *name* on the loop thread: its entry goes to the trash, then the catalogue."""
+        return self._await("remove_tool", self._fs.remove_tool, name)
+
+    def tools(self) -> tuple[Tool, ...]:
+        """Return the wrapped kernel's registered :class:`~vfs.Tool` descriptors in name order."""
+        return self._fs.tools()
+
+    def add_mcp(
+        self,
+        name: str,
+        server: str | Sequence[str],
+        *,
+        list_floor_ms: int | None = None,
+        catalogue_bytes: int | None = None,
+        resource_bytes: int | None = None,
+        in_flight: int | None = None,
+        credentials: Credential | CredentialStore | None = None,
+        caller_connections: int | None = None,
+        embed: bool | None = None,
+    ) -> None:
+        """Connect an external MCP server under ``/mcp/<name>`` on the wrapped kernel.
+
+        See :meth:`AsyncVirtualFileSystem.add_mcp` for the accepted ``server`` shapes, optional bounds,
+        ``credentials``, ``caller_connections`` and ``embed``, and the ``TypeError``, ``ValueError``, ``ImportError``,
+        and ``ConnectionError`` exceptions it raises.
+        """
+        return self._await(
+            "add_mcp",
+            self._fs.add_mcp,
+            name,
+            server,
+            list_floor_ms=list_floor_ms,
+            catalogue_bytes=catalogue_bytes,
+            resource_bytes=resource_bytes,
+            in_flight=in_flight,
+            credentials=credentials,
+            caller_connections=caller_connections,
+            embed=embed,
+        )
+
+    def remove_mcp(self, name: str) -> None:
+        """Disconnect the :term:`connected server` named *name* on the wrapped kernel.
+
+        Raises ``TypeError`` for a non-``str`` name, ``ValueError`` when closed or *name* is not
+        connected, and ``TimeoutError`` if the connection does not finish closing within ``close_timeout``.
+        """
+        return self._await("remove_mcp", self._fs.remove_mcp, name)
+
+    def mcp_servers(self) -> tuple[str, ...]:
+        """Return the names of connected MCP servers on the wrapped kernel in name order."""
+        return self._fs.mcp_servers()
+
     # -------------------------------------------------------------------
     # reads
     # -------------------------------------------------------------------
@@ -362,7 +446,7 @@ class VirtualFileSystem(Kernel):
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
         verify: bool = True,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
@@ -386,7 +470,7 @@ class VirtualFileSystem(Kernel):
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
         return self._result("stat", Rows[EntryRow], self._fs.stat, path, paths, columns=columns, authority=authority)
@@ -411,7 +495,7 @@ class VirtualFileSystem(Kernel):
         *,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
         return self._result(
@@ -433,7 +517,7 @@ class VirtualFileSystem(Kernel):
         *,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
         return self._result(
@@ -566,7 +650,7 @@ class VirtualFileSystem(Kernel):
             authority=authority,
         )
 
-    def destroy(self, path: str = "/.vfs/trash", *, authority: Authority | None = None) -> Rows[Change]:
+    def destroy(self, path: str = "/trash", *, authority: Authority | None = None) -> Rows[Change]:
         return self._result("destroy", Rows[Change], self._fs.destroy, path, authority=authority)
 
     def accept_body(self, path: str, *, authority: Authority | None = None) -> Rows[Change]:
@@ -733,7 +817,7 @@ class VirtualFileSystem(Kernel):
         max_count: int | None = None,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
         return self._result(
@@ -772,7 +856,7 @@ class VirtualFileSystem(Kernel):
         output_mode: GrepOutputMode = "lines",
         max_count: int | None = None,
         allow_scan: bool = False,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[GrepHit]:
         return self._result(
@@ -808,7 +892,7 @@ class VirtualFileSystem(Kernel):
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Ranking:
         return self._result(
@@ -837,7 +921,7 @@ class VirtualFileSystem(Kernel):
         edge_types_not: tuple[str, ...] = (),
         minimal: bool = False,
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Graph:
         return self._result(
@@ -867,7 +951,10 @@ class VirtualFileSystem(Kernel):
         env: Mapping[str, str] | None = None,
         authority: Authority | None = None,
     ) -> Run:
-        """:meth:`AsyncVirtualFileSystem.exec`, synchronous; this face's own refusals are lifted alike."""
+        """:meth:`AsyncVirtualFileSystem.exec`, synchronous; a tool's words are bound by its schema.
+
+        ``stdin`` is bound to one argument or refused, and this face's own refusals are lifted alike.
+        """
         asked = {"arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env, "authority": authority}
         return self._run(self._fs.exec, path, args, **asked)
 

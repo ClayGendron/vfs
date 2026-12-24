@@ -89,5 +89,32 @@
    25,
    32
   ]
+ ],
+ "sample.scss": [
+  [
+   "// A fixture stylesheet: nested rules larger than one chunk, so the cuts fall inside them.\n\n@use \"sass:math\";\n\n$gutter: 12px;\n$tones: (calm: #2a6f97, alert: #b3261e);\n\n@mixin raised($depth: 2px) {\n  $soft: rgba(0, 0, 0, 0.2);\n  $deep: rgba(0, 0, 0, 0.3);",
+   1,
+   10
+  ],
+  [
+   "\n  border-radius: math.div($gutter, 3);\n  box-shadow: 0 $depth ($depth * 2) $soft;\n\n  &:hover {\n    box-shadow: 0 ($depth * 2) ($depth * 4) $deep;\n  }\n\n  @if $depth > 4px {\n    outline: 1px solid $deep;\n  } @else {\n    outline: none;\n  }\n}\n\n",
+   10,
+   24
+  ],
+  [
+   "%quiet {\n  color: map-get($tones, calm);\n  opacity: 0.8;\n}\n\n.aside {\n  @extend %quiet;\n  @include raised { color: red; }\n}\n\n/* An include, a parent selector and a media query inside a rule. */\n\n.notice {\n  @include raised(3px);\n  padding: $gutter;\n\n  ",
+   25,
+   41
+  ],
+  [
+   ".heading {\n    margin-bottom: math.div($gutter, 2);\n\n    @media (min-width: 40em) {\n      font-size: 1.5rem;\n    }\n  }\n\n  &--wide {\n    padding: $gutter ($gutter * 3);\n  }\n\n  > .action {\n    @include raised($depth: 6px);\n    margin-left: auto;\n  }\n}\n\n",
+   41,
+   58
+  ],
+  [
+   "@each $name, $tone in $tones {\n  .notice--#{$name} {\n    border-left: 4px solid $tone;\n  }\n}\n",
+   59,
+   63
+  ]
  ]
 }

@@ -71,7 +71,7 @@ def _errors() -> list[ResultError]:
 
 def test_exit_status_reads_the_kind_and_its_parents() -> None:
     members = list(ErrorKind)
-    assert len(members) == 30
+    assert len(members) == 31
     assert exit_status(ErrorKind.changed) == 126
     assert {kind: exit_status(kind) for kind in members} == {kind: _EXPECTED.get(kind, 126) for kind in members}
     assert exit_status("vfs.invalid.unindexable_pattern") == 2
@@ -413,7 +413,7 @@ def test_a_stream_of_at_most_half_the_reply_is_kept_whole_and_the_other_takes_th
         long, short = ("stdout", "stderr") if run.stdout != errors else ("stderr", "stdout")
         reply = _kernel_reply(run)
         assert getattr(reply, short) == errors
-        assert [saved.stream for saved in reply.saved] == [long]
+        assert [saved.stream for saved in reply.saved if isinstance(saved, SavedStream)] == [long]
         cut = getattr(reply, long)
         assert len(cut) <= REPLY_CHARACTERS - len(errors) < len(getattr(run, long))
         assert len(cut) > REPLY_CHARACTERS - len(errors) - len("line 20000\n")
@@ -423,7 +423,7 @@ def test_a_stream_of_at_most_half_the_reply_is_kept_whole_and_the_other_takes_th
 def test_two_long_streams_are_each_cut_to_half_the_reply() -> None:
     run = Run(ops=("cli",), stdout=_numbered(20_000), stderr=_numbered(9_000, "oops"))
     reply = _kernel_reply(run)
-    assert [saved.stream for saved in reply.saved] == ["stdout", "stderr"]
+    assert [saved.stream for saved in reply.saved if isinstance(saved, SavedStream)] == ["stdout", "stderr"]
     for stream in (reply.stdout, reply.stderr):
         assert 16_384 - len("line 20000\n") < len(stream) <= 16_384
     assert str(reply) == reply.stdout + reply.stderr
@@ -528,7 +528,9 @@ def test_a_saved_stream_cut_again_counts_against_its_whole_saved_stream(budget: 
         reply = _kernel_reply(run)
         fitted = fit_run(reply, budget=budget, max_errors=None)
         assert len(fitted.text) <= budget
-        assert [cut.stream for cut in fitted.cuts] == [saved.stream for saved in reply.saved]
+        assert [cut.stream for cut in fitted.cuts] == [
+            saved.stream for saved in reply.saved if isinstance(saved, SavedStream)
+        ]
         for cut in fitted.cuts:
             whole = getattr(run, cut.stream)
             assert cut.marker.endswith(f"; {cut.stream} is saved whole in {_PATHS[cut.stream]}]")

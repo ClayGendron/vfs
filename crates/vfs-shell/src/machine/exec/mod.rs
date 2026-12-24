@@ -112,7 +112,7 @@ pub fn run_line(
         // A write refused only as the line ends fails the line, once it has been said.
         let mut status = status;
         for (path, error) in files::unreported(&sh.hub) {
-            let text = files::refusal_text(sh.lineno, &path, error);
+            let text = files::refusal_text(&sh.arg0, sh.lineno, &path, error);
             if sh.error_text(&text).await.is_err() {
                 break;
             }
@@ -166,6 +166,9 @@ fn new_shell(hub: HubRef, source: Rc<str>, config: &Config) -> Result<Shell, Fat
             }),
             host_manuals: Rc::new(config.host_manuals.iter().cloned().collect()),
             host_spellings: Rc::new(config.host_spellings.iter().cloned().collect()),
+            default_path: Rc::from(config.default_path.as_str()),
+            refused_programs: Rc::new(config.refused_programs.iter().cloned().collect()),
+            refused_builtins: Rc::new(config.refused_builtins.iter().cloned().collect()),
             hub,
             dir_stack: Vec::new(),
             umask: 0o022,
@@ -614,6 +617,7 @@ fn finish_pipeline(sh: &mut Shell, results: Vec<Status>, last: Option<Status>) -
 
 mod assign;
 mod command;
+pub mod lookup;
 mod redirect;
 
 pub use assign::{
@@ -621,7 +625,12 @@ pub use assign::{
     resolve_nameref, set_value, split_element, subscript,
 };
 pub use command::{
-    Expanded, call_function, exec_command, nest, run_host, run_library, run_program,
+    Expanded, HostOutcome, call_function, exec_command, nest, run_program, run_program_with_path,
+    run_refused_builtin,
+};
+pub use lookup::{
+    ExecOutcome, NotRunnableReason, Runnable, execute_request, lookup_all_runnable,
+    lookup_first_runnable, resolve_and_execute,
 };
 pub use redirect::{
     BROKEN_PIPE, absolute, flush_all, normalize, read_whole, read_whole_terminal, sync_path,

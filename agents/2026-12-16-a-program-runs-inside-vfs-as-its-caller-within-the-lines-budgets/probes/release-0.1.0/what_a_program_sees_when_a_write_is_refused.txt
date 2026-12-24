@@ -1,0 +1,68 @@
+--- python: refused at the open
+    exit 1 stdout b''
+    stderr b'Traceback (most recent call last):\n  File "<string>", line 1, in <module>\n    open(\'a.txt\',\'w\')\n    ~~~~^^^^^^^^^^^^^\nOSError: [Errno 72] Stale file handle: \'a.txt\'\n'
+    files.refused [] faults ()
+--- python: refused at an explicit close, caught
+    exit 0 stdout b'OSError [Errno 72] Stale file handle\n'
+    stderr b''
+    files.refused [('close', ('/work/a.txt',), 'ESTALE', 'close', 'denied')] faults ()
+--- python: refused at the close of a with block
+    exit 1 stdout b''
+    stderr b'Traceback (most recent call last):\n  File "<string>", line 1, in <module>\n    with open(\'a.txt\',\'w\') as f: f.write(\'x\')\n         ~~~~^^^^^^^^^^^^^\nOSError: [Errno 72] Stale file handle\n'
+    files.refused [('close', ('/work/a.txt',), 'ESTALE', 'close', 'denied')] faults ()
+--- python: refused at the close of a file no name holds
+    exit 0 stdout b'went on\n'
+    stderr b'ile <_io.TextIOWrapper name=\'a.txt\' mode=\'w\' encoding=\'utf-8\'>:\nTraceback (most recent call last):\n  File "<string>", line 1, in <module>\n    open(\'a.txt\',\'w\').write(\'x\'); print(\'went on\')\n    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^\nOSError: [Errno 72] Stale file handle\n'
+    files.refused [('close', ('/work/a.txt',), 'ESTALE', 'close', 'denied')] faults ()
+--- python: refused at the end, the file still open
+    exit 0 stdout b''
+    stderr b''
+    files.refused [('close', ('/work/a.txt',), 'ESTALE', 'end', 'denied')] faults ()
+--- python: refused at a sync
+    exit 1 stdout b''
+    stderr b'recent call last):\n  File "<string>", line 1, in <module>\n    import os; f=open(\'a.txt\',\'w\'); f.write(\'x\'); f.flush(); os.fsync(f.fileno())\n                                                             ~~~~~~~~^^^^^^^^^^^^\nOSError: [Errno 72] Stale file handle\n'
+    files.refused [('sync', ('/work/a.txt',), 'ESTALE', 'sync', 'denied')] faults ()
+--- python: refused at a write
+    exit 1 stdout b''
+    stderr b'ndle\n\nDuring handling of the above exception, another exception occurred:\n\nTraceback (most recent call last):\n  File "<string>", line 1, in <module>\n    with open(\'a.txt\',\'w\') as f: f.write(\'x\')\n         ~~~~^^^^^^^^^^^^^\nOSError: [Errno 72] Stale file handle\n'
+    files.refused [] faults ()
+--- python: refused at a rename
+    exit 1 stdout b''
+    stderr b'Traceback (most recent call last):\n  File "<string>", line 1, in <module>\n    import os; os.replace(\'a.txt\',\'b.txt\')\n               ~~~~~~~~~~^^^^^^^^^^^^^^^^^\nOSError: [Errno 72] Stale file handle: \'a.txt\' -> \'b.txt\'\n'
+    files.refused [] faults ()
+--- pathlib: write_text, refused at the close
+    exit 1 stdout b''
+    stderr b', line 1, in <module>\n    import pathlib; pathlib.Path(\'a.txt\').write_text(\'x\')\n                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^\n  File "/usr/local/lib/python315.zip/pathlib/__init__.py", line 1008, in write_text\nOSError: [Errno 72] Stale file handle\n'
+    files.refused [('close', ('/work/a.txt',), 'ESTALE', 'close', 'denied')] faults ()
+--- awk: print > file, refused at the close
+    exit 0 stdout b''
+    stderr b'awk: i/o error occurred while closing a.txt\n source line number 1\n'
+    files.refused [('close', ('/work/a.txt',), 'ESTALE', 'close', 'denied')] faults ()
+--- awk: print > file, refused at the open
+    exit 2 stdout b''
+    stderr b"awk: can't open file a.txt\n source line number 1\n"
+    files.refused [] faults ()
+--- sed -i, refused at the close
+    exit 1 stdout b''
+    stderr b'sed: fclose(): Stale file handle\n'
+    files.refused [('close', ('/work/.!42!a.txt',), 'ESTALE', 'close', 'denied')] faults ()
+--- sed -i, refused at the rename
+    exit 1 stdout b''
+    stderr b'sed: rename(): Stale file handle\n'
+    files.refused [] faults ()
+--- perl -pi, refused at the rename
+    exit 116 stdout b''
+    stderr b"Cannot complete in-place edit of a.txt: failed to rename work file 'XXPayU8W' to 'a.txt': Stale file handle, <> line 1.\n"
+    files.refused [] faults ()
+--- perl: print and close or die, refused at the close
+    exit 116 stdout b''
+    stderr b'close: Stale file handle at -e line 1.\n'
+    files.refused [('close', ('/work/a.txt',), 'ESTALE', 'close', 'denied')] faults ()
+--- node: writeFileSync, refused at the close
+    exit 0 stdout b''
+    stderr b''
+    files.refused [('close', ('/work/a.txt',), 'ESTALE', 'close', 'denied')] faults ()
+--- a cancel while the program computes with a file open
+    CancelledError reached the caller; the provider saw ['write']
+--- a cancel while a close that commits is being answered
+    CancelledError reached the caller; the provider saw ['write', 'close commit=True', 'the close being answered was cancelled']

@@ -5,23 +5,30 @@ Every caller-supplied path enters through the gate — :class:`Path` (or
 it into a canonical form safe to route and store. The namespace holds authored
 content only — files and directories; derived per-file metadata (chunks,
 versions, edges) is entry-scoped and addressed by owning file + discriminator,
-never by a path. ``/.vfs`` is the tree vfs keeps for what it serves, the
-trash view now, and no verb writes beneath it; ``/.agents`` is the capability
-tree, an ordinary directory structurally.
+never by a path.
+
+The root reserves seven Unix names (:data:`RESERVED_ROOT_NAMES`): ``dev``,
+``mcp``, ``proc`` and ``trash`` are views answered by the router and stored in
+no storage, while ``bin``, ``home`` and ``tmp`` are held by the root storage.
+Inside a mount those names are ordinary. ``/.vfs`` is each storage's own tree
+at the seam; :func:`seam_address` and :func:`face_address` map between a view's
+face address (``/mcp/...``) and its seam address beneath ``/.vfs``.
 
 Examples:
 
     /src/auth.py                     file
-    /.vfs/trash/src/auth.py          the trash view of a deleted /src/auth.py
-    /.agents/tools/clone-repo        directory (a tool's unit)
-    /.agents/skills/pdf-processing   directory (a skill's unit)
+    /bin/publish                     tool's entry, a file of the root storage
+    /mcp/gh/tools/x                  a server's tool in the /mcp view (seam: /.vfs/mcp/gh/tools/x)
+    /dev/null                        stream in the /dev view
+    /trash/src/auth.py               deleted /src/auth.py in /trash (seam: /.vfs/trash/src/auth.py)
 """
 
 from __future__ import annotations
 
+import hashlib
 import posixpath
 import unicodedata
-from typing import TYPE_CHECKING, Literal, NamedTuple, TypeVar
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple, TypeVar
 
 from pydantic_core import core_schema
 
@@ -43,9 +50,11 @@ MAX_SEGMENT_LENGTH = 255  # UTF-8 bytes (POSIX NAME_MAX)
 
 METADATA_ROOT = "/.vfs"
 
-# The trash view's address: a deleted row stays at its own path with a
+# The trash view's seam address: a deleted row stays at its own path with a
 # tombstone, and this head addresses the tombstoned rows beneath ``<rest>``.
 TRASH_ROOT = f"{METADATA_ROOT}/trash"
+# The trash view's face address at the root of the file system.
+TRASH_VIEW = "/trash"
 # The longest live path whose trash address (``TRASH_ROOT + stored``) still fits ``MAX_PATH_LENGTH``.
 MAX_STORED_PATH_LENGTH = MAX_PATH_LENGTH - len(TRASH_ROOT)  # 1013 UTF-8 bytes
 # The mutations that name a deleted row by its trash path; every other refuses a path beneath the head.
@@ -53,17 +62,27 @@ TRASH_TARGET_VERBS: frozenset[str] = frozenset({"restore", "destroy"})
 # Verbs that place a new live path and must reserve room for ``TRASH_ROOT`` so deletion stays addressable.
 _CREATING_VERBS: frozenset[str | None] = frozenset({None, "write", "mkdir"})
 # Why destroy refuses an address outside the trash view: it acts only on what is already deleted.
-DESTROY_ADDRESS = "destroy acts on the trash: delete the entry, then destroy `/.vfs/trash/<path>`"
+DESTROY_ADDRESS = "destroy acts on the trash: delete the entry, then destroy `/trash/<path>`"
 
-# Reserved user-space capability root. Unlike METADATA_ROOT (derived, no indexable
-# content), /.agents holds real files, so a tool's/skill's manifest indexes normally.
-AGENTS_ROOT = "/.agents"
+# The seven Unix names reserved as the first segment at the root of a file system, and nowhere else.
+RESERVED_ROOT_NAMES: Final[frozenset[str]] = frozenset({"bin", "dev", "home", "mcp", "proc", "tmp", "trash"})
+# The four reserved root names that are views answered by the router and stored in no storage.
+VIEW_ROOT_NAMES: Final[frozenset[str]] = frozenset({"dev", "mcp", "proc", "trash"})
+# The three views listed as bare directories at the root; /proc is held and unlisted until served.
+LISTED_VIEW_NAMES: Final[tuple[str, ...]] = ("dev", "mcp", "trash")
+# The four shell stream names listed under /dev in byte order.
+DEV_STREAMS: Final[tuple[str, ...]] = ("null", "stderr", "stdin", "stdout")
+# The views whose root-storage rights and anchors live beneath /.vfs/<name>.
+_SEAM_VIEW_NAMES: Final[frozenset[str]] = frozenset({"mcp"})
 
 # The one directory of a root storage that holds every session's folder; no storage is mounted at or beneath it.
 TMP_ROOT = "/tmp"
-AGENT_FAMILIES = frozenset({"tools", "skills"})
-TOOL_MANIFEST = "TOOL.md"
-SKILL_MANIFEST = "SKILL.md"
+# The one directory of a root storage that holds every caller's home; no storage is mounted at or beneath it.
+HOME_ROOT: Final = "/home"
+# The characters an owner's segment keeps as they are; every other ASCII character is written %XX.
+_KEPT_ASCII: Final = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._@:+")
+_DIGEST_LEAD: Final = "="
+_ASCII_CEILING: Final = 127
 
 EXTENSIONLESS_FILES = frozenset(
     {
@@ -238,10 +257,13 @@ class Path(str):
         validated), the path-slicing and rebase helpers (:func:`compute_parent_dir`,
         :func:`split_path`, ``ancestor_chain``, :meth:`with_mount`,
         :meth:`without_mount`, and :func:`local_after`, which slice or join
-        branded paths with length checked explicitly), the router's trash-path
-        rewrite (``vfs.mounts.gated_rel``, stripping the known ``TRASH_ROOT``
-        prefix off a branded path), branded constants minted from ``TRASH_ROOT``,
-        and backend row hydration (a stored path passed the gate at write time, so
+        branded paths with length checked explicitly), the view-address helpers
+        :func:`view_root_of`, :func:`face_address`, and
+        :func:`strip_face_trash_head` (stripping or framing a
+        known prefix on a branded path), the router's trash-path rewrite
+        (``vfs.mounts.gated_rel``, stripping the known ``TRASH_ROOT`` prefix off
+        a branded path), branded constants minted from ``TRASH_ROOT``, and
+        backend row hydration (a stored path passed the gate at write time, so
         re-gating every read row is pure overhead — among them ``delete_rows``'
         claimed directories and a transfer's mapped path, a stored path rebased
         onto a branded destination), and a session's folder path, which the
@@ -289,10 +311,12 @@ class Path(str):
     def is_mutable_target(self) -> bool:
         """Namespace-grammar half of writability — NOT a permission check.
 
-        ``/``, the ``/.vfs`` root and every path beneath it, and paths
-        longer than ``MAX_STORED_PATH_LENGTH`` (which leave no room for
-        ``TRASH_ROOT``) are never mutable targets; every other path is.
-        Use :func:`check_mutable_path` when the rejection *reason* is needed.
+        ``/``, the ``/.vfs`` root and every path beneath it, the four
+        root views (``/dev``, ``/mcp``, ``/proc``, ``/trash``)
+        and paths beneath them, and paths longer than
+        ``MAX_STORED_PATH_LENGTH`` (which leave no room for ``TRASH_ROOT``)
+        are never mutable targets; every other path is. Use
+        :func:`check_mutable_path` when the rejection *reason* is needed.
         """
         ok, _ = check_mutable_path(self)
         return ok
@@ -403,6 +427,31 @@ def local_after(after: Path | None, mount: str) -> LocalAfter:
     return LocalAfter("past", None)
 
 
+def local_after_trash(after: Path | None, mount: str) -> LocalAfter:
+    """Return a face trash listing key ``after`` in the seam trash coordinates of the mount at ``mount``.
+
+    A face trash key names ``/trash/<whole>``. When *after* lies outside
+    ``/trash``, it starts the mount if it sorts before ``/trash/`` and is
+    ``"past"`` otherwise.
+    """
+    if after is None:
+        return LocalAfter("start", None)
+    whole = strip_face_trash_head(after)
+    if whole is None:
+        return LocalAfter("start", None) if after < TRASH_VIEW + "/" else LocalAfter("past", None)
+    if mount == "/":
+        if whole == "/":
+            return LocalAfter("start", None)
+        while byte_length(whole) > MAX_STORED_PATH_LENGTH:
+            whole = whole.parent_dir
+        return LocalAfter("key", Path(trash_path_of(whole)))
+    local = local_after(whole, mount)
+    if local.state == "key":
+        assert local.key is not None
+        return LocalAfter("key", Path(trash_path_of(local.key)))
+    return local
+
+
 class ResolvedPath(NamedTuple):
     """Outcome of the path gate: a canonical path, or a rejection reason."""
 
@@ -417,7 +466,8 @@ def resolve_path(path: str, *, mutation: bool = False, verb: str | None = None) 
     routing or storage. Normalizes once, then validates the canonical form;
     ``mutation=True`` additionally authorizes the write (rejecting the root,
     the ``/.vfs`` meta root and every path beneath it outside the trash
-    view) for *verb*, the mutation the path serves:
+    view, and the four root views except ``restore`` and ``destroy`` beneath
+    ``/trash``) for *verb*, the mutation the path serves:
     only a verb of :data:`TRASH_TARGET_VERBS` may name a path beneath the
     trash view's head, and with no verb none may. Returns the canonical path, or an error
     reason with ``path=None``. Never raises — non-``str`` input is reported as
@@ -671,33 +721,183 @@ def validate_relative_path(path: str) -> tuple[bool, str]:
 
 
 # ---------------------------------------------------------------------------
-# Agent namespace construction
+# Root views and seam addresses
 # ---------------------------------------------------------------------------
 
 
-def tool_path(name: str) -> Path:
-    """Build a tool's unit directory: ``/.agents/tools/<name>``.
+def _first_segment(canonical: str) -> str | None:
+    """Return the first path segment of a canonical leading-slash path, or ``None``."""
+    if len(canonical) <= 1 or canonical[0] != "/":
+        return None
+    return canonical.split("/", 2)[1]
 
-    The directory is the tool; its ``TOOL.md`` manifest is a plain indexable file.
+
+def reserved_root_name(path: Path) -> str | None:
+    """Return the reserved root name *path* lies at or beneath, or ``None``.
+
+    Only the first segment from the root of the file system counts, so
+    ``/bin/publish`` returns ``"bin"`` while ``/data/bin/publish`` and
+    ``/binx`` return ``None``.
     """
-    validate_segment(name, "tool name")
-    return Path(f"{AGENTS_ROOT}/tools/{name}")
+    first = _first_segment(path)
+    return first if first in RESERVED_ROOT_NAMES else None
 
 
-def skill_path(name: str) -> Path:
-    """Build a skill's unit directory: ``/.agents/skills/<name>``."""
-    validate_segment(name, "skill name")
-    return Path(f"{AGENTS_ROOT}/skills/{name}")
+def view_name(path: Path) -> str | None:
+    """Return the root view name *path* lies at or beneath, or ``None``.
+
+    True only for the four views the router answers (``dev``, ``mcp``, ``proc``,
+    ``trash``) at the root of the file system; ``/bin`` is a directory of the root storage.
+    """
+    first = _first_segment(path)
+    return first if first in VIEW_ROOT_NAMES else None
 
 
-def tool_manifest_path(name: str) -> Path:
-    """Build the indexable manifest path ``/.agents/tools/<name>/TOOL.md``."""
-    return tool_path(name).joinpath(TOOL_MANIFEST)
+def view_root_of(path: Path) -> Path | None:
+    """Return the branded root path of the view *path* lies at or beneath, or ``None``."""
+    name = view_name(path)
+    return None if name is None else Path._brand(f"/{name}")
 
 
-def skill_manifest_path(name: str) -> Path:
-    """Build the indexable manifest path ``/.agents/skills/<name>/SKILL.md``."""
-    return skill_path(name).joinpath(SKILL_MANIFEST)
+def view_write_refusal(name: str) -> str:
+    """The one wording of a mutation refused at or beneath the root view *name*, ``"trash"`` for ``/trash``."""
+    return f"Cannot write beneath '/{name}': vfs serves what is there"
+
+
+def resolve_seam_address(path: Path) -> ResolvedPath:
+    """Resolve *path* to its root-storage seam address under ``/.vfs`` when it lies in ``/mcp``.
+
+    Non-raising counterpart to :func:`seam_address` for callers that surface
+    overlong seam translations as ``invalid`` errors instead of raising.
+    """
+    if view_name(path) in _SEAM_VIEW_NAMES:
+        return resolve_path(METADATA_ROOT + path)
+    return ResolvedPath(path=path, error=None)
+
+
+def seam_address(path: str) -> Path:
+    """Map a face address beneath ``/mcp`` to its root-storage seam address beneath ``/.vfs``.
+
+    ``/mcp/gh/tools/x`` maps to ``/.vfs/mcp/gh/tools/x``. Every other path, ``/bin/publish`` among them,
+    returns itself unchanged as a :class:`Path`.
+    """
+    canonical = path if isinstance(path, Path) else Path(path)
+    first = view_name(canonical)
+    if first in _SEAM_VIEW_NAMES:
+        return Path(METADATA_ROOT + canonical)
+    return canonical
+
+
+def face_address(path: str) -> Path:
+    """Map a root-storage seam address beneath ``/.vfs/mcp`` back to its face address.
+
+    Inverse of :func:`seam_address`. ``/.vfs/mcp/gh/tools/x`` maps to ``/mcp/gh/tools/x``. Every other
+    path, ``/.vfs/trash/...`` among them, returns itself unchanged as a :class:`Path`.
+    """
+    canonical = path if isinstance(path, Path) else Path(path)
+    if not canonical.startswith(METADATA_ROOT + "/"):
+        return canonical
+    rest = canonical[len(METADATA_ROOT) :]
+    if _first_segment(rest) in _SEAM_VIEW_NAMES:
+        return Path._brand(rest)
+    return canonical
+
+
+def is_face_trash_path(value: str) -> bool:
+    """Whether *value* is the face trash head ``/trash`` or lies beneath it."""
+    return value == TRASH_VIEW or value.startswith(TRASH_VIEW + "/")
+
+
+def strip_face_trash_head(value: Path) -> Path | None:
+    """The live path a face trash address names — ``/`` for ``/trash`` — or ``None`` outside ``/trash``."""
+    if value == TRASH_VIEW:
+        return ROOT
+    if value.startswith(TRASH_VIEW + "/"):
+        return Path._brand(value[len(TRASH_VIEW) :])
+    return None
+
+
+def face_trash_path_of(whole: str) -> str:
+    """The face trash address of a global live path *whole*: ``/data/c.md`` becomes ``/trash/data/c.md``."""
+    return TRASH_VIEW if whole == "/" else TRASH_VIEW + whole
+
+
+def trash_address(seam: str, mount: str = "/") -> Path:
+    """Map a mount-local seam trash path on *mount* to its face address beneath ``/trash``.
+
+    Inverse of :func:`seam_trash_address`. ``/.vfs/trash`` on ``/`` maps to
+    ``/trash``, ``/.vfs/trash`` on ``/data`` maps to ``/trash/data``, and
+    ``/.vfs/trash/c.md`` on ``/data`` maps to ``/trash/data/c.md``. Any path
+    outside ``/.vfs/trash`` returns itself unchanged as a :class:`Path`.
+    """
+    canonical = seam if isinstance(seam, Path) else Path(seam)
+    stored = strip_trash_head(canonical)
+    if stored is None:
+        return canonical
+    mount_path = mount if isinstance(mount, Path) else Path(mount)
+    whole = Path._brand(stored).with_mount(mount_path)
+    return Path(face_trash_path_of(whole))
+
+
+def seam_trash_address(face: str, mount: str = "/") -> Path:
+    """Map a face trash path owned by *mount* to its mount-local seam trash address beneath ``/.vfs/trash``.
+
+    Inverse of :func:`trash_address`. ``/trash`` on ``/`` maps to ``/.vfs/trash``,
+    ``/trash/data`` on ``/data`` maps to ``/.vfs/trash``, and ``/trash/data/c.md``
+    on ``/data`` maps to ``/.vfs/trash/c.md``. Any path outside ``/trash`` returns
+    itself unchanged as a :class:`Path`.
+    """
+    canonical = face if isinstance(face, Path) else Path(face)
+    whole = strip_face_trash_head(canonical)
+    if whole is None:
+        return canonical
+    mount_path = mount if isinstance(mount, Path) else Path(mount)
+    local = whole.without_mount(mount_path)
+    return Path(trash_path_of(local))
+
+
+def rebase_face_overflows(mount: Path, local: Path) -> bool:
+    """Whether rebasing *local* onto *mount* (mapping seam trash to ``/trash``) overflows the addressable bound.
+
+    For seam trash paths, the global stored path must fit ``MAX_STORED_PATH_LENGTH``
+    so face addressing, root-level paging keys, and restore targets all remain
+    addressable within ``MAX_PATH_LENGTH``.
+    """
+    if is_trash_path(local):
+        stored = strip_trash_head(local)
+        assert stored is not None
+        mount_len = 0 if mount == "/" else byte_length(mount)
+        stored_len = 0 if stored == "/" else byte_length(stored)
+        return mount_len + stored_len > MAX_STORED_PATH_LENGTH
+    return rebase_overflows(mount, local)
+
+
+def is_seam_view_path(value: str) -> bool:
+    """Whether *value* is a root-storage seam view address beneath ``/.vfs/mcp``."""
+    if not value.startswith(METADATA_ROOT + "/"):
+        return False
+    return _first_segment(value[len(METADATA_ROOT) :]) in _SEAM_VIEW_NAMES
+
+
+def rebase_face_path(local: Path, mount: Path) -> Path:
+    """Re-root mount-local *local* under *mount*, mapping seam trash and root seam views to face addresses."""
+    if is_trash_path(local):
+        return trash_address(local, mount)
+    if mount == "/":
+        return face_address(local)
+    return local.with_mount(mount)
+
+
+def unrebase_face_path(path: Path, mount: Path) -> Path:
+    """Strip *mount* from a face *path*, inverting :func:`rebase_face_path` for live and trash paths.
+
+    Root seam-view translation (``/.vfs/mcp/...`` to ``/mcp/...``) is outbound-only so face tool paths stay
+    unchanged under ``without_mount("/")``.
+    """
+    whole = strip_face_trash_head(path)
+    if whole is not None and (mount == "/" or whole == mount or whole.startswith(mount + "/")):
+        return seam_trash_address(path, mount)
+    return path.without_mount(mount)
 
 
 # ---------------------------------------------------------------------------
@@ -718,15 +918,15 @@ def compute_parent_dir(path: Path) -> Path:
 def parse_kind(path: Path) -> ObjectKind:
     """Detect ``file`` or ``directory`` from a canonical path.
 
-    Structural spots classify ``directory`` outright — the ``/.vfs`` meta root
-    and the ``/.agents`` skeleton — since their dotted or extensionless names
-    must not fall into the name lottery. Everything else, including everything
-    deeper under ``/.vfs``, takes the ordinary rules: dotted or well-known
-    extensionless leaves are files, the rest directories.
+    Structural spots classify ``directory`` outright — the root and the
+    ``/.vfs`` meta root — since their dotted names must not fall into the name
+    lottery. Everything else, including paths beneath ``/.vfs``, takes the
+    ordinary rules: dotted or well-known extensionless leaves are files, the
+    rest directories.
 
     Takes a :class:`Path` (canonical by construction) and does not re-normalize.
     """
-    if path == METADATA_ROOT or is_reserved_directory(path):
+    if is_reserved_directory(path):
         return "directory"
 
     name = "" if path == ROOT else path[path.rfind("/") + 1 :]
@@ -749,17 +949,11 @@ def parse_kind(path: Path) -> ObjectKind:
 def is_reserved_directory(path: Path) -> bool:
     """Whether *path* is a structurally-directory reserved spot.
 
-    True for the root, the ``/.vfs`` meta root, and the ``/.agents`` skeleton
-    (root, family roots, unit directories). These classify ``directory``
-    regardless of their leaf's shape, and content aimed at them is a caller
-    error rather than a reclassify-to-file.
+    True for the root and the ``/.vfs`` meta root alone. These classify
+    ``directory`` regardless of their leaf's shape, and content aimed at them
+    is a caller error rather than a reclassify-to-file.
     """
-    if path in {"/", METADATA_ROOT, AGENTS_ROOT}:
-        return True
-    if not path.startswith(AGENTS_ROOT + "/"):
-        return False
-    family, *unit = path[len(AGENTS_ROOT) + 1 :].split("/")
-    return len(unit) <= 1 and family in AGENT_FAMILIES
+    return path in {"/", METADATA_ROOT}
 
 
 def extract_extension(path: Path) -> str | None:
@@ -848,6 +1042,12 @@ def beneath_tmp(path: str) -> bool:
     return stored == TMP_ROOT or stored.startswith(TMP_ROOT + "/")
 
 
+def beneath_home(path: str) -> bool:
+    """Whether *path* addresses ``/home`` or a path beneath it; a trash path is judged at the path it addresses."""
+    stored = address_of(path).stored
+    return stored == HOME_ROOT or stored.startswith(HOME_ROOT + "/")
+
+
 def is_trash_path(value: str) -> bool:
     """Whether a canonical path string is the trash view's head or lies beneath it.
 
@@ -918,12 +1118,14 @@ def check_mutable_path(path: Path, *, verb: str | None = None) -> tuple[bool, st
 
     A namespace-grammar check, not a permission check: the root is
     refused, then the reserved-space rules of :func:`check_reserved_path`
-    apply, so nothing beneath ``/.vfs`` is a target outside the trash
-    view. Creating verbs (``write``, ``mkdir``, and untagged write targets)
-    also require ``byte_length(path) <= MAX_STORED_PATH_LENGTH`` so that
-    deleting the entry always produces a valid trash path within
-    ``MAX_PATH_LENGTH``. Whether the caller *may* mutate is the
-    principal-permission layer's concern, not this check's.
+    apply, so nothing beneath ``/.vfs`` outside the trash view and nothing
+    at or beneath the four root views (except ``restore`` and ``destroy``
+    beneath ``/trash``) is a target. Creating verbs (``write``, ``mkdir``,
+    and untagged write targets) also require
+    ``byte_length(path) <= MAX_STORED_PATH_LENGTH`` so that deleting the
+    entry always produces a valid trash path within ``MAX_PATH_LENGTH``.
+    Whether the caller *may* mutate is the principal-permission layer's
+    concern, not this check's.
     """
     if path == "/":
         return False, "Cannot mutate root path"
@@ -933,12 +1135,14 @@ def check_mutable_path(path: Path, *, verb: str | None = None) -> tuple[bool, st
     if verb in _CREATING_VERBS and byte_length(path) > MAX_STORED_PATH_LENGTH:
         return (
             False,
-            f"Path too long to store (max {MAX_STORED_PATH_LENGTH} bytes, reserving '{TRASH_ROOT}')",
+            f"Path too long to store (max {MAX_STORED_PATH_LENGTH} bytes, reserving room for its trash address)",
         )
     return True, ""
 
 
-def check_reserved_path(path: Path, *, head_ok: bool = True, verb: str | None = None) -> tuple[bool, str]:
+def check_reserved_path(
+    path: Path, *, head_ok: bool = True, verb: str | None = None, at_root: bool = True
+) -> tuple[bool, str]:
     """The reserved-space half of the mutation grammar, returning ``(ok, reason)``.
 
     The ``/.vfs`` meta root itself is refused, and so is every path
@@ -948,12 +1152,17 @@ def check_reserved_path(path: Path, *, head_ok: bool = True, verb: str | None = 
     lands, is refused unless *verb* is one of :data:`TRASH_TARGET_VERBS`,
     which name a deleted row by its trash path. A ``restore`` writes a
     live row at the path its trash path names, so one that names a row
-    at or beneath ``/.vfs`` is refused as a write there is; a
-    ``destroy`` of the same row writes nothing live and passes. The
-    head itself passes only while *head_ok* holds — ``destroy``
-    addresses it, nothing else may. The rules hold in every mount's own
-    coordinates, so the router runs them on the mount-local path as
-    well as the global one.
+    at or beneath ``/.vfs`` (or at or beneath a root view when *at_root*
+    holds) is refused as a write there is; a ``destroy`` of the same row
+    writes nothing live and passes. The head itself passes only while
+    *head_ok* holds — ``destroy`` addresses it, nothing else may.
+
+    When *at_root* is true (a path from the root of the file system),
+    each of the four root views (``/dev``, ``/mcp``, ``/proc``, ``/trash``)
+    and every path beneath one is refused too, except
+    ``restore`` and ``destroy`` beneath ``/trash`` and ``destroy`` at
+    ``/trash`` while *head_ok* holds. Inside a mount (*at_root* false),
+    those names are ordinary and only ``/.vfs`` is refused.
     """
     if path == METADATA_ROOT:
         return False, "Cannot mutate reserved metadata root '/.vfs'"
@@ -965,34 +1174,131 @@ def check_reserved_path(path: Path, *, head_ok: bool = True, verb: str | None = 
     restores_beneath = verb == "restore" and stored is not None and _under_meta_root(stored)
     if restores_beneath or (path.startswith(METADATA_ROOT + "/") and stored is None):
         return False, f"Cannot mutate beneath the reserved tree '{METADATA_ROOT}'"
+    if at_root and verb == "restore" and stored is not None and (inner := _first_segment(stored)) in VIEW_ROOT_NAMES:
+        return False, view_write_refusal(inner)
+    if at_root and (view := view_name(path)) is not None:
+        if view == "trash":
+            if path == "/trash":
+                if verb == "destroy" and head_ok:
+                    return True, ""
+                return False, view_write_refusal("trash")
+            if verb in TRASH_TARGET_VERBS:
+                rest = path[len("/trash") :]
+                if verb == "restore" and _under_meta_root(rest):
+                    return False, f"Cannot mutate beneath the reserved tree '{METADATA_ROOT}'"
+                if verb == "restore" and (inner := _first_segment(rest)) in VIEW_ROOT_NAMES:
+                    return False, view_write_refusal(inner)
+                return True, ""
+        return False, view_write_refusal(view)
     return True, ""
 
 
-def check_target_path(path: Path, *, verb: str) -> tuple[bool, str]:
+def check_target_path(path: Path, *, verb: str, at_root: bool = False) -> tuple[bool, str]:
     """The reserved-space and stored-length rules for *verb*'s target, returning ``(ok, reason)``.
 
     :func:`check_reserved_path`, the head passing for ``destroy`` alone,
     ``destroy``'s own address (the trash view's head or a trash path
     beneath it, and nothing else, so no address of a live row reaches it),
     and ``MAX_STORED_PATH_LENGTH`` for creating verbs so stored rows stay
-    addressable once deleted.
+    addressable once deleted. *at_root* defaults to ``False`` because most
+    callers pass a mount-local path, where the root's view names are ordinary.
     """
     if verb == "destroy" and not is_trash_path(path):
         return False, DESTROY_ADDRESS
-    ok, reason = check_reserved_path(path, head_ok=verb == "destroy", verb=verb)
+    ok, reason = check_reserved_path(path, head_ok=verb == "destroy", verb=verb, at_root=at_root)
     if not ok:
         return False, reason
     if verb in _CREATING_VERBS and byte_length(path) > MAX_STORED_PATH_LENGTH:
         return (
             False,
-            f"Path too long to store (max {MAX_STORED_PATH_LENGTH} bytes, reserving '{TRASH_ROOT}')",
+            f"Path too long to store (max {MAX_STORED_PATH_LENGTH} bytes, reserving room for its trash address)",
         )
     return True, ""
+
+
+def check_mount_target_path(rel: Path, mount: Path, *, verb: str) -> tuple[bool, str]:
+    """Check mount-local *rel* on *mount* for *verb*, wording a refusal at the trash view as the face says it.
+
+    The one owner of face-worded target refusals shared by single-mount gating
+    and cross-mount copy gating, so ``'/.vfs/trash'`` never leaks out of a face.
+    A mutation refused at a trash view's head or beneath it, every mount's
+    head under ``/trash`` included, takes :func:`view_write_refusal`'s words
+    for ``/trash``, the words the face's own grammar gives such a path.
+    """
+    ok, reason = check_target_path(rel, verb=verb, at_root=mount == ROOT)
+    if ok or not is_trash_path(rel):
+        return ok, reason
+    if rel == TRASH_ROOT or verb not in TRASH_TARGET_VERBS:
+        return False, view_write_refusal("trash")
+    return False, reason
+
+
+def absolute_from_cwd(cwd: str, path: str) -> str:
+    """Resolve *path* against *cwd* into an absolute POSIX path without calling the path gate."""
+    return "/" + posixpath.normpath(posixpath.join(cwd, path)).lstrip("/")
+
+
+# ---------------------------------------------------------------------------
+# The owner's segment and a caller's home
+# ---------------------------------------------------------------------------
+
+
+def owner_segment(owner_id: str) -> str:
+    """Return ``owner_id`` written as one segment of a path, so that two owner ids never give one segment.
+
+    The rule has three steps, and the first that gives a segment a path keeps byte for byte is
+    the answer.
+
+    1. The readable form. An ASCII letter or digit and each of ``-``, ``.``, ``_``, ``@``, ``:``
+       and ``+`` is kept, and so is every character above ASCII. A ``.`` in first place is not
+       kept. Every other character is written as ``%`` and two upper-case hex digits for each
+       byte of its UTF-8 form. ``%`` and ``=`` are never kept.
+    2. The plain form, which is the same with no character above ASCII kept.
+    3. ``=`` and the 64 hex digits of the SHA-256 of the id's UTF-8 bytes, for an id whose plain
+       form is longer than a segment.
+
+    A segment of the first two steps reads back to its id by percent-decoding, and only a segment
+    of the third begins with ``=``. So ``ann``, ``audience:42`` and ``ada@example.com`` are their
+    own segments, and ``auth0/ada`` is ``auth0%2Fada``. A session's folder and a caller's home
+    are both named by it.
+    """
+    for readable in (True, False):
+        made = _escaped(owner_id, readable=readable)
+        if _kept_exactly(made):
+            return made
+    return _DIGEST_LEAD + hashlib.sha256(owner_id.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def home_path(subject: str) -> str:
+    """Return the home of the one subject *subject*: ``/home`` and its owner's segment (:func:`owner_segment`)."""
+    return f"{HOME_ROOT}/{owner_segment(subject)}"
 
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _escaped(owner_id: str, *, readable: bool) -> str:
+    """``owner_id`` with each character that is not kept written as the ``%XX`` of its UTF-8 bytes."""
+    out: list[str] = []
+    for index, char in enumerate(owner_id):
+        kept = char in _KEPT_ASCII and not (char == "." and index == 0)
+        if kept or (readable and ord(char) > _ASCII_CEILING):
+            out.append(char)
+        else:
+            out.extend(f"%{byte:02X}" for byte in char.encode("utf-8", "surrogatepass"))
+    return "".join(out)
+
+
+def _kept_exactly(segment: str) -> bool:
+    """Whether a path keeps ``segment`` as one segment, byte for byte."""
+    if not segment or "/" in segment or len(segment) > MAX_SEGMENT_LENGTH:
+        return False
+    if len(segment.encode("utf-8", "surrogatepass")) > MAX_SEGMENT_LENGTH:
+        return False
+    whole = "/" + segment
+    return validate_path(whole)[0] and normalize_path(whole) == whole
 
 
 def _passthrough_or_gate(cls: type[_BrandedT]) -> Callable[[object, ValidatorFunctionWrapHandler], _BrandedT]:

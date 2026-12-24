@@ -101,7 +101,7 @@ def test_fresh_router_has_one_root_mount() -> None:
     mount = mounts[0]
     assert isinstance(mount, Mount)
     assert mount.path == "/"
-    assert mount.caps == fs.capabilities()
+    assert mount.caps | {"exec"} == fs.capabilities()
     assert mount.permissions is not None
     assert mount.permissions.to_payload() == {"default": "read_write", "overrides": []}
     assert mount.deny_ops == frozenset()
@@ -393,7 +393,7 @@ async def test_deny_exec_is_noexec_for_a_tool_mount() -> None:
     # An exec-less root, so the namespace-level capabilities assertion below
     # tests "no other entry declares it" honestly. It declares mkdir, which a mount needs.
     execless: frozenset[Op] = frozenset({"read", "stat", "ls", "tree", "mkdir"})
-    fs = AsyncVirtualFileSystem(storage=BindableStorage(caps=execless))
+    fs = AsyncVirtualFileSystem(storage=BindableStorage(caps=execless), deny_ops={"exec"})
     await fs.add_mount(runner, "/tools", deny_ops={"exec"})
 
     ran = await fs.exec("/tools/x")
@@ -666,8 +666,8 @@ async def test_unmount_and_remount_pass_under_a_rule_beneath_the_site() -> None:
     assert restored.success is True
 
 
-async def test_parent_trash_under_active_submount_is_refused_busy() -> None:
-    """Guards: omitting active-ancestor ``owner`` check in ``_busy_guard`` on single, batch, and nested trash ops."""
+async def test_parent_trash_under_active_submount_is_shadowed_and_mount_ancestors_are_refused_busy() -> None:
+    """Guards: outer trash shadowed while a mount stands, busy checks on mount ancestors, and old-address refusals."""
     parent_store = InMemoryStorage()
     sub_store = InMemoryStorage()
     fs = AsyncVirtualFileSystem(storage=parent_store)
@@ -682,22 +682,45 @@ async def test_parent_trash_under_active_submount_is_refused_busy() -> None:
     assert (await fs.write(path="/sub/inner/deep.txt", content="deep", parents=True)).success is True
     assert (await fs.delete("/sub/inner/deep.txt")).success is True
     await fs.add_mount(InMemoryStorage(), "/sub/inner")
+    await fs.add_mount(InMemoryStorage(), "/top/inner", parents=True)
 
-    for res in (
+    # Old seam addresses are refused outright at the face.
+    for old_res in (
         await fs.restore("/.vfs/trash/sub/old.txt"),
-        await fs.restore(paths=["/.vfs/trash/outside.txt", "/.vfs/trash/sub/old.txt"]),
-        await fs.restore("/.vfs/trash/sub/old.txt", to="/escaped.txt"),
         await fs.destroy("/.vfs/trash/sub/old.txt"),
         await fs.restore("/sub/.vfs/trash/inner/deep.txt"),
         await fs.destroy("/sub/.vfs/trash/inner/deep.txt"),
     ):
-        assert res.success is False and res.errors[0].kind == ErrorKind.busy, res
-        assert "lies beneath an active mount" in res.errors[0].message
+        assert old_res.success is False and old_res.errors[0].kind == ErrorKind.invalid, old_res
 
-    # Whole-batch refusal never restored /outside.txt; uncovered trash stays operable, and unmount succeeds cleanly.
+    # Face addresses beneath an active mount route to that mount, never touching outer storage's shadowed trash.
+    for shadowed in (
+        await fs.restore("/trash/sub/old.txt"),
+        await fs.destroy("/trash/sub/old.txt"),
+        await fs.restore("/trash/sub/inner/deep.txt"),
+        await fs.destroy("/trash/sub/inner/deep.txt"),
+    ):
+        assert shadowed.success is False and shadowed.errors[0].kind == ErrorKind.not_found, shadowed
+
+    # Restoring a mount head is invalid; restoring or destroying an ancestor holding a mount is refused busy (atomic).
+    head_refusal = await fs.restore("/trash/sub")
+    assert head_refusal.success is False and head_refusal.errors[0].kind == ErrorKind.invalid
+    for res in (
+        await fs.restore("/trash/top"),
+        await fs.restore(paths=["/trash/outside.txt", "/trash/top"]),
+        await fs.restore("/trash/top", to="/escaped.txt"),
+        await fs.destroy("/trash/top"),
+    ):
+        assert res.success is False and res.errors[0].kind == ErrorKind.busy, res
+        assert "a mount point, or contains one" in res.errors[0].message
+
+    # Whole-batch refusal never restored /outside.txt; uncovered trash stays operable, and unmount restores visibility.
     assert (await fs.stat("/outside.txt")).success is False
-    assert (await fs.restore("/sub/.vfs/trash/own.txt")).success is True
-    assert (await fs.restore("/.vfs/trash/outside.txt")).success is True
+    assert (await fs.restore("/trash/sub/own.txt")).success is True
+    assert (await fs.restore("/trash/outside.txt")).success is True
+    await fs.remove_mount("/top/inner")
     await fs.remove_mount("/sub/inner")
+    assert (await fs.restore("/trash/sub/inner/deep.txt", parents=True)).success is True
     await fs.remove_mount("/sub")
+    assert (await fs.restore("/trash/sub/old.txt", parents=True)).success is True
     await fs.close()

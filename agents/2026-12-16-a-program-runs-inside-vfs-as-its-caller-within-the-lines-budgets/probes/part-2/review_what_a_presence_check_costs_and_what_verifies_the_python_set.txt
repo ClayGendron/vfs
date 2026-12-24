@@ -1,0 +1,14 @@
+== A. A presence check of all nine programs, emulated from today's lookups
+--- an empty store: installed []
+    host os.stat calls: 31; native default-store calls: 9
+--- a store holding python and perl: installed ['perl', 'python']
+    host os.stat calls: 30; native default-store calls: 9
+
+== B. The Python set with a MANIFEST that is not the pinned bytes, and a SHA256SUMS that agrees
+MANIFEST digest equals the pin in artifacts.toml: False
+--- python over the altered MANIFEST: exit 0 trapped None stdout b'1\n' stderr b''
+
+== C. A module appended to the standard-library zip, SHA256SUMS rewritten to agree
+stdlib zip digest equals the pin in artifacts.toml: False
+--- the snapshot run, whose zip directory was read when the snapshot was made: exit 1 trapped None stdout b'' stderr b"d 'planted_by_the_store'. Site initialization is disabled, did you forget to add the site-packages directory to sys.path or to enable your virtual environment?\n"
+--- a run with snapshot=False, which reads the zip afresh: exit 0 trapped None stdout b'code from the store directory ran\n' stderr b''

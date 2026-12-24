@@ -266,6 +266,9 @@ class TestMountRebasing:
         result = Rows[EntryRow](rows=[entry("/a.md")])
         assert result.with_mount("") is result
         assert result.without_mount("/") is result
+        # A face trash row is what "/" would unrebase to /.vfs/trash, so "" must hand back the result untouched.
+        trash = Rows[EntryRow](rows=[entry("/trash/a.md")])
+        assert trash.without_mount("") is trash
         rooted = result.with_mount("/")
         assert rooted.paths == ("/a.md",)
         assert rooted == result

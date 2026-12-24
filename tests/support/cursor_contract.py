@@ -151,7 +151,7 @@ class CursorContract:
         assert touched.success is True, touched.error_message
         names = {index.name for index in storage._host.tables.entry.indexes}
         assert {LIVE_CHILDREN, LIVE_PATHS} <= names
-        assert SCHEMA_FORMAT_VERSION == 43
+        assert SCHEMA_FORMAT_VERSION == 45
 
     # ------------------------------------------------------------------
     # ls
@@ -213,7 +213,7 @@ class CursorContract:
         for page in pages:
             [(sql, parameters)] = paged_selects(page)
             indexes, visited = await plan_of(storage, sql, parameters)
-            assert LIVE_CHILDREN in indexes, indexes
+            assert indexes == {LIVE_CHILDREN}, indexes
             assert visited is None or visited <= 11
 
     async def test_a_live_page_keeps_its_index_on_statistics_that_predate_a_mass_delete(

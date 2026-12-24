@@ -540,8 +540,8 @@ async def test_the_public_destroy_runs_one_pass(tmp_path: pathlib.Path) -> None:
     await fs.add_mount(SQLiteStorage(path=str(tmp_path / "other.db")), "/m")
     await store.commit(inserting(table, _named("again", 3, EXPIRED), store))
     spy.removed.clear()
-    other = await fs.destroy("/m/.vfs/trash")
-    beneath = await fs.destroy("/.vfs/trash/gone")
+    other = await fs.destroy("/trash/m")
+    beneath = await fs.destroy("/trash/gone")
     assert (await fs.set_posture("/", "none")).success
     refused = await fs.destroy(authority=Authority.of(Principal("bob")))
     left = await count_rows(store, table)
@@ -560,7 +560,7 @@ async def test_a_destroy_beneath_the_head_runs_no_pass(tmp_path: pathlib.Path) -
     passes = _counted_passes(fs._kernel_store)
     assert (await fs.write(path="/f.txt", content="x")).success
     assert (await fs.delete("/f.txt")).success
-    destroyed = await fs.destroy("/.vfs/trash/f.txt")
+    destroyed = await fs.destroy("/trash/f.txt")
     await fs.close()
     assert (destroyed.success, len(destroyed.rows), passes) == (True, 1, [])
 

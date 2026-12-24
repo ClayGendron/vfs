@@ -1,0 +1,15 @@
+empty tree, env=None (wasiverse's own HOME)
+  output: False []
+  paths asked at start: []
+empty tree, HOME=/ as a line hands it
+  output: False []
+  paths asked at start: []
+planted user site, HOME=/
+  output: False []
+  paths asked at start: []
+planted user site, PYTHONUSERBASE=/.local
+  output: False []
+  paths asked at start: []
+PYTHONSTARTUP and PYTHONPATH naming the caller's files
+  output: False []
+  paths asked at start: []

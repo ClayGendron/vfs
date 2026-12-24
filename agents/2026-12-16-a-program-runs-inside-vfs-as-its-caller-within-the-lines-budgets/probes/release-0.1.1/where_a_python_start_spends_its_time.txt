@@ -1,0 +1,10 @@
+the image: 248774656 bytes, 60736 pages
+print(1), no image: 12.3 ms (11.2 to 13.4), 1045 page faults
+print(1), a fork of the image: 115.8 ms (110.9 to 132.1), 60743 page faults
+one copy of the image's bytes into fresh memory: 124.4 ms (122.9 to 125.3), 60737 page faults
+bytes read from files by one run: 5685 with no image, 5685 with it
+print(1), a turn of an open session: 0.4 ms (0.3 to 0.9), 1 page faults
+print(1): changed 244 pages, 1.0 MiB
+  map the image copy-on-write and write those pages: 0.3 ms (0.3 to 0.4), 244 page faults
+a pandas group-by of 10,000 rows: changed 1214 pages, 4.7 MiB
+  map the image copy-on-write and write those pages: 1.3 ms (1.2 to 1.9), 1214 page faults

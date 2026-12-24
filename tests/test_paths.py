@@ -1,8 +1,7 @@
 """Tests for vfs.paths — the path gate, Path, and the pure helpers it composes.
 
-Self-contained: imports only from ``vfs.paths`` and the op table of ``vfs.ops`` (no
-backends, models, or fixtures) so it collects and runs while the rest of the tree is
-mid-refactor.
+Self-contained: imports only from ``vfs.paths``, the op table of ``vfs.ops`` and the
+authorities ``home_of`` reads (no backends, models, or fixtures).
 """
 
 from __future__ import annotations
@@ -14,11 +13,15 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
+import vfs.paths as paths_module
+from vfs.authority import Authority, Principal, home_of
 from vfs.ops import MUTATING_OPS
 from vfs.paths import (
+    HOME_ROOT,
     MAX_PATH_LENGTH,
     MAX_SEGMENT_LENGTH,
     METADATA_ROOT,
+    RESERVED_ROOT_NAMES,
     TRASH_ROOT,
     LocalAfter,
     Path,
@@ -27,14 +30,18 @@ from vfs.paths import (
     ResolvedRelativePath,
     address_of,
     byte_length,
+    check_mount_target_path,
     check_mutable_path,
     check_reserved_path,
     check_target_path,
     compute_parent_dir,
     extract_extension,
+    face_address,
+    home_path,
     is_meta_path,
     is_reserved_directory,
     local_after,
+    local_after_trash,
     normalize_ext_channel,
     normalize_path,
     normalize_relative_path,
@@ -42,11 +49,10 @@ from vfs.paths import (
     rebase_overflows,
     resolve_path,
     resolve_relative_path,
-    skill_manifest_path,
-    skill_path,
+    seam_address,
+    seam_trash_address,
     split_path,
-    tool_manifest_path,
-    tool_path,
+    trash_address,
     validate_path,
     validate_relative_path,
     validate_segment,
@@ -338,7 +344,7 @@ class TestCheckMutablePath:
 
     def test_destroy_names_the_trash_and_nothing_else(self):
         # In a mount's own coordinates destroy takes the head or a trash path, and no live address.
-        message = "destroy acts on the trash: delete the entry, then destroy `/.vfs/trash/<path>`"
+        message = "destroy acts on the trash: delete the entry, then destroy `/trash/<path>`"
         for path in ("/", "/a.txt", "/.vfs", "/.vfs/docs/x.txt", "/.vfs/trashy"):
             assert check_target_path(Path(path), verb="destroy") == (False, message), path
         for path in ("/.vfs/trash", "/.vfs/trash/a.txt"):
@@ -863,7 +869,10 @@ class TestRebaseLengthPolicy:
         for op in (None, "write", "mkdir"):
             for over in (stored_over, mb_over):
                 ok, reason = check_mutable_path(over, verb=op)
-                assert not ok and str(max_stored) in reason and TRASH_ROOT in reason, (op, reason)
+                assert not ok and str(max_stored) in reason and "reserving room for its trash address" in reason, (
+                    op,
+                    reason,
+                )
                 assert resolve_path(str(over), mutation=True, verb=op).path is None
         for over in (stored_over, mb_over):
             ok, reason = check_target_path(over, verb="write")
@@ -1004,18 +1013,7 @@ class TestParseKind:
 
 
 class TestIsReservedDirectory:
-    @pytest.mark.parametrize(
-        "path",
-        [
-            "/",
-            "/.vfs",
-            "/.agents",
-            "/.agents/tools",
-            "/.agents/skills",
-            "/.agents/tools/clone-repo",
-            "/.agents/skills/pdf-processing",
-        ],
-    )
+    @pytest.mark.parametrize("path", ["/", "/.vfs"])
     def test_structural_spots(self, path):
         assert is_reserved_directory(Path(path)) is True
 
@@ -1024,9 +1022,11 @@ class TestIsReservedDirectory:
         [
             "/src",
             "/.vfs/trash",
-            "/.agents/memories",  # unknown family
-            "/.agents/tools/clone-repo/scripts",  # deeper than the unit
-            "/.agents-archive/tools/x",  # lookalike root
+            "/.agents",
+            "/.agents/skills",
+            "/.agents/skills/pdf-processing",
+            "/.agents/memories",
+            "/.agents-archive/tools/x",
         ],
     )
     def test_ordinary_spots(self, path):
@@ -1034,70 +1034,129 @@ class TestIsReservedDirectory:
 
 
 # =========================================================================
-# Agent namespace (/.agents tools + skills)
+# Root reserved names, seam/face addresses, and retired /.agents helpers
 # =========================================================================
 
 
-class TestAgentNamespace:
-    # --- parse_kind: units are plain directories, discovered by path ---
+class TestRootLayoutAndAddresses:
+    def test_reserved_root_names_are_the_seven_unix_names(self):
+        expected = frozenset({"bin", "dev", "home", "mcp", "proc", "tmp", "trash"})
+        assert expected == RESERVED_ROOT_NAMES
 
-    def test_tool_unit_is_a_directory(self):
-        assert parse_kind(Path("/.agents/tools/clone-repo")) == "directory"
+    def test_agents_is_an_ordinary_name(self):
+        assert parse_kind(Path("/.agents")) == "file"
 
-    def test_skill_unit_is_a_directory(self):
-        assert parse_kind(Path("/.agents/skills/pdf-processing")) == "directory"
+    def test_retired_agents_helpers_are_absent_from_paths(self):
+        for gone in (
+            "AGENTS_ROOT",
+            "AGENT_FAMILIES",
+            "TOOL_MANIFEST",
+            "SKILL_MANIFEST",
+            "tool_path",
+            "skill_path",
+            "tool_manifest_path",
+            "skill_manifest_path",
+        ):
+            assert not hasattr(paths_module, gone), f"vfs.paths still exposes {gone}"
 
-    def test_agents_root_is_a_directory(self):
-        # Its dotfile leaf would otherwise read as a file.
-        assert parse_kind(Path("/.agents")) == "directory"
+    @pytest.mark.parametrize("path", ["/mcp", "/mcp/x", "/dev/x", "/proc/x", "/trash/x"])
+    @pytest.mark.parametrize("verb", ["write", "mkdir"])
+    def test_check_reserved_path_refuses_views_for_writes(self, path, verb):
+        ok, reason = check_reserved_path(Path(path), verb=verb)
+        assert ok is False
+        first = path.split("/")[1]
+        assert reason == f"Cannot write beneath '/{first}': vfs serves what is there"
 
-    @pytest.mark.parametrize("path", ["/.agents/tools", "/.agents/skills"])
-    def test_family_roots_are_directories(self, path):
-        assert parse_kind(path) == "directory"
+    @pytest.mark.parametrize("verb", ["restore", "destroy"])
+    def test_check_reserved_path_admits_trash_for_restore_and_destroy(self, verb):
+        assert check_reserved_path(Path("/trash/x"), verb=verb) == (True, "")
 
-    def test_dotted_unit_name_stays_a_directory(self):
-        # The structural pin keeps a dotted unit name out of the name lottery.
-        assert parse_kind(Path("/.agents/tools/clone.repo")) == "directory"
+    def test_check_reserved_path_trash_head_and_forbidden_restore_targets(self):
+        assert check_reserved_path(Path("/trash"), verb="destroy", head_ok=True) == (True, "")
+        assert check_reserved_path(Path("/trash"), verb="destroy", head_ok=False)[0] is False
+        assert check_reserved_path(Path("/trash"), verb="restore", head_ok=True)[0] is False
+        ok_meta, reason_meta = check_reserved_path(Path("/trash/.vfs/a"), verb="restore")
+        assert ok_meta is False and "/.vfs" in reason_meta
+        ok_view, reason_view = check_reserved_path(Path("/trash/mcp/a"), verb="restore")
+        assert ok_view is False and "'/mcp'" in reason_view
+        ok_seam_view, reason_seam_view = check_reserved_path(Path("/.vfs/trash/mcp/a"), verb="restore", at_root=True)
+        assert ok_seam_view is False and "'/mcp'" in reason_seam_view
+        assert check_reserved_path(Path("/.vfs/trash/mcp/a"), verb="restore", at_root=False) == (True, "")
+        assert check_reserved_path(Path("/trash/mcp/a"), verb="destroy") == (True, "")
+        assert check_reserved_path(Path("/trash/bin/a"), verb="restore") == (True, "")
+        assert check_reserved_path(Path("/bin/a"), verb="write") == (True, "")
 
-    def test_tool_manifest_is_a_plain_indexable_file(self):
-        # The manifest is a file, not the unit — so it chunks/indexes like any file.
-        assert parse_kind(Path("/.agents/tools/clone-repo/TOOL.md")) == "file"
+    def test_check_mount_target_path_says_the_view_refusal_at_every_trash_head_and_beneath(self):
+        # Every mount's trash, head or beneath, is refused in the face's words; other refusals keep theirs.
+        view = (False, "Cannot write beneath '/trash': vfs serves what is there")
+        for mount in (Path("/"), Path("/data")):
+            assert check_mount_target_path(Path(TRASH_ROOT), mount, verb="restore") == view
+            assert check_mount_target_path(Path(TRASH_ROOT), mount, verb="copy") == view
+            assert check_mount_target_path(Path(TRASH_ROOT + "/a.md"), mount, verb="copy") == view
+            assert check_mount_target_path(Path(TRASH_ROOT + "/a.md"), mount, verb="restore") == (True, "")
+        into_mcp = check_mount_target_path(Path(TRASH_ROOT + "/mcp/a"), Path("/"), verb="restore")
+        assert into_mcp == (False, "Cannot write beneath '/mcp': vfs serves what is there")
+        live = check_mount_target_path(Path("/.vfs/x"), Path("/data"), verb="write")
+        assert live == (False, "Cannot mutate beneath the reserved tree '/.vfs'")
 
-    def test_skill_manifest_is_a_plain_indexable_file(self):
-        assert parse_kind(Path("/.agents/skills/pdf-processing/SKILL.md")) == "file"
+    def test_reserved_root_name_handles_root_and_ordinary_paths(self):
+        assert paths_module.reserved_root_name(Path("/")) is None
+        assert paths_module.reserved_root_name(Path("/bin/x")) == "bin"
+        assert paths_module.reserved_root_name(Path("/data/bin/x")) is None
+        assert paths_module._first_segment("") is None
+        assert paths_module._first_segment("bin") is None
 
-    def test_bundled_resource_is_a_plain_file(self):
-        assert parse_kind(Path("/.agents/tools/clone-repo/scripts/run.py")) == "file"
+    @pytest.mark.parametrize("path", ["/data/bin/x", "/docs/trash", "/binx"])
+    def test_check_reserved_path_admits_non_root_or_lookalike_names(self, path):
+        assert check_reserved_path(Path(path), verb="write") == (True, "")
+        assert check_reserved_path(Path(path), verb="mkdir") == (True, "")
 
-    def test_unknown_family_is_a_plain_directory(self):
-        assert parse_kind(Path("/.agents/memories/notes")) == "directory"
+    def test_seam_and_face_address_are_inverses_on_views_and_identity_elsewhere(self):
+        assert seam_address("/bin") == Path("/bin")
+        assert seam_address("/bin/publish") == Path("/bin/publish")
+        assert seam_address("/mcp") == Path("/.vfs/mcp")
+        assert seam_address("/mcp/gh/tools/search") == Path("/.vfs/mcp/gh/tools/search")
+        assert face_address("/.vfs/mcp") == Path("/mcp")
+        assert face_address("/.vfs/mcp/gh/tools/search") == Path("/mcp/gh/tools/search")
+        for ordinary in ("/", "/docs/a.md", "/binx", "/data/bin/x", "/.vfs", "/.vfs/trash/a.md", "/.vfs/binx"):
+            assert seam_address(ordinary) == Path(ordinary)
+            assert face_address(ordinary) == Path(ordinary)
 
-    def test_agents_lookalike_user_path_not_misclassified(self):
-        assert parse_kind(Path("/.agents-archive/tools/x")) == "directory"
+    def test_trash_and_seam_trash_address_are_inverses_over_mounts_and_at_length_limit(self):
+        cases = [
+            (Path("/"), Path("/trash"), Path("/.vfs/trash")),
+            (Path("/"), Path("/trash/docs/a.md"), Path("/.vfs/trash/docs/a.md")),
+            (Path("/data"), Path("/trash/data"), Path("/.vfs/trash")),
+            (Path("/data"), Path("/trash/data/c.md"), Path("/.vfs/trash/c.md")),
+            (Path("/top/inner"), Path("/trash/top/inner"), Path("/.vfs/trash")),
+            (Path("/top/inner"), Path("/trash/top/inner/x.md"), Path("/.vfs/trash/x.md")),
+        ]
+        for mount, face, seam in cases:
+            assert paths_module.seam_trash_address(face, mount) == seam
+            assert paths_module.trash_address(seam, mount) == face
 
-    # --- builders ---
+        # A 1,013-byte stored path maps both ways inside MAX_PATH_LENGTH on every mount.
+        # Build a canonical 1,013-byte path under /data (len('/data') = 5, 1,008 bytes beneath).
+        long_under_data = "/data/" + "/".join(["a" * 200] * 4) + "/" + "b" * 203
+        assert byte_length(long_under_data) == paths_module.MAX_STORED_PATH_LENGTH
+        face_long = Path("/trash" + long_under_data)
+        seam_long = paths_module.seam_trash_address(face_long, Path("/data"))
+        assert byte_length(face_long) <= MAX_PATH_LENGTH
+        assert byte_length(seam_long) <= MAX_PATH_LENGTH
+        assert paths_module.trash_address(seam_long, Path("/data")) == face_long
 
-    def test_tool_path(self):
-        assert tool_path("clone-repo") == "/.agents/tools/clone-repo"
+        long_at_root = "/" + "/".join(["a" * 200] * 5) + "/" + "b" * 7
+        assert byte_length(long_at_root) == paths_module.MAX_STORED_PATH_LENGTH
+        face_root_long = Path("/trash" + long_at_root)
+        seam_root_long = paths_module.seam_trash_address(face_root_long, Path("/"))
+        assert byte_length(face_root_long) <= MAX_PATH_LENGTH
+        assert byte_length(seam_root_long) <= MAX_PATH_LENGTH
+        assert paths_module.trash_address(seam_root_long, Path("/")) == face_root_long
 
-    def test_skill_path(self):
-        assert skill_path("pdf-processing") == "/.agents/skills/pdf-processing"
-
-    def test_tool_manifest_path(self):
-        assert tool_manifest_path("clone-repo") == "/.agents/tools/clone-repo/TOOL.md"
-
-    def test_skill_manifest_path(self):
-        assert skill_manifest_path("pdf-processing") == "/.agents/skills/pdf-processing/SKILL.md"
-
-    def test_builder_kind_roundtrip(self):
-        assert parse_kind(tool_path("x")) == "directory"
-        assert parse_kind(skill_path("y")) == "directory"
-        assert parse_kind(tool_manifest_path("x")) == "file"
-
-    @pytest.mark.parametrize("bad", ["", "a/b", ".", ".."])
-    def test_builders_reject_bad_names(self, bad):
-        with pytest.raises(ValueError):
-            tool_path(bad)
+        assert "`/trash/<path>`" in paths_module.DESTROY_ADDRESS
+        too_long = Path("/" + "/".join(["a" * 200] * 5) + "/" + "b" * 8)
+        ok, reason = check_mutable_path(too_long, verb="write")
+        assert ok is False and "reserving room for its trash address" in reason
 
 
 # =========================================================================
@@ -1431,6 +1490,15 @@ class TestLocalAfter:
                     assert found.key is not None
                     assert [p for p in under if Path(p).without_mount(mount) > found.key] == beyond
 
+    def test_local_after_trash_and_address_identity_branches(self) -> None:
+        assert local_after_trash(Path("/trash"), "/") == LocalAfter("start", None)
+        assert trash_address("/plain.txt") == Path("/plain.txt")
+        assert seam_trash_address("/plain.txt") == Path("/plain.txt")
+        # Overlong face trash key (>1,013 stored bytes) safely walks up to parent_dir instead of raising.
+        overlong_face = Path("/trash/" + "/".join(["a" * 200] * 5) + "/tail.txt")
+        fallback = local_after_trash(overlong_face, "/")
+        assert fallback.state == "key" and fallback.key == Path("/.vfs/trash/" + "/".join(["a" * 200] * 5))
+
 
 def _products(segments: tuple[str, ...], depth: int) -> list[tuple[str, ...]]:
     """Every tuple of one to ``depth`` of ``segments``."""
@@ -1440,3 +1508,22 @@ def _products(segments: tuple[str, ...], depth: int) -> list[tuple[str, ...]]:
         frontier = [(*parts, segment) for parts in frontier for segment in segments]
         out += frontier
     return out
+
+
+# ---------------------------------------------------------------------------
+# A caller's home
+# ---------------------------------------------------------------------------
+
+
+def test_home_of_one_subject_is_its_owner_segment_beneath_home() -> None:
+    assert HOME_ROOT == "/home"
+    assert home_of(Authority.of(Principal("ann"))) == "/home/ann"
+    assert home_of(Authority.of(Principal("auth0/ada"))) == "/home/auth0%2Fada"
+    assert home_path("ada@example.com") == "/home/ada@example.com"
+
+
+def test_home_of_a_set_the_system_and_a_caller_with_no_name_is_none() -> None:
+    pair = Authority.on_behalf_of({Principal("ann"), Principal("ben")}, actor=Principal("ann"))
+    assert home_of(pair) is None
+    assert home_of(Authority.system()) is None
+    assert home_of(Authority.anonymous()) is None

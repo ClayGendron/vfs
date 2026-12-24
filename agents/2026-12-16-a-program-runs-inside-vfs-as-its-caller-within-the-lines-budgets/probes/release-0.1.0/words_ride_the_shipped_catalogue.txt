@@ -1,0 +1,41 @@
+entries in /bin: 138, of them wasiverse's: 27
+$ ls /bin | grep -c .
+138
+[exit 0; 0 file calls]
+$ cat /bin/jq | head -3
+NAME
+    jq, jaq - filter JSON, YAML, TOML, XML, CSV and CBOR
+
+[exit 0; 0 file calls]
+$ jq --help | head -1
+NAME
+[exit 0; 0 file calls]
+$ which jq python3 node
+/bin/jq
+/bin/python3
+/bin/node
+[exit 0; 0 file calls]
+$ echo '{"a": 41}' | jq '.a + 1'
+42
+[exit 0; 0 file calls]
+$ cd /work && python3 report.py
+region
+east    1200.0
+west     950.0
+Name: total, dtype: float64
+[exit 0; 18 file calls]
+$ cd /work && node s.mjs
+42
+[exit 0; 5 file calls]
+$ cd /work && awk -F, 'NR>1 {t += $2} END {print t}' sales.csv > total.txt && cat total.txt
+2150
+[exit 0; 2 file calls]
+$ cd /work && python3 -c 'open("out.txt","w").write("hi\n")' && cat out.txt
+hi
+[exit 0; 5 file calls]
+$ cd /work && python3 -c 'open("/bin/jq","w").write("x")' 2>&1 | tail -1
+PermissionError: [Errno 2] Permission denied: '/bin/jq'
+[exit 0; 3 file calls]
+search: ['/bin/column', '/bin/sort', '/bin/awk', '/bin/df', '/bin/seq'] []
+8 at once: exits [0, 0, 0, 0, 0, 0, 0, 0], 2.4 s, longest gap of the file system's loop 207 ms
+a file system whose process does not serve jq: 127 ['vfs.not_found']

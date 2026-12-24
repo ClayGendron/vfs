@@ -1,0 +1,4 @@
+16 MiB as content: ok; peak during write beyond the body sent: 16 MiB, 1.0 times the body
+16 MiB as data: ok; peak during write beyond the body sent: 0 MiB, 0.0 times the body
+64 MiB as content: ok; peak during write beyond the body sent: 64 MiB, 1.0 times the body
+64 MiB as data: ok; peak during write beyond the body sent: 0 MiB, 0.0 times the body

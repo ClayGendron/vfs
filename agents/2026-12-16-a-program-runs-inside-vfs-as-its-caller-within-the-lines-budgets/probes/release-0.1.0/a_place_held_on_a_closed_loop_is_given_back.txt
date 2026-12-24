@@ -1,0 +1,8 @@
+ByCallbackAlone, loop.close(): deadline, held 1; next run on a new loop: not started, held 1, []
+Task was destroyed but it is pending!
+task: <Task cancelling name='Task-2' coro=<run_async() done, defined at /home/user/vfs/.venv/lib/python3.13/site-packages/wasiverse/_runner.py:85> wait_for=<Future pending cb=[Task.task_wakeup()]> cb=[ByCallbackAlone.release_when_done.<locals>.<lambda>() at /home/user/vfs/agents/2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/probes/release-0.1.0/a_place_held_on_a_closed_loop_is_given_back.py:28]>
+ByCallbackAlone, asyncio.run: deadline, held 0, []
+BySweepToo, loop.close(): deadline, held 1; next run on a new loop: exit 0, held 0, ['sweep', 'callback']
+BySweepToo, asyncio.run: deadline, held 0, ['callback']
+Task was destroyed but it is pending!
+task: <Task cancelling name='Task-11' coro=<run_async() done, defined at /home/user/vfs/.venv/lib/python3.13/site-packages/wasiverse/_runner.py:85> wait_for=<Future pending cb=[Task.task_wakeup()]> cb=[BySweepToo._ended()]>

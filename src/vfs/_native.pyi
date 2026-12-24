@@ -12,6 +12,8 @@ DIFF_MAX_CHANGED_BYTES: int
 LEXICAL_UNICODE_VERSION: str
 LEXICAL_PYTHON_VERSION: str
 SHELL_PROGRAMS: list[str]
+SHELL_BUILTINS: list[str]
+SHELL_KEYWORDS: list[str]
 GRAM_FOLD_LARGEST_ORBIT: int
 GRAM_MAX_CLASS_MEMBERS: int
 GRAM_MAX_VARIANT_WIDTH: int
@@ -136,6 +138,9 @@ class ShellMachine:
         brand: str | None = None,
         host_manuals: list[tuple[str, str]] = ...,
         host_spellings: list[tuple[str, str]] = ...,
+        default_path: str | None = None,
+        refused_programs: list[str] = ...,
+        refused_builtins: list[str] = ...,
     ) -> None: ...
     def step(
         self, replies: list[tuple[str, str, object]]

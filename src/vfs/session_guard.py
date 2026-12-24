@@ -11,6 +11,10 @@ store, itself, the session's name and the meter of what sessions hold.
 The guard is a line's router too, so a ``cat`` and a later ``sed -i``
 through one session are a read and a held write.
 
+A caller that names a vid itself is held to both: the change is refused
+where the session holds another version of the file, and is otherwise
+sent with the vid that was given.
+
 ```python
 guard = fs._guarded(ref, write_guard=True, turn_number=0)
 shown = await guard.read("/notes.md", authority=who)
@@ -29,15 +33,17 @@ from vfs.kernel_store.store import KernelStoreUnavailable
 from vfs.kernel_store.turns import TURN_REMOVED
 from vfs.models import Change, Entry
 from vfs.pairs import coerce_pairs
-from vfs.paths import normalize_path
+from vfs.paths import Path, normalize_path
 from vfs.result_errors import TARGET_KEY, ErrorKind
 from vfs.results import Rows, changed_since_read, classified, refused
 from vfs.shell.invocation import Router
 from vfs.storage.request_keys import request_id_of, request_key_violation
 from vfs.turns import NO_TURN
+from vfs.vid import ABSENT, is_vid
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
+    from collections.abc import Set as AbstractSet
 
     from vfs.authority import Authority
     from vfs.kernel_store.stamps import StampMeter
@@ -46,6 +52,7 @@ if TYPE_CHECKING:
     from vfs.ops import ByteRange, TwoPathOperation
     from vfs.result_errors import ResultError
     from vfs.results import Grants, Graph, Ranking, Versions
+    from vfs.results.execution import ExecStreams
     from vfs.session_records import SessionRef
     from vfs.storage.replace import EditOperation
     from vfs.vid import VidOrAbsent
@@ -74,7 +81,7 @@ class GuardedVerbs(Router, Protocol):
         path: str | None = ...,
         paths: Sequence[str] | None = ...,
         *,
-        columns: frozenset[str] | None = ...,
+        columns: AbstractSet[str] | Sequence[str] | None = ...,
         authority: Authority | None = ...,
         verify: bool = ...,
         range: ByteRange | tuple[int, int] | list[int] | None = ...,
@@ -187,6 +194,19 @@ class GuardedVerbs(Router, Protocol):
 
     async def remove_member(self, *args: Any, **kwargs: Any) -> Grants: ...
 
+    async def _session_exec_streams(
+        self,
+        router: SessionGuard,
+        path: str,
+        args: tuple[str, ...] | list[str] = ...,
+        *,
+        arguments: dict[str, Any] | None = ...,
+        stdin: bytes | None = ...,
+        cwd: str = ...,
+        env: Mapping[str, str] | None = ...,
+        authority: Authority | None = ...,
+    ) -> ExecStreams: ...
+
 
 # ---------------------------------------------------------------------------
 # The guard of one call
@@ -235,6 +255,15 @@ class SessionGuard:
     refused ``vfs.not_found`` and nothing is dispatched, whatever
     ``write_guard`` is; a read is served as before. A guard outside
     every turn sends no such read.
+
+    ``write``, ``delete``, ``move`` and ``copy`` take ``if_vid`` for
+    the one path the call names, and the last two ``if_dest_vid`` for
+    the file they replace, as the file system's verbs do. A path the
+    session holds another vid of is refused as
+    ``vfs.conflict.changed`` and nothing is sent; so is a path given as
+    absent that it holds a vid of. Otherwise the given vid is sent in
+    place of the session's, and the stamps left are the same. With
+    ``write_guard`` false the given vid is sent and no stamp is met.
     """
 
     __slots__ = ("_fs", "_meter", "_ref", "_store", "_turn", "_write_guard")
@@ -275,7 +304,7 @@ class SessionGuard:
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
         verify: bool = True,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
@@ -286,8 +315,16 @@ class SessionGuard:
             path, paths, columns=columns, authority=authority, verify=verify, range=range, version=version
         )
         if version is None:
-            self._leave(self._shown(result))
+            self.remember(result)
         return result
+
+    def remember(self, result: Rows[EntryRow]) -> None:
+        """Leave the stamps that a ``read`` answering *result* leaves, for a caller that read past the guard.
+
+        A caller that shows the session less than a ``read`` answered hands over the rows it showed alone, since a
+        stamp says that the session was shown a version.
+        """
+        self._leave(self._shown(result))
 
     # -------------------------------------------------------------------
     # The changes
@@ -300,6 +337,7 @@ class SessionGuard:
         path: str | None = None,
         content: str | None = None,
         data: bytes | None = None,
+        if_vid: VidOrAbsent | None = None,
         if_absent: bool = False,
         append: bool = False,
         parents: bool = False,
@@ -307,10 +345,16 @@ class SessionGuard:
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
-        """The file system's ``write``, each file held to the vid the session holds; an append is never held."""
+        """The file system's ``write``, each file held to the vid the session holds.
+
+        An append is held to nothing unless ``if_vid`` is given. A given ``if_vid`` that is not the vid the
+        session holds is refused as changed.
+        """
         batch = _kept(entries)
         files = _names([path]) if batch is None else _entry_files(batch)
-        held = await self._held("write", [] if append or if_absent else files, request_key, authority)
+        given = _given((path, if_vid))
+        unheld = if_absent or (append and not given)
+        held = await self._held("write", [] if unheld else files, request_key, authority, given)
         if not isinstance(held, _Held):
             return held
         vids = held.among(files)
@@ -319,7 +363,7 @@ class SessionGuard:
             path=path,
             content=content,
             data=data,
-            if_vid=_one(vids, path) if batch is None else None,
+            if_vid=_sent(if_vid, vids, path) if batch is None else if_vid,
             if_vids=(vids or None) if batch is not None else None,
             if_absent=if_absent,
             append=append,
@@ -368,12 +412,16 @@ class SessionGuard:
         paths: Sequence[str] | None = None,
         *,
         cascade: bool = True,
+        if_vid: VidOrAbsent | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
-        """The file system's ``delete``, each file held; a directory's delete forgets what is beneath it."""
+        """The file system's ``delete``, each file held; a directory's delete forgets what is beneath it.
+
+        A given ``if_vid`` that is not the vid the session holds of ``path`` is refused as changed.
+        """
         files = _names([path]) if paths is None else _names(paths)
-        held = await self._held("delete", files, request_key, authority)
+        held = await self._held("delete", files, request_key, authority, _given((path, if_vid)))
         if not isinstance(held, _Held):
             return held
         vids = held.among(files)
@@ -381,7 +429,7 @@ class SessionGuard:
             path,
             paths,
             cascade=cascade,
-            if_vid=_one(vids, path) if paths is None else None,
+            if_vid=_sent(if_vid, vids, path) if paths is None else if_vid,
             if_vids=(vids or None) if paths is not None else None,
             request_key=request_key,
             authority=authority,
@@ -395,14 +443,20 @@ class SessionGuard:
         moves: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
         replace: bool = False,
+        if_vid: VidOrAbsent | None = None,
+        if_dest_vid: VidOrAbsent | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
-        """The file system's ``move``: each source held, and each destination that ``replace`` would overwrite."""
+        """The file system's ``move``: each source held, and each destination that ``replace`` would overwrite.
+
+        A given ``if_vid`` or ``if_dest_vid`` that is not the vid the session holds there is refused as changed.
+        """
         pairs, moves = _pairs("move", src, dest, moves)
         sources = [pair.src for pair in pairs]
         dests = [pair.dest for pair in pairs] if replace else []
-        held = await self._held("move", [*sources, *dests], request_key, authority)
+        given = _given((src, if_vid), (dest, if_dest_vid))
+        held = await self._held("move", [*sources, *dests], request_key, authority, given)
         if not isinstance(held, _Held):
             return held
         from_vids, to_vids = held.among(sources), held.among(dests)
@@ -411,9 +465,9 @@ class SessionGuard:
             dest,
             moves,
             replace=replace,
-            if_vid=_one(from_vids, src) if moves is None else None,
+            if_vid=_sent(if_vid, from_vids, src) if moves is None else if_vid,
             if_vids=(from_vids or None) if moves is not None else None,
-            if_dest_vid=_one(to_vids, dest) if moves is None else None,
+            if_dest_vid=_sent(if_dest_vid, to_vids, dest) if moves is None else if_dest_vid,
             if_dest_vids=(to_vids or None) if moves is not None else None,
             request_key=request_key,
             authority=authority,
@@ -428,13 +482,21 @@ class SessionGuard:
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
         replace: bool = False,
+        if_vid: VidOrAbsent | None = None,
+        if_dest_vid: VidOrAbsent | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
-        """The file system's ``copy``: each destination that ``replace`` would overwrite held, and no source."""
+        """The file system's ``copy``: each destination that ``replace`` would overwrite held, and no source.
+
+        A source is held where ``if_vid`` is given for it. A given ``if_vid`` or ``if_dest_vid`` that is not the
+        vid the session holds there is refused as changed.
+        """
         pairs, copies = _pairs("copy", src, dest, copies)
         dests = [pair.dest for pair in pairs] if replace else []
-        held = await self._held("copy", dests, request_key, authority)
+        source = _given((src, if_vid))
+        given = {**source, **_given((dest, if_dest_vid))}
+        held = await self._held("copy", [*source, *dests], request_key, authority, given)
         if not isinstance(held, _Held):
             return held
         vids = held.among(dests)
@@ -443,12 +505,14 @@ class SessionGuard:
             dest,
             copies,
             replace=replace,
-            if_dest_vid=_one(vids, dest) if copies is None else None,
+            if_vid=if_vid,
+            if_dest_vid=_sent(if_dest_vid, vids, dest) if copies is None else if_dest_vid,
             if_dest_vids=(vids or None) if copies is not None else None,
             request_key=request_key,
             authority=authority,
         )
-        return await self._left(_worded(result, vids, gone=vids), held.request, vids)
+        result = _worded(result, {**held.among(source), **vids}, gone=vids)
+        return await self._left(result, held.request, vids)
 
     async def chmod(
         self,
@@ -559,26 +623,79 @@ class SessionGuard:
     async def grants(self, *args: Any, **kwargs: Any) -> Grants:
         return await self._fs.grants(*args, **kwargs)
 
+    def hop_budget(self) -> int:
+        """The underlying file system's ``hop_budget``: a session's line nests scripts as deep as its file system."""
+        return self._fs.hop_budget()
+
+    async def _shell_words_held(self, *, authority: Authority) -> frozenset[str] | list[ResultError]:
+        """The underlying file system's answer of which words vfs ships *authority* holds at ``read``."""
+        return await self._fs._shell_words_held(authority=authority)
+
+    def keeps_homes(self) -> bool:
+        """The underlying file system's answer: a session's line has the home its caller has."""
+        return self._fs.keeps_homes()
+
+    async def exec_takes_input(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str] = (),
+        /,
+        *,
+        authority: Authority | None = None,
+    ) -> bool:
+        """Delegate the connected-input probe to the underlying file system."""
+        return await self._fs.exec_takes_input(path, args, authority=authority)
+
+    async def exec_streams(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str] = (),
+        *,
+        arguments: dict[str, Any] | None = None,
+        stdin: bytes | None = None,
+        cwd: str = "/",
+        env: Mapping[str, str] | None = None,
+        authority: Authority | None = None,
+    ) -> ExecStreams:
+        """Run ``exec`` from a session's line with this guard as the script's router."""
+        return await self._fs._session_exec_streams(
+            self,
+            path,
+            args,
+            arguments=arguments,
+            stdin=stdin,
+            cwd=cwd,
+            env=env,
+            authority=authority,
+        )
+
     # -------------------------------------------------------------------
     # The steps
     # -------------------------------------------------------------------
 
     async def _held(
-        self, op: str, paths: Sequence[str], request_key: object, authority: Authority | None
+        self,
+        op: str,
+        paths: Sequence[str],
+        request_key: object,
+        authority: Authority | None,
+        given: Mapping[str, str] = _NO_VIDS,
     ) -> _Held | Rows[Change]:
-        """What the session holds of *paths*, or the refusal of *op*.
+        """What the session holds of *paths*, each vid of *given* in place of its own, or the refusal of *op*.
 
         A path whose current stamp holds this change's request id is held
         to what its first send was filled with, whatever the stamp's vid.
         Any other path is held to its stamp's vid, and one with a null
         stamp or none is left out. The change is refused when the store
-        cannot be reached, and when a rewind removed the guard's turn,
-        which the same read finds.
+        cannot be reached, when a rewind removed the guard's turn, which
+        the same read finds, and when a path is held to another vid than
+        *given* names there.
         """
+        named = {path: vid for path, vid in given.items() if vid != ABSENT}
         request = _request(request_key, authority)
         asked = paths if self._write_guard else ()
         if not asked and self._turn == NO_TURN:
-            return _Held(_NO_VIDS, request)
+            return _Held(named, request)
         try:
             stamps, live = await stamps_in_turn(self._store, self._ref, asked, self._turn)
         except KernelStoreUnavailable as failure:
@@ -588,9 +705,11 @@ class SessionGuard:
         vids: dict[str, str] = {}
         for path, stamp in stamps.items():
             vid = stamp.held if request is not None and stamp.request_key == request else stamp.vid
+            if vid is not None and given.get(path, vid) != vid:
+                return refused(op, changed_since_read(Path(path)), answer=Rows[Change])
             if vid is not None:
                 vids[path] = vid
-        return _Held(vids, request)
+        return _Held({**vids, **named}, request)
 
     async def _refusal(self) -> ResultError | None:
         """The fact a change that looks up no stamp is refused with: its turn was removed, or the store is away."""
@@ -720,6 +839,20 @@ def _pairs(op: Literal["move", "copy"], src: object, dest: object, batch: object
     if not isinstance(read, list):
         return [], kept
     return [_Pair(normalize_path(pair.src), normalize_path(pair.dest)) for pair in read], kept
+
+
+def _given(*pairs: tuple[object, object]) -> dict[str, str]:
+    """Each path a caller gave a vid or :data:`ABSENT` for, as a row's path is written; the rest is the gate's."""
+    return {
+        normalize_path(path): vid
+        for path, vid in pairs
+        if isinstance(path, str) and isinstance(vid, str) and (vid == ABSENT or is_vid(vid))
+    }
+
+
+def _sent(given: VidOrAbsent | None, vids: Mapping[str, str], path: object) -> VidOrAbsent | None:
+    """What the single form's *path* is sent to require: what the caller gave, or the vid the session holds."""
+    return _one(vids, path) if given is None else given
 
 
 def _one(vids: Mapping[str, str], path: object) -> str | None:
