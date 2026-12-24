@@ -12,7 +12,9 @@ candidate fetch may ride beside its id chunk (:func:`pushdown_terms`,
 with true bind accounting), and the scan side's bounded, structurally
 prefiltered fetch of the ``NOT encoded`` overlay (:func:`entries_for_scan`)
 with the laws that bound it: the count at which both verbs cut the
-path-ordered dirty rows (:data:`SCAN_TIER_BUDGET`) and the metering
+path-ordered dirty rows (:data:`SCAN_TIER_BUDGET`), the rows whose
+signatures one statement of grep's tests, a page of them at a time under
+the call's wall (:data:`SCAN_PAGE_ROWS`), and the metering
 that prices a row (:func:`stored_size`) for the bytes of bodies either
 verb holds at once, a budget that lives beside the worker pool as
 :data:`vfs.offload.CONTENT_BYTE_BUDGET`.
@@ -25,7 +27,7 @@ the patterns compile, and the liveness term flips on every tier.
 from __future__ import annotations
 
 from itertools import product
-from typing import TYPE_CHECKING, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from sqlalchemy import and_, or_, select
 
@@ -36,6 +38,7 @@ from vfs.storage.backends.database import dialects
 from vfs.storage.backends.database.addressing import address_channel
 from vfs.storage.backends.database.descent import descendants, liveness_filters
 from vfs.storage.backends.database.dialects import EXPRESSION_DEPTH_RESERVE, arm_budget, chunked
+from vfs.storage.backends.database.fresh import SIGNED_PAGE_BINDS, signed_page
 from vfs.storage.backends.database.membership import rare
 from vfs.storage.backends.database.pathterms import ChannelTerms, compile_channel
 from vfs.storage.backends.database.reads import (
@@ -54,7 +57,7 @@ from vfs.storage.backends.database.rights import RIGHTS_FIELDS, Clause
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from sqlalchemy import ColumnElement, Table
+    from sqlalchemy import ColumnElement, Select, Table
     from sqlalchemy.engine import RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -63,6 +66,7 @@ if TYPE_CHECKING:
     from vfs.paths import Path
     from vfs.pattern_matching import GlobFilter, GlobGates, ScopeChannel
     from vfs.storage.backends.database.dialects import DialectProfile
+    from vfs.storage.backends.database.fresh import SignedScan
     from vfs.storage.backends.database.reads import AdmittedScope
     from vfs.storage.backends.database.rights import Visibility
 
@@ -70,6 +74,11 @@ if TYPE_CHECKING:
 # facts, size_bytes (prices the content read), the tombstone, and what a
 # view judges by.
 FETCH_RIDE: Final = ROW_GATE_FIELDS | {"size_bytes", "deleted_at"} | RIGHTS_FIELDS
+# What names an entry's text, which its fresh row must name too.
+_SIGNED_RIDE: Final = frozenset({"content_hash", "render_generation"})
+
+SCAN_PAGE_ROWS: Final = SCAN_TIER_BUDGET
+"""The rows awaiting the index whose signatures one statement tests."""
 
 
 class ScanNominees(NamedTuple):
@@ -283,6 +292,7 @@ async def entries_for_scan(
     view: Visibility | None = None,
     index_bounds: Sequence[ColumnElement[bool]] = (),
     kept_out: Sequence[str] = (),
+    signed: SignedScan | None = None,
 ) -> ScanNominees:
     """Scan-tier candidate entry rows in path order, capped at *limit*.
 
@@ -316,7 +326,11 @@ async def entries_for_scan(
     With *kept_out*, the fetch reads in place of the rows awaiting the
     index the ``encoded`` rows beneath those directories: bodies no
     index takes, which await nothing, each directory one range of the
-    path's key.
+    path's key. With *signed*, a row whose valid signature rules the
+    pattern out is not fetched and does not count toward *limit*. Such
+    a scan tests every pending row it passes, so each statement tests
+    one page of them, the deadline read before the next: a wall stops
+    it, and at or below ``SCAN_PAGE_ROWS`` rows it is one statement.
     """
     entry = tables.entry
     kinds = kind_membership(entry)
@@ -326,17 +340,20 @@ async def entries_for_scan(
         base.append(entry.c.encoded)
     elif not everything:
         base.append(rare(profile, ~entry.c.encoded))
-    columns = [entry.c.entry_id, *(entry.c[field] for field in sorted((fetched | FETCH_RIDE) - {"content", "vid"}))]
+    named = (fetched | FETCH_RIDE | (frozenset() if signed is None else _SIGNED_RIDE)) - {"content", "vid"}
+    columns = [entry.c.entry_id, *(entry.c[field] for field in sorted(named))]
+    page_binds = 0 if signed is None else SIGNED_PAGE_BINDS
     cap = min(parameter_budget // 2, profile.expression_depth_budget - EXPRESSION_DEPTH_RESERVE)
     row_filter = None if view is None else view.row_predicate(include_directories=False)
     if row_filter is not None and row_filter[1] <= cap:
         pred, vis_binds = row_filter
-        spend = vis_binds + static_binds([*index_bounds, *beneath])
+        spend = vis_binds + page_binds + static_binds([*index_bounds, *beneath])
         rights: list[tuple[ColumnElement[bool], ...]] = [(pred,)]
     else:
         clauses = None if view is None else view.clauses()
         groups = [] if clauses is None else _packed(clauses, cap)
-        spend = max((group.binds for group in groups), default=0) + static_binds([*index_bounds, *beneath])
+        spend = max((group.binds for group in groups), default=0) + page_binds
+        spend += static_binds([*index_bounds, *beneath])
         rights = [()] if clauses is None else [(g.predicate,) for g in groups]
     # The ext ride fits what the widest group leaves; wider, it drops to the gate.
     room = min(membership_budget, dialects.membership_budget(profile, parameter_budget - spend))
@@ -371,8 +388,11 @@ async def entries_for_scan(
     for where, group in product(wheres, rights):
         if deadline.expired():
             break
-        stmt = select(*columns).where(*base, where, *group).order_by(entry.c.path).limit(limit + 1)
-        fetched_rows = list((await session.execute(stmt)).mappings())
+        scan = select(*columns).where(*base, where, *group).order_by(entry.c.path)
+        if signed is None:
+            fetched_rows = list((await session.execute(scan.limit(limit + 1))).mappings())
+        else:
+            fetched_rows = await _signed_rows(session, entry, scan, signed, limit + 1, deadline)
         overflow = overflow or len(fetched_rows) > limit
         merged.update({mapping["path"]: mapping for mapping in fetched_rows})
         if len(merged) > limit + 1:
@@ -386,6 +406,27 @@ async def entries_for_scan(
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+async def _signed_rows(
+    session: AsyncSession, entry: Table, scan: Select[Any], signed: SignedScan, limit: int, deadline: Deadline
+) -> list[RowMapping]:
+    """The first *limit* rows of *scan* no signature rules out, one page of rows tested a statement."""
+    rows: list[RowMapping] = []
+    # One past the declared page, so a set of exactly that many rows needs no second statement to know it ended.
+    size = SCAN_PAGE_ROWS + 1
+    page = scan.limit(size)
+    while True:
+        found = (await session.execute(signed_page(page, signed))).mappings().all()
+        rows += sorted((row for row in found if row["entry_id"] is not None), key=_path_of)
+        edge = found[0]
+        if len(rows) >= limit or edge["page_rows"] < size or deadline.expired():
+            return rows[:limit]
+        page = scan.where(entry.c.path > edge["page_end"]).limit(size)
+
+
+def _path_of(row: RowMapping) -> str:
+    return row["path"]
 
 
 def _packed(clauses: Sequence[Clause], cap: int) -> list[Clause]:

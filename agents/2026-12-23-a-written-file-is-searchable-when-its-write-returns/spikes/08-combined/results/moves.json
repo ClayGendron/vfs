@@ -1,0 +1,34 @@
+{
+ "lines alone, with a vector index": {
+  "ms": 45.82,
+  "wal_without_images": 128092
+ },
+ "lines and chunk number, with a vector index": {
+  "ms": 49.14,
+  "wal_without_images": 132172
+ },
+ "words set to NULL, with a vector index": {
+  "ms": 40.34,
+  "wal_without_images": 71134
+ },
+ "one map row, with a vector index": {
+  "ms": 0.25,
+  "wal_without_images": 939
+ },
+ "lines alone, without a vector index": {
+  "ms": 1.95,
+  "wal_without_images": 125018
+ },
+ "lines and chunk number, without a vector index": {
+  "ms": 2.3,
+  "wal_without_images": 129098
+ },
+ "words set to NULL, without a vector index": {
+  "ms": 1.39,
+  "wal_without_images": 68855
+ },
+ "one map row, without a vector index": {
+  "ms": 0.18,
+  "wal_without_images": 939
+ }
+}

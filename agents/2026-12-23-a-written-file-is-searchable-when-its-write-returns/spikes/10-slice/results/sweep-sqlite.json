@@ -1,0 +1,22 @@
+{
+ "nothing dead": {
+  "slices": 11,
+  "left": 10000,
+  "statements": 21,
+  "rows_written": 0,
+  "seconds": 0.0784,
+  "wal": {
+   "wal_bytes": 0
+  }
+ },
+ "all dead": {
+  "slices": 11,
+  "left": 0,
+  "statements": 31,
+  "rows_written": 10000,
+  "seconds": 0.1639,
+  "wal": {
+   "wal_bytes": 9336184
+  }
+ }
+}

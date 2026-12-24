@@ -50,6 +50,30 @@ pub fn gram_fold_into(data: &[u8], out: &mut [u8]) -> usize {
     at
 }
 
+/// *raw* with every `\r\n` and lone `\r` made a `\n`, then folded, into the front of *fold_buf*; returns the bytes
+/// written. The bytes stand as they are: *raw* need not be UTF-8. *norm_buf* is scratch.
+pub fn normalize_and_fold(raw: &[u8], norm_buf: &mut Vec<u8>, fold_buf: &mut Vec<u8>) -> usize {
+    let normalized: &[u8] = if memchr::memchr(b'\r', raw).is_some() {
+        norm_buf.clear();
+        norm_buf.reserve(raw.len());
+        let mut i = 0;
+        while i < raw.len() {
+            if raw[i] == b'\r' {
+                norm_buf.push(b'\n');
+                i += if raw.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
+            } else {
+                norm_buf.push(raw[i]);
+                i += 1;
+            }
+        }
+        norm_buf.as_slice()
+    } else {
+        raw
+    };
+    fold_buf.resize(normalized.len(), 0);
+    gram_fold_into(normalized, fold_buf)
+}
+
 /// The table's digest, 16 lower-case hexadecimal digits: it changes exactly when the table does.
 pub fn gram_fold_digest() -> &'static str {
     DIGEST

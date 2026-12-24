@@ -1,0 +1,98 @@
+{
+ "A-loose+entry-index 2500": {
+  "delete": {
+   "ms": 7888.542,
+   "size": 82018304,
+   "wal": 76592576,
+   "wal_page_images": 0,
+   "size_after": 32768
+  },
+  "truncate": {
+   "ms": 32.2,
+   "size": 82018304,
+   "wal": 82072,
+   "wal_page_images": 0,
+   "size_after": 32768
+  },
+  "drop": {
+   "ms": 30.983,
+   "size": 82018304,
+   "wal": 82072,
+   "wal_page_images": 0
+  },
+  "waits delete": {
+   "lock_held_ms": 4538.585,
+   "reader_rows_during": 3349209,
+   "writer_refused": true
+  },
+  "waits drop": {
+   "lock_held_ms": 43.488,
+   "reader_rows_during": 3349209,
+   "writer_refused": true
+  }
+ },
+ "C-buckets-64 2500": {
+  "delete": {
+   "ms": 50.892,
+   "size": 12009472,
+   "wal": 10337072,
+   "wal_page_images": 0,
+   "size_after": 32768
+  },
+  "truncate": {
+   "ms": 7.185,
+   "size": 12009472,
+   "wal": 65664,
+   "wal_page_images": 0,
+   "size_after": 32768
+  },
+  "drop": {
+   "ms": 3.367,
+   "size": 12009472,
+   "wal": 65664,
+   "wal_page_images": 0
+  },
+  "waits delete": {
+   "lock_held_ms": 57.205,
+   "reader_rows_during": 153399,
+   "writer_refused": true
+  },
+  "waits drop": {
+   "lock_held_ms": 9.933,
+   "reader_rows_during": 153399,
+   "writer_refused": true
+  }
+ },
+ "D-signature-scaled 10000": {
+  "delete": {
+   "ms": 17.022,
+   "size": 6602752,
+   "wal": 5004472,
+   "wal_page_images": 0,
+   "size_after": 16384
+  },
+  "truncate": {
+   "ms": 1.445,
+   "size": 6602752,
+   "wal": 49256,
+   "wal_page_images": 0,
+   "size_after": 16384
+  },
+  "drop": {
+   "ms": 3.332,
+   "size": 6602752,
+   "wal": 49256,
+   "wal_page_images": 0
+  },
+  "waits delete": {
+   "lock_held_ms": 19.75,
+   "reader_rows_during": 10000,
+   "writer_refused": true
+  },
+  "waits drop": {
+   "lock_held_ms": 3.193,
+   "reader_rows_during": 10000,
+   "writer_refused": true
+  }
+ }
+}

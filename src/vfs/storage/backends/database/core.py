@@ -74,6 +74,7 @@ from vfs.storage.backends.database.drivers import (
     refuse_held_pool,
 )
 from vfs.storage.backends.database.failures import engine_error_data
+from vfs.storage.backends.database.fresh import register_signature_test
 from vfs.storage.backends.database.oneconnection import SerializedSessions, rearm_on_fresh_connection
 
 if TYPE_CHECKING:
@@ -356,7 +357,8 @@ def _install_sqlite_transaction_control(sync_engine: Engine, profile: DialectPro
     option) get ``BEGIN IMMEDIATE``, and ``BUSY_TIMEOUT_CAP`` lowers the
     wait for the writer before it. Session settings are connection state,
     sent when the connection opens, and with *vector* the extension is
-    loaded there. A checkout puts back only what a use changed.
+    loaded there. The signature test is registered there too. A checkout
+    puts back only what a use changed.
     """
 
     @event.listens_for(sync_engine, "connect")
@@ -366,6 +368,7 @@ def _install_sqlite_transaction_control(sync_engine: Engine, profile: DialectPro
         # A connection already carrying the function skips the load.
         if vector and not has_sqlite_vec(cursor):
             load_sqlite_vec(dbapi_connection)
+        register_signature_test(dbapi_connection)
         for statement in profile.session_settings:
             cursor.execute(statement)
         cursor.close()

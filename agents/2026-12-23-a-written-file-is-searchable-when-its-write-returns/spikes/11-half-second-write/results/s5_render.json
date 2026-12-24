@@ -1,0 +1,205 @@
+{
+ "load": 6.42138671875,
+ "samples": {
+  "pdf, 1 pages of text": {
+   "bytes": 3393,
+   "status": "ok",
+   "characters": 4089,
+   "cpu_ms": 16.6,
+   "thread_wall_ms": 17.2,
+   "loop_stall_ms, thread": 6.4,
+   "process_wall_ms": 13.9,
+   "loop_stall_ms, process": 1.5
+  },
+  "pdf, 5 pages of text": {
+   "bytes": 15614,
+   "status": "ok",
+   "characters": 20450,
+   "cpu_ms": 54.3,
+   "thread_wall_ms": 54.3,
+   "loop_stall_ms, thread": 17.0,
+   "process_wall_ms": 52.8,
+   "loop_stall_ms, process": 2.0
+  },
+  "pdf, 10 pages of text": {
+   "bytes": 30127,
+   "status": "ok",
+   "characters": 40895,
+   "cpu_ms": 109.4,
+   "thread_wall_ms": 109.5,
+   "loop_stall_ms, thread": 11.5,
+   "process_wall_ms": 103.5,
+   "loop_stall_ms, process": 4.6
+  },
+  "pdf, 20 pages of text": {
+   "bytes": 61505,
+   "status": "ok",
+   "characters": 81879,
+   "cpu_ms": 203.9,
+   "thread_wall_ms": 203.9,
+   "loop_stall_ms, thread": 9.4,
+   "process_wall_ms": 196.2,
+   "loop_stall_ms, process": 5.5
+  },
+  "pdf, 50 pages of text": {
+   "bytes": 155262,
+   "status": "ok",
+   "characters": 204834,
+   "cpu_ms": 544.7,
+   "thread_wall_ms": 545.4,
+   "loop_stall_ms, thread": 10.0,
+   "process_wall_ms": 549.4,
+   "loop_stall_ms, process": 6.3
+  },
+  "pdf, 100 pages of text": {
+   "bytes": 309787,
+   "status": "ok",
+   "characters": 409669,
+   "cpu_ms": 1345.1,
+   "thread_wall_ms": 1356.1,
+   "loop_stall_ms, thread": 113.8,
+   "process_wall_ms": 1474.7,
+   "loop_stall_ms, process": 8.0
+  },
+  "pdf, 300 pages of text": {
+   "bytes": 928755,
+   "status": "ok",
+   "characters": 1229085,
+   "cpu_ms": 4355.7,
+   "thread_wall_ms": 4377.4,
+   "loop_stall_ms, thread": 153.4,
+   "process_wall_ms": 3963.8,
+   "loop_stall_ms, process": 6.9
+  },
+  "pdf, 1 pages, 1 MB of pictures": {
+   "bytes": 1003595,
+   "status": "ok",
+   "characters": 4089,
+   "cpu_ms": 11.4,
+   "thread_wall_ms": 11.6,
+   "loop_stall_ms, thread": 6.4,
+   "process_wall_ms": 13.3,
+   "loop_stall_ms, process": 2.0
+  },
+  "pdf, 10 pages, 1 MB of pictures": {
+   "bytes": 1032119,
+   "status": "ok",
+   "characters": 40895,
+   "cpu_ms": 104.8,
+   "thread_wall_ms": 104.4,
+   "loop_stall_ms, thread": 11.1,
+   "process_wall_ms": 107.9,
+   "loop_stall_ms, process": 1.8
+  },
+  "pdf, 20 pages, 1 MB of pictures": {
+   "bytes": 1065447,
+   "status": "ok",
+   "characters": 81879,
+   "cpu_ms": 216.3,
+   "thread_wall_ms": 215.8,
+   "loop_stall_ms, thread": 10.4,
+   "process_wall_ms": 208.8,
+   "loop_stall_ms, process": 1.9
+  },
+  "pdf, 50 pages, 1 MB of pictures": {
+   "bytes": 1165213,
+   "status": "ok",
+   "characters": 204834,
+   "cpu_ms": 559.1,
+   "thread_wall_ms": 557.1,
+   "loop_stall_ms, thread": 10.9,
+   "process_wall_ms": 523.9,
+   "loop_stall_ms, process": 1.2
+  },
+  "docx, 10 KB of text": {
+   "bytes": 40649,
+   "status": "ok",
+   "characters": 10091,
+   "cpu_ms": 9.9,
+   "thread_wall_ms": 9.9,
+   "loop_stall_ms, thread": 2.8,
+   "process_wall_ms": 9.9,
+   "loop_stall_ms, process": 1.6
+  },
+  "docx, 100 KB of text": {
+   "bytes": 72131,
+   "status": "ok",
+   "characters": 100921,
+   "cpu_ms": 15.2,
+   "thread_wall_ms": 15.5,
+   "loop_stall_ms, thread": 5.0,
+   "process_wall_ms": 12.8,
+   "loop_stall_ms, process": 1.5
+  },
+  "docx, 1000 KB of text": {
+   "bytes": 382642,
+   "status": "ok",
+   "characters": 1007554,
+   "cpu_ms": 42.4,
+   "thread_wall_ms": 42.0,
+   "loop_stall_ms, thread": 6.3,
+   "process_wall_ms": 43.2,
+   "loop_stall_ms, process": 1.6
+  },
+  "pptx, 10 slides": {
+   "bytes": 38640,
+   "status": "ok",
+   "characters": 5405,
+   "cpu_ms": 8.7,
+   "thread_wall_ms": 8.8,
+   "loop_stall_ms, thread": 2.3,
+   "process_wall_ms": 8.1,
+   "loop_stall_ms, process": 1.3
+  },
+  "pptx, 50 slides": {
+   "bytes": 83398,
+   "status": "ok",
+   "characters": 27004,
+   "cpu_ms": 28.4,
+   "thread_wall_ms": 27.9,
+   "loop_stall_ms, thread": 2.2,
+   "process_wall_ms": 27.1,
+   "loop_stall_ms, process": 2.1
+  },
+  "pptx, 200 slides": {
+   "bytes": 253321,
+   "status": "ok",
+   "characters": 108275,
+   "cpu_ms": 97.8,
+   "thread_wall_ms": 95.6,
+   "loop_stall_ms, thread": 5.6,
+   "process_wall_ms": 86.2,
+   "loop_stall_ms, process": 1.3
+  },
+  "xlsx, 100 rows": {
+   "bytes": 9090,
+   "status": "ok",
+   "characters": 8104,
+   "cpu_ms": 9.7,
+   "thread_wall_ms": 9.9,
+   "loop_stall_ms, thread": 6.8,
+   "process_wall_ms": 10.8,
+   "loop_stall_ms, process": 1.7
+  },
+  "xlsx, 1000 rows": {
+   "bytes": 47415,
+   "status": "ok",
+   "characters": 85238,
+   "cpu_ms": 72.4,
+   "thread_wall_ms": 72.0,
+   "loop_stall_ms, thread": 6.3,
+   "process_wall_ms": 70.9,
+   "loop_stall_ms, process": 1.4
+  },
+  "xlsx, 10000 rows": {
+   "bytes": 438319,
+   "status": "ok",
+   "characters": 904572,
+   "cpu_ms": 729.7,
+   "thread_wall_ms": 723.8,
+   "loop_stall_ms, thread": 13.2,
+   "process_wall_ms": 694.9,
+   "loop_stall_ms, process": 5.3
+  }
+ }
+}

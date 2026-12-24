@@ -1,0 +1,174 @@
+{
+ "engine": "postgresql",
+ "writes": [
+  {
+   "files": 1,
+   "rows": 3,
+   "blob_bytes": 2898,
+   "seconds": 0.0178,
+   "client_cpu": 0.0172,
+   "statements": 2,
+   "copies": 0,
+   "rows_written": 0,
+   "widest_bind": 0,
+   "peak_mb": 67.2,
+   "wal_bytes": 298008,
+   "body_bytes": 2833
+  },
+  {
+   "files": 10,
+   "rows": 67,
+   "blob_bytes": 67697,
+   "seconds": 0.0294,
+   "client_cpu": 0.033,
+   "statements": 2,
+   "copies": 0,
+   "rows_written": 0,
+   "widest_bind": 0,
+   "peak_mb": 67.1,
+   "wal_bytes": 270928,
+   "body_bytes": 97523
+  },
+  {
+   "files": 30,
+   "rows": 216,
+   "blob_bytes": 225142,
+   "seconds": 0.05,
+   "client_cpu": 0.0515,
+   "statements": 2,
+   "copies": 0,
+   "rows_written": 0,
+   "widest_bind": 0,
+   "peak_mb": 67.1,
+   "wal_bytes": 589520,
+   "body_bytes": 311071
+  },
+  {
+   "files": 100,
+   "rows": 782,
+   "blob_bytes": 749844,
+   "seconds": 0.1094,
+   "client_cpu": 0.1155,
+   "statements": 2,
+   "copies": 0,
+   "rows_written": 0,
+   "widest_bind": 0,
+   "peak_mb": 67.3,
+   "wal_bytes": 1463776,
+   "body_bytes": 1104734
+  },
+  {
+   "files": 300,
+   "rows": 2017,
+   "blob_bytes": 1914948,
+   "seconds": 0.2438,
+   "client_cpu": 0.2513,
+   "statements": 2,
+   "copies": 0,
+   "rows_written": 0,
+   "widest_bind": 0,
+   "peak_mb": 67.5,
+   "wal_bytes": 3310376,
+   "body_bytes": 2742572
+  },
+  {
+   "files": 1000,
+   "rows": 6922,
+   "blob_bytes": 6857481,
+   "seconds": 0.8277,
+   "client_cpu": 0.8531,
+   "statements": 2,
+   "copies": 0,
+   "rows_written": 0,
+   "widest_bind": 0,
+   "peak_mb": 143.4,
+   "wal_bytes": 10801608,
+   "body_bytes": 9729584
+  },
+  {
+   "files": 3000,
+   "rows": 21453,
+   "blob_bytes": 21052671,
+   "seconds": 2.5324,
+   "client_cpu": 2.6256,
+   "statements": 2,
+   "copies": 0,
+   "rows_written": 0,
+   "widest_bind": 0,
+   "peak_mb": 316.0,
+   "wal_bytes": 33972872,
+   "body_bytes": 29817301
+  },
+  {
+   "files": 10000,
+   "rows": 68420,
+   "blob_bytes": 66857689,
+   "seconds": 8.5455,
+   "client_cpu": 8.855,
+   "statements": 2,
+   "copies": 0,
+   "rows_written": 0,
+   "widest_bind": 0,
+   "peak_mb": 1084.3,
+   "wal_bytes": 278950888,
+   "body_bytes": 94090784
+  }
+ ],
+ "reads": [
+  {
+   "files": 100,
+   "grep_rows": 100,
+   "grep_bytes": 199596,
+   "search_rows": 600,
+   "search_bytes": 479983,
+   "grep_fetch_ms": 0.87,
+   "grep_test_ms": 0.2,
+   "search_fetch_ms": 1.94
+  },
+  {
+   "files": 300,
+   "grep_rows": 300,
+   "grep_bytes": 590616,
+   "search_rows": 1800,
+   "search_bytes": 1441188,
+   "grep_fetch_ms": 1.74,
+   "grep_test_ms": 0.56,
+   "search_fetch_ms": 3.06
+  },
+  {
+   "files": 1000,
+   "grep_rows": 1000,
+   "grep_bytes": 2000703,
+   "search_rows": 6000,
+   "search_bytes": 4814218,
+   "grep_fetch_ms": 5.59,
+   "grep_test_ms": 1.97,
+   "search_fetch_ms": 13.62
+  },
+  {
+   "files": 2500,
+   "grep_rows": 2500,
+   "grep_bytes": 4997995,
+   "search_rows": 15000,
+   "search_bytes": 12242949,
+   "grep_fetch_ms": 14.55,
+   "grep_test_ms": 5.06,
+   "search_fetch_ms": 33.73
+  },
+  {
+   "files": 10000,
+   "grep_rows": 10000,
+   "grep_bytes": 19615683,
+   "search_rows": 60000,
+   "search_bytes": 48897572,
+   "grep_fetch_ms": 50.78,
+   "grep_test_ms": 21.19,
+   "search_fetch_ms": 183.78
+  }
+ ],
+ "stored": {
+  "fwd_files": 32858112,
+  "fwd_chunks": 81518592
+ },
+ "files_stored": 14809
+}

@@ -1,0 +1,105 @@
+{
+ "engine": "sqlite",
+ "runs": {
+  "one search at a time, three words": {
+   "writes": {
+    "n": 144,
+    "p50": 22.63,
+    "p95": 30.97,
+    "max": 48.52
+   },
+   "searches": null,
+   "loop stall": {
+    "n": 2851,
+    "p50": 0.2,
+    "p95": 0.77,
+    "max": 4.43,
+    "p99": 1.28
+   },
+   "process CPU, share of one core": 0.26,
+   "files written so far": 144,
+   "load": 1.3
+  },
+  "a search alone, three words": {
+   "n": 12,
+   "p50": 122.55,
+   "p95": 420.77,
+   "max": 420.77
+  },
+  "a search alone, one line": {
+   "n": 12,
+   "p50": 1151.3,
+   "p95": 1267.55,
+   "max": 1267.55
+  },
+  "eight writers, no search": {
+   "writes": {
+    "n": 207,
+    "p50": 25.17,
+    "p95": 57.27,
+    "max": 138.1,
+    "p99": 112.5
+   },
+   "searches": null,
+   "loop stall": {
+    "n": 2842,
+    "p50": 0.19,
+    "p95": 0.86,
+    "max": 3.93,
+    "p99": 1.52
+   },
+   "process CPU, share of one core": 0.34,
+   "files written so far": 351,
+   "load": 0.9
+  },
+  "eight writers, two searchers of three words": {
+   "writes": {
+    "n": 207,
+    "p50": 26.9,
+    "p95": 60.8,
+    "max": 218.34,
+    "p99": 107.28
+   },
+   "searches": {
+    "n": 25,
+    "p50": 191.3,
+    "p95": 255.73,
+    "max": 261.19
+   },
+   "loop stall": {
+    "n": 2798,
+    "p50": 0.19,
+    "p95": 1.11,
+    "max": 7.89,
+    "p99": 2.76
+   },
+   "process CPU, share of one core": 0.59,
+   "files written so far": 558,
+   "load": 1.2
+  },
+  "eight writers, two searchers of one line": {
+   "writes": {
+    "n": 195,
+    "p50": 36.69,
+    "p95": 133.3,
+    "max": 751.36
+   },
+   "searches": {
+    "n": 8,
+    "p50": 3002.46,
+    "p95": 4106.52,
+    "max": 4106.52
+   },
+   "loop stall": {
+    "n": 2746,
+    "p50": 0.19,
+    "p95": 1.12,
+    "max": 37.18,
+    "p99": 5.13
+   },
+   "process CPU, share of one core": 1.88,
+   "files written so far": 753,
+   "load": 1.4
+  }
+ }
+}

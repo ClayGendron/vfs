@@ -125,6 +125,7 @@ from vfs.storage.backends.database.descent import (
 )
 from vfs.storage.backends.database.dialects import StaleSnapshot, chunked
 from vfs.storage.backends.database.edges import insert_fs_rows, rehome_fs_rows
+from vfs.storage.backends.database.fresh import store_fresh
 from vfs.storage.backends.database.labels import inflight_marks, label_of, labels_for, posture_rows, watch_postures
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.rights import denied, unauthenticated_at
@@ -1679,6 +1680,7 @@ async def _purge(
                 raise StaleSnapshot(f"purge lost {len(chunk) - result.rowcount} collected row(s) mid-transaction")
             await session.execute(delete(tables.content).where(membership(tables.content.c.entry_id, chunk, profile)))
             await session.execute(delete(tables.blobs).where(membership(tables.blobs.c.entry_id, chunk, profile)))
+            await store_fresh(session, tables, profile, membership_budget, dict.fromkeys(chunk))
             await session.execute(delete(tables.versions).where(membership(tables.versions.c.entry_id, chunk, profile)))
             subjects = tables.version_subjects
             await session.execute(delete(subjects).where(membership(subjects.c.entry_id, chunk, profile)))

@@ -1,0 +1,98 @@
+{
+ ".py carry=True": {
+  "chunks": 61,
+  "first_embedded": 61,
+  "embedded_per_edit": 1.3,
+  "write_txn": {
+   "p50_ms": 168.585,
+   "p90_ms": 268.433,
+   "max_ms": 402.814,
+   "n": 50
+  },
+  "highest_id": 3111,
+  "lowest_id": 3051,
+  "statements_per_edit_with_the_fill": 13.0,
+  "dead_rows": {
+   "n_dead_tup": 6161,
+   "n_tup_ins": 3111,
+   "n_tup_upd": 3111,
+   "n_tup_hot_upd": 0,
+   "n_tup_del": 3050
+  },
+  "wal_bytes_per_edit": 445178,
+  "ix_vfs_chunks_embedding_bytes": 909312,
+  "vfs_chunks_bytes": 15097856
+ },
+ ".py carry=False": {
+  "chunks": 61,
+  "first_embedded": 61,
+  "embedded_per_edit": 61.0,
+  "write_txn": {
+   "p50_ms": 46.093,
+   "p90_ms": 71.2,
+   "max_ms": 117.998,
+   "n": 50
+  },
+  "highest_id": 3111,
+  "lowest_id": 3051,
+  "statements_per_edit_with_the_fill": 11.0,
+  "dead_rows": {
+   "n_dead_tup": 6161,
+   "n_tup_ins": 3111,
+   "n_tup_upd": 3111,
+   "n_tup_hot_upd": 0,
+   "n_tup_del": 3050
+  },
+  "wal_bytes_per_edit": 446219,
+  "ix_vfs_chunks_embedding_bytes": 942080,
+  "vfs_chunks_bytes": 14532608
+ },
+ ".md carry=True": {
+  "chunks": 60,
+  "first_embedded": 62,
+  "embedded_per_edit": 1.56,
+  "write_txn": {
+   "p50_ms": 122.591,
+   "p90_ms": 189.776,
+   "max_ms": 285.498,
+   "n": 50
+  },
+  "highest_id": 3103,
+  "lowest_id": 3044,
+  "statements_per_edit_with_the_fill": 13.0,
+  "dead_rows": {
+   "n_dead_tup": 4252,
+   "n_tup_ins": 3103,
+   "n_tup_upd": 3103,
+   "n_tup_hot_upd": 0,
+   "n_tup_del": 3043
+  },
+  "wal_bytes_per_edit": 470542,
+  "ix_vfs_chunks_embedding_bytes": 655360,
+  "vfs_chunks_bytes": 9797632
+ },
+ ".md carry=False": {
+  "chunks": 60,
+  "first_embedded": 62,
+  "embedded_per_edit": 60.82,
+  "write_txn": {
+   "p50_ms": 40.283,
+   "p90_ms": 61.067,
+   "max_ms": 94.451,
+   "n": 50
+  },
+  "highest_id": 3103,
+  "lowest_id": 3044,
+  "statements_per_edit_with_the_fill": 11.0,
+  "dead_rows": {
+   "n_dead_tup": 6146,
+   "n_tup_ins": 3103,
+   "n_tup_upd": 3103,
+   "n_tup_hot_upd": 0,
+   "n_tup_del": 3043
+  },
+  "wal_bytes_per_edit": 476276,
+  "ix_vfs_chunks_embedding_bytes": 1015808,
+  "vfs_chunks_bytes": 15171584
+ }
+}

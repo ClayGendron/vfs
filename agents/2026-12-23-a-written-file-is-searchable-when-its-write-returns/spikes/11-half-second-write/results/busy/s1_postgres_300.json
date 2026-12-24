@@ -1,0 +1,87 @@
+{
+ "engine": "postgres",
+ "round_trip_ms": 0.0,
+ "load_before": [
+  6.71826171875,
+  7.97119140625,
+  7.50244140625
+ ],
+ "cases": {
+  "today | new x300": {
+   "total": {
+    "n": 15,
+    "p50": 204.11,
+    "p95": 275.19,
+    "max": 275.19
+   },
+   "phase_p50_ms": {
+    "apply, all": 112.13,
+    "body rows": 22.35,
+    "commit": 1.51,
+    "hash the body": 8.87,
+    "history row": 11.07,
+    "open the transaction": 0.35,
+    "read the old row": 6.21,
+    "rest of the storage call": 15.39,
+    "rights": 28.22,
+    "router, policy, call log": 13.32,
+    "storage call": 190.78
+   },
+   "counts": {
+    "statements": 17,
+    "control_statements": 6,
+    "rows_written": 3235,
+    "executemany_rows": {
+     "INSERT INTO vfs_entries": 339
+    }
+   },
+   "index_rows": {},
+   "load": 6.6
+  },
+  "index rows | new x300": {
+   "total": {
+    "n": 15,
+    "p50": 920.25,
+    "p95": 1108.39,
+    "max": 1108.39
+   },
+   "phase_p50_ms": {
+    "apply, all": 169.78,
+    "body rows": 20.52,
+    "commit": 1.8,
+    "cpu gate": 16.36,
+    "cpu signature": 1.97,
+    "cpu split": 1.1,
+    "cpu words": 210.41,
+    "derive before": 683.32,
+    "hash the body": 7.14,
+    "history row": 10.41,
+    "index rows": 62.48,
+    "open the transaction": 0.39,
+    "read the old row": 4.31,
+    "rest of the storage call": 15.83,
+    "rights": 18.64,
+    "router, policy, call log": 15.5,
+    "storage call": 219.39
+   },
+   "counts": {
+    "statements": 19,
+    "control_statements": 6,
+    "rows_written": 5440,
+    "executemany_rows": {
+     "INSERT INTO vfs_entries": 339
+    }
+   },
+   "index_rows": {
+    "chunks in": 1905,
+    "fresh": 300
+   },
+   "load": 6.0
+  }
+ },
+ "load_after": [
+  5.970703125,
+  7.69775390625,
+  7.423828125
+ ]
+}

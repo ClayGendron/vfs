@@ -1,0 +1,3451 @@
+{
+ "tiers": {
+  "100": {
+   "scan every body": {
+    "mix": {
+     "ms": 0.95,
+     "best_ms": 0.88,
+     "nominate_ms": 0.25,
+     "best_nominate_ms": 0.2,
+     "candidates": 100.0,
+     "wire_bytes": 2251787.0
+    },
+    "classes": {
+     "identifier": {
+      "ms": 1.169,
+      "best_ms": 1.091,
+      "nominate_ms": 0.306,
+      "best_nominate_ms": 0.202,
+      "candidates": 100,
+      "wire_bytes": 2251787
+     },
+     "word": {
+      "ms": 0.786,
+      "best_ms": 0.72,
+      "nominate_ms": 0.236,
+      "best_nominate_ms": 0.208,
+      "candidates": 100,
+      "wire_bytes": 2251787
+     },
+     "phrase": {
+      "ms": 0.963,
+      "best_ms": 0.857,
+      "nominate_ms": 0.215,
+      "best_nominate_ms": 0.193,
+      "candidates": 100,
+      "wire_bytes": 2251787
+     },
+     "insensitive": {
+      "ms": 0.893,
+      "best_ms": 0.852,
+      "nominate_ms": 0.202,
+      "best_nominate_ms": 0.195,
+      "candidates": 100,
+      "wire_bytes": 2251787
+     },
+     "regex": {
+      "ms": 0.852,
+      "best_ms": 0.742,
+      "nominate_ms": 0.219,
+      "best_nominate_ms": 0.193,
+      "candidates": 100,
+      "wire_bytes": 2251787
+     },
+     "short3": {
+      "ms": 0.653,
+      "best_ms": 0.628,
+      "nominate_ms": 0.213,
+      "best_nominate_ms": 0.209,
+      "candidates": 100,
+      "wire_bytes": 2251787
+     },
+     "short4": {
+      "ms": 0.754,
+      "best_ms": 0.719,
+      "nominate_ms": 0.217,
+      "best_nominate_ms": 0.21,
+      "candidates": 100,
+      "wire_bytes": 2251787
+     },
+     "common": {
+      "ms": 0.795,
+      "best_ms": 0.789,
+      "nominate_ms": 0.238,
+      "best_nominate_ms": 0.221,
+      "candidates": 100,
+      "wire_bytes": 2251787
+     },
+     "absent": {
+      "ms": 0.732,
+      "best_ms": 0.72,
+      "nominate_ms": 0.217,
+      "best_nominate_ms": 0.196,
+      "candidates": 100,
+      "wire_bytes": 2251787
+     }
+    }
+   },
+   "round one: pow2 2.5, k1": {
+    "mix": {
+     "ms": 0.34,
+     "best_ms": 0.3,
+     "nominate_ms": 0.18,
+     "best_nominate_ms": 0.16,
+     "candidates": 12.61,
+     "wire_bytes": 590372.24
+    },
+    "classes": {
+     "identifier": {
+      "ms": 0.261,
+      "best_ms": 0.216,
+      "nominate_ms": 0.179,
+      "best_nominate_ms": 0.147,
+      "candidates": 1.75,
+      "wire_bytes": 257315.5
+     },
+     "word": {
+      "ms": 0.484,
+      "best_ms": 0.438,
+      "nominate_ms": 0.208,
+      "best_nominate_ms": 0.199,
+      "candidates": 25.75,
+      "wire_bytes": 1179642.25
+     },
+     "phrase": {
+      "ms": 0.133,
+      "best_ms": 0.12,
+      "nominate_ms": 0.112,
+      "best_nominate_ms": 0.105,
+      "candidates": 4,
+      "wire_bytes": 72643.75
+     },
+     "insensitive": {
+      "ms": 0.379,
+      "best_ms": 0.302,
+      "nominate_ms": 0.173,
+      "best_nominate_ms": 0.156,
+      "candidates": 11,
+      "wire_bytes": 587135
+     },
+     "regex": {
+      "ms": 0.331,
+      "best_ms": 0.309,
+      "nominate_ms": 0.181,
+      "best_nominate_ms": 0.163,
+      "candidates": 12,
+      "wire_bytes": 638890.5
+     },
+     "short3": {
+      "ms": 0.605,
+      "best_ms": 0.564,
+      "nominate_ms": 0.283,
+      "best_nominate_ms": 0.249,
+      "candidates": 58,
+      "wire_bytes": 1644227.5
+     },
+     "short4": {
+      "ms": 0.664,
+      "best_ms": 0.622,
+      "nominate_ms": 0.274,
+      "best_nominate_ms": 0.255,
+      "candidates": 45.5,
+      "wire_bytes": 1669938.5
+     },
+     "common": {
+      "ms": 0.679,
+      "best_ms": 0.638,
+      "nominate_ms": 0.287,
+      "best_nominate_ms": 0.267,
+      "candidates": 49.25,
+      "wire_bytes": 1643416.25
+     },
+     "absent": {
+      "ms": 0.154,
+      "best_ms": 0.148,
+      "nominate_ms": 0.126,
+      "best_nominate_ms": 0.119,
+      "candidates": 0.75,
+      "wire_bytes": 133236.5
+     }
+    }
+   },
+   "fixed 4096, k1": {
+    "mix": {
+     "ms": 0.49,
+     "best_ms": 0.43,
+     "nominate_ms": 0.21,
+     "best_nominate_ms": 0.18,
+     "candidates": 15.86,
+     "wire_bytes": 1105625.57
+    },
+    "classes": {
+     "identifier": {
+      "ms": 0.464,
+      "best_ms": 0.412,
+      "nominate_ms": 0.217,
+      "best_nominate_ms": 0.171,
+      "candidates": 6.25,
+      "wire_bytes": 876380.25
+     },
+     "word": {
+      "ms": 0.531,
+      "best_ms": 0.497,
+      "nominate_ms": 0.218,
+      "best_nominate_ms": 0.208,
+      "candidates": 29.25,
+      "wire_bytes": 1556664.5
+     },
+     "phrase": {
+      "ms": 0.271,
+      "best_ms": 0.215,
+      "nominate_ms": 0.13,
+      "best_nominate_ms": 0.114,
+      "candidates": 6.5,
+      "wire_bytes": 476480.5
+     },
+     "insensitive": {
+      "ms": 0.518,
+      "best_ms": 0.389,
+      "nominate_ms": 0.197,
+      "best_nominate_ms": 0.17,
+      "candidates": 13.5,
+      "wire_bytes": 943290.25
+     },
+     "regex": {
+      "ms": 0.494,
+      "best_ms": 0.431,
+      "nominate_ms": 0.208,
+      "best_nominate_ms": 0.177,
+      "candidates": 15.5,
+      "wire_bytes": 1240157.25
+     },
+     "short3": {
+      "ms": 0.695,
+      "best_ms": 0.637,
+      "nominate_ms": 0.287,
+      "best_nominate_ms": 0.267,
+      "candidates": 60,
+      "wire_bytes": 2006708.5
+     },
+     "short4": {
+      "ms": 0.713,
+      "best_ms": 0.667,
+      "nominate_ms": 0.281,
+      "best_nominate_ms": 0.263,
+      "candidates": 44,
+      "wire_bytes": 1791340
+     },
+     "common": {
+      "ms": 0.717,
+      "best_ms": 0.66,
+      "nominate_ms": 0.296,
+      "best_nominate_ms": 0.286,
+      "candidates": 48.5,
+      "wire_bytes": 1770399.25
+     },
+     "absent": {
+      "ms": 0.368,
+      "best_ms": 0.34,
+      "nominate_ms": 0.151,
+      "best_nominate_ms": 0.142,
+      "candidates": 5.25,
+      "wire_bytes": 1021633.75
+     }
+    }
+   },
+   "fixed 8192, k1": {
+    "mix": {
+     "ms": 0.38,
+     "best_ms": 0.34,
+     "nominate_ms": 0.18,
+     "best_nominate_ms": 0.17,
+     "candidates": 12.47,
+     "wire_bytes": 775167.85
+    },
+    "classes": {
+     "identifier": {
+      "ms": 0.304,
+      "best_ms": 0.281,
+      "nominate_ms": 0.175,
+      "best_nominate_ms": 0.158,
+      "candidates": 2.5,
+      "wire_bytes": 461783.75
+     },
+     "word": {
+      "ms": 0.474,
+      "best_ms": 0.444,
+      "nominate_ms": 0.214,
+      "best_nominate_ms": 0.19,
+      "candidates": 23,
+      "wire_bytes": 1374970.75
+     },
+     "phrase": {
+      "ms": 0.16,
+      "best_ms": 0.14,
+      "nominate_ms": 0.121,
+      "best_nominate_ms": 0.112,
+      "candidates": 4.75,
+      "wire_bytes": 168695.5
+     },
+     "insensitive": {
+      "ms": 0.447,
+      "best_ms": 0.393,
+      "nominate_ms": 0.171,
+      "best_nominate_ms": 0.159,
+      "candidates": 11.75,
+      "wire_bytes": 866584
+     },
+     "regex": {
+      "ms": 0.412,
+      "best_ms": 0.34,
+      "nominate_ms": 0.184,
+      "best_nominate_ms": 0.159,
+      "candidates": 13,
+      "wire_bytes": 886375.75
+     },
+     "short3": {
+      "ms": 0.557,
+      "best_ms": 0.508,
+      "nominate_ms": 0.255,
+      "best_nominate_ms": 0.236,
+      "candidates": 52,
+      "wire_bytes": 1625177.5
+     },
+     "short4": {
+      "ms": 0.702,
+      "best_ms": 0.621,
+      "nominate_ms": 0.261,
+      "best_nominate_ms": 0.237,
+      "candidates": 41.5,
+      "wire_bytes": 1754817.75
+     },
+     "common": {
+      "ms": 0.651,
+      "best_ms": 0.61,
+      "nominate_ms": 0.272,
+      "best_nominate_ms": 0.263,
+      "candidates": 45.5,
+      "wire_bytes": 1649728.25
+     },
+     "absent": {
+      "ms": 0.235,
+      "best_ms": 0.22,
+      "nominate_ms": 0.156,
+      "best_nominate_ms": 0.147,
+      "candidates": 1.75,
+      "wire_bytes": 280971.25
+     }
+    }
+   },
+   "fixed 8192, k2": {
+    "mix": {
+     "ms": 0.37,
+     "best_ms": 0.33,
+     "nominate_ms": 0.18,
+     "best_nominate_ms": 0.16,
+     "candidates": 12.08,
+     "wire_bytes": 789122.35
+    },
+    "classes": {
+     "identifier": {
+      "ms": 0.299,
+      "best_ms": 0.259,
+      "nominate_ms": 0.179,
+      "best_nominate_ms": 0.147,
+      "candidates": 2.25,
+      "wire_bytes": 448056.5
+     },
+     "word": {
+      "ms": 0.496,
+      "best_ms": 0.454,
+      "nominate_ms": 0.198,
+      "best_nominate_ms": 0.182,
+      "candidates": 23.25,
+      "wire_bytes": 1463164.25
+     },
+     "phrase": {
+      "ms": 0.171,
+      "best_ms": 0.149,
+      "nominate_ms": 0.116,
+      "best_nominate_ms": 0.109,
+      "candidates": 4.75,
+      "wire_bytes": 249869.75
+     },
+     "insensitive": {
+      "ms": 0.414,
+      "best_ms": 0.349,
+      "nominate_ms": 0.18,
+      "best_nominate_ms": 0.156,
+      "candidates": 10.25,
+      "wire_bytes": 833924.5
+     },
+     "regex": {
+      "ms": 0.363,
+      "best_ms": 0.332,
+      "nominate_ms": 0.172,
+      "best_nominate_ms": 0.162,
+      "candidates": 11.75,
+      "wire_bytes": 795066.75
+     },
+     "short3": {
+      "ms": 0.6,
+      "best_ms": 0.536,
+      "nominate_ms": 0.253,
+      "best_nominate_ms": 0.232,
+      "candidates": 52.25,
+      "wire_bytes": 1809870.5
+     },
+     "short4": {
+      "ms": 0.674,
+      "best_ms": 0.634,
+      "nominate_ms": 0.248,
+      "best_nominate_ms": 0.241,
+      "candidates": 42.25,
+      "wire_bytes": 1869082.75
+     },
+     "common": {
+      "ms": 0.679,
+      "best_ms": 0.646,
+      "nominate_ms": 0.265,
+      "best_nominate_ms": 0.247,
+      "candidates": 45.25,
+      "wire_bytes": 1806945.25
+     },
+     "absent": {
+      "ms": 0.201,
+      "best_ms": 0.183,
+      "nominate_ms": 0.137,
+      "best_nominate_ms": 0.122,
+      "candidates": 1.75,
+      "wire_bytes": 343049.5
+     }
+    }
+   },
+   "4 bits, k3": {
+    "mix": {
+     "ms": 0.31,
+     "best_ms": 0.28,
+     "nominate_ms": 0.18,
+     "best_nominate_ms": 0.16,
+     "candidates": 11.61,
+     "wire_bytes": 578372.27
+    },
+    "classes": {
+     "identifier": {
+      "ms": 0.23,
+      "best_ms": 0.193,
+      "nominate_ms": 0.17,
+      "best_nominate_ms": 0.144,
+      "candidates": 1.5,
+      "wire_bytes": 218907.75
+     },
+     "word": {
+      "ms": 0.431,
+      "best_ms": 0.388,
+      "nominate_ms": 0.203,
+      "best_nominate_ms": 0.183,
+      "candidates": 20.75,
+      "wire_bytes": 1124839.5
+     },
+     "phrase": {
+      "ms": 0.13,
+      "best_ms": 0.115,
+      "nominate_ms": 0.114,
+      "best_nominate_ms": 0.101,
+      "candidates": 3.5,
+      "wire_bytes": 65665.25
+     },
+     "insensitive": {
+      "ms": 0.364,
+      "best_ms": 0.31,
+      "nominate_ms": 0.173,
+      "best_nominate_ms": 0.152,
+      "candidates": 9,
+      "wire_bytes": 630965
+     },
+     "regex": {
+      "ms": 0.301,
+      "best_ms": 0.27,
+      "nominate_ms": 0.163,
+      "best_nominate_ms": 0.148,
+      "candidates": 12,
+      "wire_bytes": 624575.5
+     },
+     "short3": {
+      "ms": 0.597,
+      "best_ms": 0.561,
+      "nominate_ms": 0.265,
+      "best_nominate_ms": 0.248,
+      "candidates": 57,
+      "wire_bytes": 1789633.5
+     },
+     "short4": {
+      "ms": 0.697,
+      "best_ms": 0.65,
+      "nominate_ms": 0.268,
+      "best_nominate_ms": 0.255,
+      "candidates": 45,
+      "wire_bytes": 1782797.5
+     },
+     "common": {
+      "ms": 0.651,
+      "best_ms": 0.612,
+      "nominate_ms": 0.278,
+      "best_nominate_ms": 0.259,
+      "candidates": 46.75,
+      "wire_bytes": 1616101.75
+     },
+     "absent": {
+      "ms": 0.15,
+      "best_ms": 0.14,
+      "nominate_ms": 0.121,
+      "best_nominate_ms": 0.111,
+      "candidates": 0.75,
+      "wire_bytes": 112567.75
+     }
+    }
+   },
+   "6 bits, k3": {
+    "mix": {
+     "ms": 0.29,
+     "best_ms": 0.27,
+     "nominate_ms": 0.17,
+     "best_nominate_ms": 0.16,
+     "candidates": 11.04,
+     "wire_bytes": 551965.05
+    },
+    "classes": {
+     "identifier": {
+      "ms": 0.203,
+      "best_ms": 0.177,
+      "nominate_ms": 0.157,
+      "best_nominate_ms": 0.141,
+      "candidates": 1.75,
+      "wire_bytes": 221505
+     },
+     "word": {
+      "ms": 0.411,
+      "best_ms": 0.382,
+      "nominate_ms": 0.189,
+      "best_nominate_ms": 0.181,
+      "candidates": 19.5,
+      "wire_bytes": 1108098.75
+     },
+     "phrase": {
+      "ms": 0.132,
+      "best_ms": 0.115,
+      "nominate_ms": 0.114,
+      "best_nominate_ms": 0.102,
+      "candidates": 3.25,
+      "wire_bytes": 55315
+     },
+     "insensitive": {
+      "ms": 0.311,
+      "best_ms": 0.29,
+      "nominate_ms": 0.164,
+      "best_nominate_ms": 0.151,
+      "candidates": 8.25,
+      "wire_bytes": 524314
+     },
+     "regex": {
+      "ms": 0.304,
+      "best_ms": 0.281,
+      "nominate_ms": 0.176,
+      "best_nominate_ms": 0.152,
+      "candidates": 11.5,
+      "wire_bytes": 620078.25
+     },
+     "short3": {
+      "ms": 0.546,
+      "best_ms": 0.522,
+      "nominate_ms": 0.258,
+      "best_nominate_ms": 0.246,
+      "candidates": 53.25,
+      "wire_bytes": 1492634.25
+     },
+     "short4": {
+      "ms": 0.653,
+      "best_ms": 0.605,
+      "nominate_ms": 0.263,
+      "best_nominate_ms": 0.251,
+      "candidates": 41.5,
+      "wire_bytes": 1654064
+     },
+     "common": {
+      "ms": 0.658,
+      "best_ms": 0.605,
+      "nominate_ms": 0.281,
+      "best_nominate_ms": 0.262,
+      "candidates": 45.25,
+      "wire_bytes": 1601240.75
+     },
+     "absent": {
+      "ms": 0.144,
+      "best_ms": 0.138,
+      "nominate_ms": 0.117,
+      "best_nominate_ms": 0.111,
+      "candidates": 0.5,
+      "wire_bytes": 109257.5
+     }
+    }
+   },
+   "8 bits, k3": {
+    "mix": {
+     "ms": 0.3,
+     "best_ms": 0.27,
+     "nominate_ms": 0.18,
+     "best_nominate_ms": 0.16,
+     "candidates": 10.7,
+     "wire_bytes": 546601.56
+    },
+    "classes": {
+     "identifier": {
+      "ms": 0.211,
+      "best_ms": 0.179,
+      "nominate_ms": 0.163,
+      "best_nominate_ms": 0.141,
+      "candidates": 1.5,
+      "wire_bytes": 218907.75
+     },
+     "word": {
+      "ms": 0.442,
+      "best_ms": 0.383,
+      "nominate_ms": 0.201,
+      "best_nominate_ms": 0.187,
+      "candidates": 19.5,
+      "wire_bytes": 1108098.75
+     },
+     "phrase": {
+      "ms": 0.131,
+      "best_ms": 0.118,
+      "nominate_ms": 0.114,
+      "best_nominate_ms": 0.106,
+      "candidates": 3.25,
+      "wire_bytes": 55315
+     },
+     "insensitive": {
+      "ms": 0.325,
+      "best_ms": 0.302,
+      "nominate_ms": 0.166,
+      "best_nominate_ms": 0.158,
+      "candidates": 8,
+      "wire_bytes": 519252.75
+     },
+     "regex": {
+      "ms": 0.325,
+      "best_ms": 0.277,
+      "nominate_ms": 0.173,
+      "best_nominate_ms": 0.159,
+      "candidates": 11.25,
+      "wire_bytes": 609373.5
+     },
+     "short3": {
+      "ms": 0.578,
+      "best_ms": 0.507,
+      "nominate_ms": 0.282,
+      "best_nominate_ms": 0.246,
+      "candidates": 50,
+      "wire_bytes": 1459479.5
+     },
+     "short4": {
+      "ms": 0.645,
+      "best_ms": 0.616,
+      "nominate_ms": 0.269,
+      "best_nominate_ms": 0.257,
+      "candidates": 40.75,
+      "wire_bytes": 1651500.25
+     },
+     "common": {
+      "ms": 0.645,
+      "best_ms": 0.608,
+      "nominate_ms": 0.288,
+      "best_nominate_ms": 0.265,
+      "candidates": 43.5,
+      "wire_bytes": 1574496
+     },
+     "absent": {
+      "ms": 0.152,
+      "best_ms": 0.146,
+      "nominate_ms": 0.125,
+      "best_nominate_ms": 0.12,
+      "candidates": 0.5,
+      "wire_bytes": 109257.5
+     }
+    }
+   }
+  },
+  "1000": {
+   "scan every body": {
+    "mix": {
+     "ms": 10.67,
+     "best_ms": 9.16,
+     "nominate_ms": 2.6,
+     "best_nominate_ms": 2.29,
+     "candidates": 1000.0,
+     "wire_bytes": 15218036.0
+    },
+    "classes": {
+     "identifier": {
+      "ms": 7.935,
+      "best_ms": 7.732,
+      "nominate_ms": 2.257,
+      "best_nominate_ms": 2.234,
+      "candidates": 1000,
+      "wire_bytes": 15218036
+     },
+     "word": {
+      "ms": 9.893,
+      "best_ms": 8.103,
+      "nominate_ms": 2.552,
+      "best_nominate_ms": 2.204,
+      "candidates": 1000,
+      "wire_bytes": 15218036
+     },
+     "phrase": {
+      "ms": 10.017,
+      "best_ms": 8.883,
+      "nominate_ms": 2.448,
+      "best_nominate_ms": 2.228,
+      "candidates": 1000,
+      "wire_bytes": 15218036
+     },
+     "insensitive": {
+      "ms": 14.605,
+      "best_ms": 12.896,
+      "nominate_ms": 2.604,
+      "best_nominate_ms": 2.253,
+      "candidates": 1000,
+      "wire_bytes": 15218036
+     },
+     "regex": {
+      "ms": 12.642,
+      "best_ms": 9.893,
+      "nominate_ms": 2.551,
+      "best_nominate_ms": 2.337,
+      "candidates": 1000,
+      "wire_bytes": 15218036
+     },
+     "short3": {
+      "ms": 8.827,
+      "best_ms": 8.248,
+      "nominate_ms": 3.236,
+      "best_nominate_ms": 2.257,
+      "candidates": 1000,
+      "wire_bytes": 15218036
+     },
+     "short4": {
+      "ms": 12.926,
+      "best_ms": 7.907,
+      "nominate_ms": 2.989,
+      "best_nominate_ms": 2.328,
+      "candidates": 1000,
+      "wire_bytes": 15218036
+     },
+     "common": {
+      "ms": 11.265,
+      "best_ms": 9.747,
+      "nominate_ms": 3.063,
+      "best_nominate_ms": 2.54,
+      "candidates": 1000,
+      "wire_bytes": 15218036
+     },
+     "absent": {
+      "ms": 13.832,
+      "best_ms": 11.421,
+      "nominate_ms": 3.746,
+      "best_nominate_ms": 2.463,
+      "candidates": 1000,
+      "wire_bytes": 15218036
+     }
+    }
+   },
+   "round one: pow2 2.5, k1": {
+    "mix": {
+     "ms": 3.9,
+     "best_ms": 3.28,
+     "nominate_ms": 2.2,
+     "best_nominate_ms": 1.88,
+     "candidates": 118.27,
+     "wire_bytes": 4195901.92
+    },
+    "classes": {
+     "identifier": {
+      "ms": 1.797,
+      "best_ms": 1.73,
+      "nominate_ms": 1.454,
+      "best_nominate_ms": 1.425,
+      "candidates": 9.75,
+      "wire_bytes": 1262229.5
+     },
+     "word": {
+      "ms": 5.127,
+      "best_ms": 4.455,
+      "nominate_ms": 2.406,
+      "best_nominate_ms": 2.035,
+      "candidates": 230.25,
+      "wire_bytes": 8703815
+     },
+     "phrase": {
+      "ms": 2.073,
+      "best_ms": 1.88,
+      "nominate_ms": 1.708,
+      "best_nominate_ms": 1.553,
+      "candidates": 40.5,
+      "wire_bytes": 1089432.75
+     },
+     "insensitive": {
+      "ms": 5.442,
+      "best_ms": 4.021,
+      "nominate_ms": 2.769,
+      "best_nominate_ms": 2.096,
+      "candidates": 102.75,
+      "wire_bytes": 4850801.75
+     },
+     "regex": {
+      "ms": 4.444,
+      "best_ms": 3.574,
+      "nominate_ms": 2.381,
+      "best_nominate_ms": 1.894,
+      "candidates": 117,
+      "wire_bytes": 5174168.25
+     },
+     "short3": {
+      "ms": 8.422,
+      "best_ms": 6.948,
+      "nominate_ms": 3.721,
+      "best_nominate_ms": 2.925,
+      "candidates": 594.25,
+      "wire_bytes": 11458151.75
+     },
+     "short4": {
+      "ms": 8.874,
+      "best_ms": 7.026,
+      "nominate_ms": 3.682,
+      "best_nominate_ms": 3.057,
+      "candidates": 435.25,
+      "wire_bytes": 10683277
+     },
+     "common": {
+      "ms": 9.467,
+      "best_ms": 8.044,
+      "nominate_ms": 4.019,
+      "best_nominate_ms": 3.34,
+      "candidates": 485.5,
+      "wire_bytes": 11653122.75
+     },
+     "absent": {
+      "ms": 2.563,
+      "best_ms": 2.152,
+      "nominate_ms": 2.135,
+      "best_nominate_ms": 1.753,
+      "candidates": 6.25,
+      "wire_bytes": 1073921
+     }
+    }
+   },
+   "fixed 4096, k1": {
+    "mix": {
+     "ms": 4.72,
+     "best_ms": 4.02,
+     "nominate_ms": 2.12,
+     "best_nominate_ms": 1.77,
+     "candidates": 142.25,
+     "wire_bytes": 6871333.44
+    },
+    "classes": {
+     "identifier": {
+      "ms": 2.967,
+      "best_ms": 2.69,
+      "nominate_ms": 1.419,
+      "best_nominate_ms": 1.314,
+      "candidates": 46,
+      "wire_bytes": 5145652.5
+     },
+     "word": {
+      "ms": 5.788,
+      "best_ms": 4.809,
+      "nominate_ms": 2.468,
+      "best_nominate_ms": 1.929,
+      "candidates": 257.5,
+      "wire_bytes": 10236882.25
+     },
+     "phrase": {
+      "ms": 3.051,
+      "best_ms": 2.773,
+      "nominate_ms": 1.613,
+      "best_nominate_ms": 1.418,
+      "candidates": 65,
+      "wire_bytes": 4218309.25
+     },
+     "insensitive": {
+      "ms": 5.457,
+      "best_ms": 4.603,
+      "nominate_ms": 2.562,
+      "best_nominate_ms": 2.045,
+      "candidates": 123.5,
+      "wire_bytes": 6393723.5
+     },
+     "regex": {
+      "ms": 5.382,
+      "best_ms": 4.55,
+      "nominate_ms": 2.244,
+      "best_nominate_ms": 1.826,
+      "candidates": 138.5,
+      "wire_bytes": 7352695
+     },
+     "short3": {
+      "ms": 10.011,
+      "best_ms": 8.166,
+      "nominate_ms": 3.394,
+      "best_nominate_ms": 3.019,
+      "candidates": 599.25,
+      "wire_bytes": 13396267.5
+     },
+     "short4": {
+      "ms": 8.265,
+      "best_ms": 6.765,
+      "nominate_ms": 3.465,
+      "best_nominate_ms": 2.815,
+      "candidates": 411.25,
+      "wire_bytes": 11326489
+     },
+     "common": {
+      "ms": 9.376,
+      "best_ms": 7.625,
+      "nominate_ms": 4.119,
+      "best_nominate_ms": 3.091,
+      "candidates": 480,
+      "wire_bytes": 12342968.75
+     },
+     "absent": {
+      "ms": 3.886,
+      "best_ms": 3.191,
+      "nominate_ms": 2.068,
+      "best_nominate_ms": 1.627,
+      "candidates": 34.5,
+      "wire_bytes": 4605917
+     }
+    }
+   },
+   "fixed 8192, k1": {
+    "mix": {
+     "ms": 4.11,
+     "best_ms": 3.46,
+     "nominate_ms": 2.12,
+     "best_nominate_ms": 1.82,
+     "candidates": 114.96,
+     "wire_bytes": 5189802.81
+    },
+    "classes": {
+     "identifier": {
+      "ms": 2.207,
+      "best_ms": 2.072,
+      "nominate_ms": 1.485,
+      "best_nominate_ms": 1.396,
+      "candidates": 15.5,
+      "wire_bytes": 2650922.25
+     },
+     "word": {
+      "ms": 5.556,
+      "best_ms": 4.291,
+      "nominate_ms": 2.45,
+      "best_nominate_ms": 1.947,
+      "candidates": 206.75,
+      "wire_bytes": 9211926.75
+     },
+     "phrase": {
+      "ms": 2.515,
+      "best_ms": 2.216,
+      "nominate_ms": 1.719,
+      "best_nominate_ms": 1.545,
+      "candidates": 49.25,
+      "wire_bytes": 2297321.25
+     },
+     "insensitive": {
+      "ms": 5.469,
+      "best_ms": 4.252,
+      "nominate_ms": 2.541,
+      "best_nominate_ms": 2.152,
+      "candidates": 109.75,
+      "wire_bytes": 5849794.5
+     },
+     "regex": {
+      "ms": 4.719,
+      "best_ms": 3.977,
+      "nominate_ms": 2.179,
+      "best_nominate_ms": 1.844,
+      "candidates": 121,
+      "wire_bytes": 6045708
+     },
+     "short3": {
+      "ms": 9.33,
+      "best_ms": 7.544,
+      "nominate_ms": 3.825,
+      "best_nominate_ms": 2.89,
+      "candidates": 518.5,
+      "wire_bytes": 11726112.5
+     },
+     "short4": {
+      "ms": 7.497,
+      "best_ms": 6.241,
+      "nominate_ms": 3.288,
+      "best_nominate_ms": 2.763,
+      "candidates": 386.5,
+      "wire_bytes": 10955712.75
+     },
+     "common": {
+      "ms": 9.026,
+      "best_ms": 7.404,
+      "nominate_ms": 3.785,
+      "best_nominate_ms": 2.983,
+      "candidates": 457.25,
+      "wire_bytes": 12053924.25
+     },
+     "absent": {
+      "ms": 2.791,
+      "best_ms": 2.448,
+      "nominate_ms": 2.066,
+      "best_nominate_ms": 1.691,
+      "candidates": 10.25,
+      "wire_bytes": 1990596.75
+     }
+    }
+   },
+   "fixed 8192, k2": {
+    "mix": {
+     "ms": 4.1,
+     "best_ms": 3.43,
+     "nominate_ms": 2.09,
+     "best_nominate_ms": 1.77,
+     "candidates": 113.08,
+     "wire_bytes": 5338628.96
+    },
+    "classes": {
+     "identifier": {
+      "ms": 2.244,
+      "best_ms": 2.046,
+      "nominate_ms": 1.501,
+      "best_nominate_ms": 1.406,
+      "candidates": 15.25,
+      "wire_bytes": 2686233
+     },
+     "word": {
+      "ms": 5.388,
+      "best_ms": 4.308,
+      "nominate_ms": 2.327,
+      "best_nominate_ms": 1.871,
+      "candidates": 200.5,
+      "wire_bytes": 9391508
+     },
+     "phrase": {
+      "ms": 2.621,
+      "best_ms": 2.347,
+      "nominate_ms": 1.699,
+      "best_nominate_ms": 1.488,
+      "candidates": 49,
+      "wire_bytes": 2836531
+     },
+     "insensitive": {
+      "ms": 5.239,
+      "best_ms": 4.126,
+      "nominate_ms": 2.483,
+      "best_nominate_ms": 1.948,
+      "candidates": 94.25,
+      "wire_bytes": 5608183.25
+     },
+     "regex": {
+      "ms": 4.193,
+      "best_ms": 3.663,
+      "nominate_ms": 2.084,
+      "best_nominate_ms": 1.808,
+      "candidates": 117.75,
+      "wire_bytes": 6153024
+     },
+     "short3": {
+      "ms": 8.254,
+      "best_ms": 7.286,
+      "nominate_ms": 3.702,
+      "best_nominate_ms": 2.926,
+      "candidates": 510.75,
+      "wire_bytes": 11983454.25
+     },
+     "short4": {
+      "ms": 9.262,
+      "best_ms": 6.836,
+      "nominate_ms": 3.579,
+      "best_nominate_ms": 2.572,
+      "candidates": 406.25,
+      "wire_bytes": 11628810.5
+     },
+     "common": {
+      "ms": 9.17,
+      "best_ms": 7.353,
+      "nominate_ms": 3.452,
+      "best_nominate_ms": 2.958,
+      "candidates": 451.25,
+      "wire_bytes": 12109070.75
+     },
+     "absent": {
+      "ms": 2.975,
+      "best_ms": 2.545,
+      "nominate_ms": 2.066,
+      "best_nominate_ms": 1.655,
+      "candidates": 15.5,
+      "wire_bytes": 2487232.25
+     }
+    }
+   },
+   "4 bits, k3": {
+    "mix": {
+     "ms": 3.7,
+     "best_ms": 3.16,
+     "nominate_ms": 2.19,
+     "best_nominate_ms": 1.84,
+     "candidates": 108.91,
+     "wire_bytes": 4049413.33
+    },
+    "classes": {
+     "identifier": {
+      "ms": 1.935,
+      "best_ms": 1.617,
+      "nominate_ms": 1.608,
+      "best_nominate_ms": 1.358,
+      "candidates": 8,
+      "wire_bytes": 1182126
+     },
+     "word": {
+      "ms": 4.97,
+      "best_ms": 4.109,
+      "nominate_ms": 2.371,
+      "best_nominate_ms": 1.989,
+      "candidates": 195,
+      "wire_bytes": 8358766.75
+     },
+     "phrase": {
+      "ms": 1.968,
+      "best_ms": 1.843,
+      "nominate_ms": 1.704,
+      "best_nominate_ms": 1.575,
+      "candidates": 37,
+      "wire_bytes": 915788.75
+     },
+     "insensitive": {
+      "ms": 4.31,
+      "best_ms": 3.617,
+      "nominate_ms": 2.443,
+      "best_nominate_ms": 1.992,
+      "candidates": 89.25,
+      "wire_bytes": 4448303.5
+     },
+     "regex": {
+      "ms": 4.037,
+      "best_ms": 3.65,
+      "nominate_ms": 2.184,
+      "best_nominate_ms": 2.016,
+      "candidates": 115.5,
+      "wire_bytes": 5005201
+     },
+     "short3": {
+      "ms": 8.386,
+      "best_ms": 7.829,
+      "nominate_ms": 3.637,
+      "best_nominate_ms": 3.168,
+      "candidates": 556,
+      "wire_bytes": 11488974.5
+     },
+     "short4": {
+      "ms": 9.249,
+      "best_ms": 6.923,
+      "nominate_ms": 4.159,
+      "best_nominate_ms": 2.749,
+      "candidates": 416.5,
+      "wire_bytes": 10900486.25
+     },
+     "common": {
+      "ms": 8.457,
+      "best_ms": 7.512,
+      "nominate_ms": 3.759,
+      "best_nominate_ms": 3.035,
+      "candidates": 456,
+      "wire_bytes": 11458189.75
+     },
+     "absent": {
+      "ms": 2.48,
+      "best_ms": 2.153,
+      "nominate_ms": 2.07,
+      "best_nominate_ms": 1.813,
+      "candidates": 4.25,
+      "wire_bytes": 1038770.5
+     }
+    }
+   },
+   "6 bits, k3": {
+    "mix": {
+     "ms": 3.65,
+     "best_ms": 3.11,
+     "nominate_ms": 2.15,
+     "best_nominate_ms": 1.82,
+     "candidates": 101.62,
+     "wire_bytes": 3889826.85
+    },
+    "classes": {
+     "identifier": {
+      "ms": 1.879,
+      "best_ms": 1.726,
+      "nominate_ms": 1.54,
+      "best_nominate_ms": 1.43,
+      "candidates": 8,
+      "wire_bytes": 1182111
+     },
+     "word": {
+      "ms": 4.79,
+      "best_ms": 4.122,
+      "nominate_ms": 2.336,
+      "best_nominate_ms": 1.936,
+      "candidates": 181.25,
+      "wire_bytes": 8136401.25
+     },
+     "phrase": {
+      "ms": 2.071,
+      "best_ms": 1.815,
+      "nominate_ms": 1.751,
+      "best_nominate_ms": 1.554,
+      "candidates": 36.75,
+      "wire_bytes": 897782
+     },
+     "insensitive": {
+      "ms": 4.282,
+      "best_ms": 3.411,
+      "nominate_ms": 2.548,
+      "best_nominate_ms": 1.993,
+      "candidates": 84,
+      "wire_bytes": 4251184.75
+     },
+     "regex": {
+      "ms": 3.912,
+      "best_ms": 3.486,
+      "nominate_ms": 2.224,
+      "best_nominate_ms": 1.934,
+      "candidates": 103.75,
+      "wire_bytes": 4705777.25
+     },
+     "short3": {
+      "ms": 8.379,
+      "best_ms": 7.253,
+      "nominate_ms": 3.812,
+      "best_nominate_ms": 2.956,
+      "candidates": 518,
+      "wire_bytes": 10762208.75
+     },
+     "short4": {
+      "ms": 8.236,
+      "best_ms": 7.154,
+      "nominate_ms": 3.466,
+      "best_nominate_ms": 2.794,
+      "candidates": 383.25,
+      "wire_bytes": 10421833
+     },
+     "common": {
+      "ms": 9.557,
+      "best_ms": 7.151,
+      "nominate_ms": 3.628,
+      "best_nominate_ms": 2.979,
+      "candidates": 439.5,
+      "wire_bytes": 11298246.75
+     },
+     "absent": {
+      "ms": 2.425,
+      "best_ms": 1.906,
+      "nominate_ms": 2.125,
+      "best_nominate_ms": 1.623,
+      "candidates": 2.75,
+      "wire_bytes": 803456.75
+     }
+    }
+   },
+   "8 bits, k3": {
+    "mix": {
+     "ms": 3.7,
+     "best_ms": 3.16,
+     "nominate_ms": 2.23,
+     "best_nominate_ms": 1.91,
+     "candidates": 99.4,
+     "wire_bytes": 3841132.21
+    },
+    "classes": {
+     "identifier": {
+      "ms": 2.052,
+      "best_ms": 1.83,
+      "nominate_ms": 1.603,
+      "best_nominate_ms": 1.537,
+      "candidates": 7.5,
+      "wire_bytes": 1172444.75
+     },
+     "word": {
+      "ms": 4.8,
+      "best_ms": 4.239,
+      "nominate_ms": 2.376,
+      "best_nominate_ms": 2.012,
+      "candidates": 178,
+      "wire_bytes": 8090404.75
+     },
+     "phrase": {
+      "ms": 2.086,
+      "best_ms": 1.931,
+      "nominate_ms": 1.803,
+      "best_nominate_ms": 1.688,
+      "candidates": 36.25,
+      "wire_bytes": 887081.5
+     },
+     "insensitive": {
+      "ms": 4.455,
+      "best_ms": 3.542,
+      "nominate_ms": 2.642,
+      "best_nominate_ms": 2.061,
+      "candidates": 82.25,
+      "wire_bytes": 4191089
+     },
+     "regex": {
+      "ms": 3.957,
+      "best_ms": 3.531,
+      "nominate_ms": 2.421,
+      "best_nominate_ms": 1.937,
+      "candidates": 98.75,
+      "wire_bytes": 4619800
+     },
+     "short3": {
+      "ms": 7.755,
+      "best_ms": 6.67,
+      "nominate_ms": 3.397,
+      "best_nominate_ms": 2.943,
+      "candidates": 503,
+      "wire_bytes": 10634242.75
+     },
+     "short4": {
+      "ms": 7.953,
+      "best_ms": 6.577,
+      "nominate_ms": 3.746,
+      "best_nominate_ms": 2.802,
+      "candidates": 378.25,
+      "wire_bytes": 10380799
+     },
+     "common": {
+      "ms": 9.389,
+      "best_ms": 7.23,
+      "nominate_ms": 3.658,
+      "best_nominate_ms": 3.138,
+      "candidates": 437.75,
+      "wire_bytes": 11293541.25
+     },
+     "absent": {
+      "ms": 2.448,
+      "best_ms": 2.015,
+      "nominate_ms": 2.187,
+      "best_nominate_ms": 1.77,
+      "candidates": 2.5,
+      "wire_bytes": 623659.75
+     }
+    }
+   }
+  },
+  "2500": {
+   "scan every body": {
+    "mix": {
+     "ms": 34.2,
+     "best_ms": 29.67,
+     "nominate_ms": 8.18,
+     "best_nominate_ms": 6.55,
+     "candidates": 2500.0,
+     "wire_bytes": 39782519.0
+    },
+    "classes": {
+     "identifier": {
+      "ms": 32.173,
+      "best_ms": 29.581,
+      "nominate_ms": 7.251,
+      "best_nominate_ms": 5.907,
+      "candidates": 2500,
+      "wire_bytes": 39782519
+     },
+     "word": {
+      "ms": 32.264,
+      "best_ms": 28.81,
+      "nominate_ms": 7.574,
+      "best_nominate_ms": 6.654,
+      "candidates": 2500,
+      "wire_bytes": 39782519
+     },
+     "phrase": {
+      "ms": 26.244,
+      "best_ms": 25.572,
+      "nominate_ms": 6.016,
+      "best_nominate_ms": 5.904,
+      "candidates": 2500,
+      "wire_bytes": 39782519
+     },
+     "insensitive": {
+      "ms": 43.04,
+      "best_ms": 34.565,
+      "nominate_ms": 8.88,
+      "best_nominate_ms": 8.043,
+      "candidates": 2500,
+      "wire_bytes": 39782519
+     },
+     "regex": {
+      "ms": 36.072,
+      "best_ms": 30.884,
+      "nominate_ms": 9.508,
+      "best_nominate_ms": 6.615,
+      "candidates": 2500,
+      "wire_bytes": 39782519
+     },
+     "short3": {
+      "ms": 33.676,
+      "best_ms": 29.295,
+      "nominate_ms": 11.26,
+      "best_nominate_ms": 7.196,
+      "candidates": 2500,
+      "wire_bytes": 39782519
+     },
+     "short4": {
+      "ms": 34.772,
+      "best_ms": 27.174,
+      "nominate_ms": 8.288,
+      "best_nominate_ms": 6.666,
+      "candidates": 2500,
+      "wire_bytes": 39782519
+     },
+     "common": {
+      "ms": 39.558,
+      "best_ms": 29.087,
+      "nominate_ms": 10.775,
+      "best_nominate_ms": 8.889,
+      "candidates": 2500,
+      "wire_bytes": 39782519
+     },
+     "absent": {
+      "ms": 34.794,
+      "best_ms": 28.561,
+      "nominate_ms": 9.0,
+      "best_nominate_ms": 6.142,
+      "candidates": 2500,
+      "wire_bytes": 39782519
+     }
+    }
+   },
+   "round one: pow2 2.5, k1": {
+    "mix": {
+     "ms": 12.99,
+     "best_ms": 11.18,
+     "nominate_ms": 7.01,
+     "best_nominate_ms": 5.79,
+     "candidates": 299.02,
+     "wire_bytes": 11326096.01
+    },
+    "classes": {
+     "identifier": {
+      "ms": 7.123,
+      "best_ms": 6.194,
+      "nominate_ms": 5.392,
+      "best_nominate_ms": 4.634,
+      "candidates": 21.75,
+      "wire_bytes": 3476576.25
+     },
+     "word": {
+      "ms": 17.752,
+      "best_ms": 15.888,
+      "nominate_ms": 6.859,
+      "best_nominate_ms": 5.995,
+      "candidates": 578,
+      "wire_bytes": 23508341.75
+     },
+     "phrase": {
+      "ms": 6.614,
+      "best_ms": 5.829,
+      "nominate_ms": 4.855,
+      "best_nominate_ms": 4.426,
+      "candidates": 100.75,
+      "wire_bytes": 3597321
+     },
+     "insensitive": {
+      "ms": 14.654,
+      "best_ms": 12.511,
+      "nominate_ms": 7.258,
+      "best_nominate_ms": 5.812,
+      "candidates": 256.75,
+      "wire_bytes": 13105952
+     },
+     "regex": {
+      "ms": 15.927,
+      "best_ms": 14.032,
+      "nominate_ms": 7.969,
+      "best_nominate_ms": 6.445,
+      "candidates": 309.5,
+      "wire_bytes": 14416742.25
+     },
+     "short3": {
+      "ms": 29.89,
+      "best_ms": 25.117,
+      "nominate_ms": 12.045,
+      "best_nominate_ms": 10.599,
+      "candidates": 1500.75,
+      "wire_bytes": 30223197
+     },
+     "short4": {
+      "ms": 27.121,
+      "best_ms": 22.932,
+      "nominate_ms": 12.125,
+      "best_nominate_ms": 9.488,
+      "candidates": 1092.75,
+      "wire_bytes": 27991150.5
+     },
+     "common": {
+      "ms": 28.44,
+      "best_ms": 23.072,
+      "nominate_ms": 12.127,
+      "best_nominate_ms": 8.837,
+      "candidates": 1229.75,
+      "wire_bytes": 30278319.5
+     },
+     "absent": {
+      "ms": 8.098,
+      "best_ms": 6.486,
+      "nominate_ms": 6.463,
+      "best_nominate_ms": 5.154,
+      "candidates": 14,
+      "wire_bytes": 2391195.5
+     }
+    }
+   },
+   "fixed 4096, k1": {
+    "mix": {
+     "ms": 16.13,
+     "best_ms": 13.7,
+     "nominate_ms": 6.5,
+     "best_nominate_ms": 5.48,
+     "candidates": 359.06,
+     "wire_bytes": 18385492.16
+    },
+    "classes": {
+     "identifier": {
+      "ms": 11.232,
+      "best_ms": 9.708,
+      "nominate_ms": 4.647,
+      "best_nominate_ms": 4.201,
+      "candidates": 111.5,
+      "wire_bytes": 13926546.25
+     },
+     "word": {
+      "ms": 19.955,
+      "best_ms": 17.136,
+      "nominate_ms": 7.726,
+      "best_nominate_ms": 6.07,
+      "candidates": 647,
+      "wire_bytes": 26848830
+     },
+     "phrase": {
+      "ms": 9.272,
+      "best_ms": 8.189,
+      "nominate_ms": 4.655,
+      "best_nominate_ms": 4.133,
+      "candidates": 158.75,
+      "wire_bytes": 10659875.5
+     },
+     "insensitive": {
+      "ms": 17.561,
+      "best_ms": 15.079,
+      "nominate_ms": 6.703,
+      "best_nominate_ms": 5.691,
+      "candidates": 311.75,
+      "wire_bytes": 17636391
+     },
+     "regex": {
+      "ms": 19.061,
+      "best_ms": 16.019,
+      "nominate_ms": 7.513,
+      "best_nominate_ms": 6.114,
+      "candidates": 365,
+      "wire_bytes": 20093738.75
+     },
+     "short3": {
+      "ms": 32.316,
+      "best_ms": 27.827,
+      "nominate_ms": 12.032,
+      "best_nominate_ms": 10.809,
+      "candidates": 1518.25,
+      "wire_bytes": 34655954.25
+     },
+     "short4": {
+      "ms": 29.39,
+      "best_ms": 22.4,
+      "nominate_ms": 10.781,
+      "best_nominate_ms": 8.082,
+      "candidates": 1033,
+      "wire_bytes": 29640764.5
+     },
+     "common": {
+      "ms": 28.87,
+      "best_ms": 23.865,
+      "nominate_ms": 11.525,
+      "best_nominate_ms": 9.249,
+      "candidates": 1218.75,
+      "wire_bytes": 32496305
+     },
+     "absent": {
+      "ms": 11.327,
+      "best_ms": 10.441,
+      "nominate_ms": 5.317,
+      "best_nominate_ms": 4.706,
+      "candidates": 80.75,
+      "wire_bytes": 12424758.5
+     }
+    }
+   },
+   "fixed 8192, k1": {
+    "mix": {
+     "ms": 14.41,
+     "best_ms": 12.06,
+     "nominate_ms": 7.2,
+     "best_nominate_ms": 5.84,
+     "candidates": 290.47,
+     "wire_bytes": 13866714.57
+    },
+    "classes": {
+     "identifier": {
+      "ms": 8.729,
+      "best_ms": 7.648,
+      "nominate_ms": 5.554,
+      "best_nominate_ms": 4.786,
+      "candidates": 36.75,
+      "wire_bytes": 7054977.5
+     },
+     "word": {
+      "ms": 17.904,
+      "best_ms": 15.412,
+      "nominate_ms": 7.276,
+      "best_nominate_ms": 6.149,
+      "candidates": 516.25,
+      "wire_bytes": 24392979.75
+     },
+     "phrase": {
+      "ms": 8.751,
+      "best_ms": 7.119,
+      "nominate_ms": 5.442,
+      "best_nominate_ms": 4.828,
+      "candidates": 123.5,
+      "wire_bytes": 6133478.75
+     },
+     "insensitive": {
+      "ms": 16.798,
+      "best_ms": 14.052,
+      "nominate_ms": 7.255,
+      "best_nominate_ms": 5.939,
+      "candidates": 274,
+      "wire_bytes": 15663484.25
+     },
+     "regex": {
+      "ms": 17.084,
+      "best_ms": 14.284,
+      "nominate_ms": 7.516,
+      "best_nominate_ms": 6.155,
+      "candidates": 318,
+      "wire_bytes": 16614407.75
+     },
+     "short3": {
+      "ms": 27.026,
+      "best_ms": 21.495,
+      "nominate_ms": 11.392,
+      "best_nominate_ms": 8.393,
+      "candidates": 1302.5,
+      "wire_bytes": 30657493
+     },
+     "short4": {
+      "ms": 30.647,
+      "best_ms": 21.13,
+      "nominate_ms": 13.611,
+      "best_nominate_ms": 8.167,
+      "candidates": 970.5,
+      "wire_bytes": 28394484
+     },
+     "common": {
+      "ms": 28.325,
+      "best_ms": 25.145,
+      "nominate_ms": 13.199,
+      "best_nominate_ms": 9.994,
+      "candidates": 1161.75,
+      "wire_bytes": 31491230.5
+     },
+     "absent": {
+      "ms": 9.951,
+      "best_ms": 8.651,
+      "nominate_ms": 6.567,
+      "best_nominate_ms": 5.643,
+      "candidates": 24.75,
+      "wire_bytes": 5865785.5
+     }
+    }
+   },
+   "fixed 8192, k2": {
+    "mix": {
+     "ms": 13.55,
+     "best_ms": 11.91,
+     "nominate_ms": 6.77,
+     "best_nominate_ms": 5.6,
+     "candidates": 284.19,
+     "wire_bytes": 14110444.12
+    },
+    "classes": {
+     "identifier": {
+      "ms": 7.723,
+      "best_ms": 7.216,
+      "nominate_ms": 4.936,
+      "best_nominate_ms": 4.475,
+      "candidates": 32.5,
+      "wire_bytes": 6713105.25
+     },
+     "word": {
+      "ms": 16.84,
+      "best_ms": 16.035,
+      "nominate_ms": 6.993,
+      "best_nominate_ms": 6.006,
+      "candidates": 511.25,
+      "wire_bytes": 24742442
+     },
+     "phrase": {
+      "ms": 8.866,
+      "best_ms": 7.854,
+      "nominate_ms": 5.467,
+      "best_nominate_ms": 4.637,
+      "candidates": 118,
+      "wire_bytes": 7834610.75
+     },
+     "insensitive": {
+      "ms": 15.876,
+      "best_ms": 13.488,
+      "nominate_ms": 7.123,
+      "best_nominate_ms": 5.964,
+      "candidates": 233.5,
+      "wire_bytes": 14650553
+     },
+     "regex": {
+      "ms": 17.061,
+      "best_ms": 14.114,
+      "nominate_ms": 8.224,
+      "best_nominate_ms": 5.96,
+      "candidates": 306.5,
+      "wire_bytes": 16897938.25
+     },
+     "short3": {
+      "ms": 27.182,
+      "best_ms": 21.766,
+      "nominate_ms": 10.747,
+      "best_nominate_ms": 8.012,
+      "candidates": 1280.25,
+      "wire_bytes": 31159221
+     },
+     "short4": {
+      "ms": 25.905,
+      "best_ms": 21.462,
+      "nominate_ms": 10.058,
+      "best_nominate_ms": 7.582,
+      "candidates": 1019,
+      "wire_bytes": 30364772.75
+     },
+     "common": {
+      "ms": 26.543,
+      "best_ms": 23.591,
+      "nominate_ms": 11.482,
+      "best_nominate_ms": 9.176,
+      "candidates": 1144.75,
+      "wire_bytes": 31478328
+     },
+     "absent": {
+      "ms": 9.99,
+      "best_ms": 8.987,
+      "nominate_ms": 6.336,
+      "best_nominate_ms": 5.707,
+      "candidates": 37.5,
+      "wire_bytes": 7584999.5
+     }
+    }
+   },
+   "4 bits, k3": {
+    "mix": {
+     "ms": 12.4,
+     "best_ms": 10.53,
+     "nominate_ms": 7.01,
+     "best_nominate_ms": 5.79,
+     "candidates": 273.62,
+     "wire_bytes": 10832313.03
+    },
+    "classes": {
+     "identifier": {
+      "ms": 7.197,
+      "best_ms": 6.175,
+      "nominate_ms": 5.583,
+      "best_nominate_ms": 4.791,
+      "candidates": 18,
+      "wire_bytes": 3497876
+     },
+     "word": {
+      "ms": 16.772,
+      "best_ms": 15.026,
+      "nominate_ms": 7.274,
+      "best_nominate_ms": 6.327,
+      "candidates": 492.25,
+      "wire_bytes": 22193017.5
+     },
+     "phrase": {
+      "ms": 6.957,
+      "best_ms": 6.116,
+      "nominate_ms": 5.228,
+      "best_nominate_ms": 4.808,
+      "candidates": 95,
+      "wire_bytes": 3408293.75
+     },
+     "insensitive": {
+      "ms": 14.45,
+      "best_ms": 11.058,
+      "nominate_ms": 7.092,
+      "best_nominate_ms": 5.638,
+      "candidates": 223.5,
+      "wire_bytes": 12236094.75
+     },
+     "regex": {
+      "ms": 14.033,
+      "best_ms": 12.767,
+      "nominate_ms": 7.729,
+      "best_nominate_ms": 6.255,
+      "candidates": 296,
+      "wire_bytes": 13322519.25
+     },
+     "short3": {
+      "ms": 27.071,
+      "best_ms": 23.296,
+      "nominate_ms": 10.835,
+      "best_nominate_ms": 9.147,
+      "candidates": 1389.5,
+      "wire_bytes": 29649326.75
+     },
+     "short4": {
+      "ms": 26.074,
+      "best_ms": 20.147,
+      "nominate_ms": 11.701,
+      "best_nominate_ms": 8.197,
+      "candidates": 1037.25,
+      "wire_bytes": 28290233
+     },
+     "common": {
+      "ms": 25.801,
+      "best_ms": 21.979,
+      "nominate_ms": 10.441,
+      "best_nominate_ms": 8.837,
+      "candidates": 1151.5,
+      "wire_bytes": 29936945.75
+     },
+     "absent": {
+      "ms": 8.566,
+      "best_ms": 6.634,
+      "nominate_ms": 7.065,
+      "best_nominate_ms": 5.41,
+      "candidates": 7.5,
+      "wire_bytes": 1541349.5
+     }
+    }
+   },
+   "6 bits, k3": {
+    "mix": {
+     "ms": 12.4,
+     "best_ms": 10.59,
+     "nominate_ms": 7.22,
+     "best_nominate_ms": 5.95,
+     "candidates": 253.97,
+     "wire_bytes": 10384498.93
+    },
+    "classes": {
+     "identifier": {
+      "ms": 7.573,
+      "best_ms": 6.312,
+      "nominate_ms": 5.978,
+      "best_nominate_ms": 4.945,
+      "candidates": 15.5,
+      "wire_bytes": 3178104.75
+     },
+     "word": {
+      "ms": 15.988,
+      "best_ms": 14.804,
+      "nominate_ms": 7.223,
+      "best_nominate_ms": 6.504,
+      "candidates": 451.5,
+      "wire_bytes": 21560152.75
+     },
+     "phrase": {
+      "ms": 7.601,
+      "best_ms": 6.212,
+      "nominate_ms": 6.0,
+      "best_nominate_ms": 5.062,
+      "candidates": 92,
+      "wire_bytes": 3191098.25
+     },
+     "insensitive": {
+      "ms": 14.576,
+      "best_ms": 12.363,
+      "nominate_ms": 7.183,
+      "best_nominate_ms": 5.829,
+      "candidates": 208.25,
+      "wire_bytes": 11833685.5
+     },
+     "regex": {
+      "ms": 13.738,
+      "best_ms": 12.354,
+      "nominate_ms": 7.652,
+      "best_nominate_ms": 6.476,
+      "candidates": 264.5,
+      "wire_bytes": 12619460.5
+     },
+     "short3": {
+      "ms": 28.14,
+      "best_ms": 23.457,
+      "nominate_ms": 12.399,
+      "best_nominate_ms": 10.338,
+      "candidates": 1299.5,
+      "wire_bytes": 28143126.5
+     },
+     "short4": {
+      "ms": 25.21,
+      "best_ms": 19.564,
+      "nominate_ms": 11.387,
+      "best_nominate_ms": 7.377,
+      "candidates": 964.5,
+      "wire_bytes": 27440196.75
+     },
+     "common": {
+      "ms": 26.381,
+      "best_ms": 22.051,
+      "nominate_ms": 11.66,
+      "best_nominate_ms": 8.984,
+      "candidates": 1113,
+      "wire_bytes": 29458533
+     },
+     "absent": {
+      "ms": 7.553,
+      "best_ms": 6.494,
+      "nominate_ms": 6.329,
+      "best_nominate_ms": 5.679,
+      "candidates": 4.75,
+      "wire_bytes": 1554791
+     }
+    }
+   },
+   "8 bits, k3": {
+    "mix": {
+     "ms": 12.92,
+     "best_ms": 10.72,
+     "nominate_ms": 7.7,
+     "best_nominate_ms": 6.29,
+     "candidates": 249.04,
+     "wire_bytes": 10262198.12
+    },
+    "classes": {
+     "identifier": {
+      "ms": 8.017,
+      "best_ms": 6.408,
+      "nominate_ms": 6.439,
+      "best_nominate_ms": 5.244,
+      "candidates": 15,
+      "wire_bytes": 3168438.5
+     },
+     "word": {
+      "ms": 16.469,
+      "best_ms": 15.21,
+      "nominate_ms": 7.389,
+      "best_nominate_ms": 6.728,
+      "candidates": 443.25,
+      "wire_bytes": 21414409.5
+     },
+     "phrase": {
+      "ms": 7.96,
+      "best_ms": 6.29,
+      "nominate_ms": 6.361,
+      "best_nominate_ms": 5.053,
+      "candidates": 91,
+      "wire_bytes": 3172057.25
+     },
+     "insensitive": {
+      "ms": 14.223,
+      "best_ms": 12.255,
+      "nominate_ms": 7.331,
+      "best_nominate_ms": 6.401,
+      "candidates": 203,
+      "wire_bytes": 11718626
+     },
+     "regex": {
+      "ms": 14.561,
+      "best_ms": 11.955,
+      "nominate_ms": 8.38,
+      "best_nominate_ms": 6.7,
+      "candidates": 257.75,
+      "wire_bytes": 12471018.75
+     },
+     "short3": {
+      "ms": 28.678,
+      "best_ms": 24.991,
+      "nominate_ms": 13.444,
+      "best_nominate_ms": 10.816,
+      "candidates": 1261.5,
+      "wire_bytes": 27789311
+     },
+     "short4": {
+      "ms": 25.271,
+      "best_ms": 20.569,
+      "nominate_ms": 11.468,
+      "best_nominate_ms": 8.159,
+      "candidates": 947.25,
+      "wire_bytes": 27217404.25
+     },
+     "common": {
+      "ms": 29.657,
+      "best_ms": 23.082,
+      "nominate_ms": 13.219,
+      "best_nominate_ms": 10.23,
+      "candidates": 1103,
+      "wire_bytes": 29392796.75
+     },
+     "absent": {
+      "ms": 7.633,
+      "best_ms": 6.355,
+      "nominate_ms": 6.698,
+      "best_nominate_ms": 5.801,
+      "candidates": 4,
+      "wire_bytes": 997588.25
+     }
+    }
+   }
+  },
+  "10000": {
+   "scan every body": {
+    "mix": {
+     "ms": 175.95,
+     "best_ms": 175.95,
+     "nominate_ms": 35.64,
+     "best_nominate_ms": 35.64,
+     "candidates": 10000.0,
+     "wire_bytes": 154127346.0
+    },
+    "classes": {
+     "identifier": {
+      "ms": 184.915,
+      "best_ms": 184.915,
+      "nominate_ms": 28.91,
+      "best_nominate_ms": 28.91,
+      "candidates": 10000,
+      "wire_bytes": 154127346
+     },
+     "word": {
+      "ms": 164.541,
+      "best_ms": 164.541,
+      "nominate_ms": 26.926,
+      "best_nominate_ms": 26.926,
+      "candidates": 10000,
+      "wire_bytes": 154127346
+     },
+     "phrase": {
+      "ms": 150.137,
+      "best_ms": 150.137,
+      "nominate_ms": 42.96,
+      "best_nominate_ms": 42.96,
+      "candidates": 10000,
+      "wire_bytes": 154127346
+     },
+     "insensitive": {
+      "ms": 212.031,
+      "best_ms": 212.031,
+      "nominate_ms": 47.953,
+      "best_nominate_ms": 47.953,
+      "candidates": 10000,
+      "wire_bytes": 154127346
+     },
+     "regex": {
+      "ms": 141.407,
+      "best_ms": 141.407,
+      "nominate_ms": 41.933,
+      "best_nominate_ms": 41.933,
+      "candidates": 10000,
+      "wire_bytes": 154127346
+     },
+     "short3": {
+      "ms": 161.739,
+      "best_ms": 161.739,
+      "nominate_ms": 50.097,
+      "best_nominate_ms": 50.097,
+      "candidates": 10000,
+      "wire_bytes": 154127346
+     },
+     "short4": {
+      "ms": 251.009,
+      "best_ms": 251.009,
+      "nominate_ms": 48.909,
+      "best_nominate_ms": 48.909,
+      "candidates": 10000,
+      "wire_bytes": 154127346
+     },
+     "common": {
+      "ms": 174.296,
+      "best_ms": 174.296,
+      "nominate_ms": 31.204,
+      "best_nominate_ms": 31.204,
+      "candidates": 10000,
+      "wire_bytes": 154127346
+     },
+     "absent": {
+      "ms": 162.759,
+      "best_ms": 162.759,
+      "nominate_ms": 30.818,
+      "best_nominate_ms": 30.818,
+      "candidates": 10000,
+      "wire_bytes": 154127346
+     }
+    }
+   },
+   "round one: pow2 2.5, k1": {
+    "mix": {
+     "ms": 52.28,
+     "best_ms": 46.25,
+     "nominate_ms": 26.82,
+     "best_nominate_ms": 23.36,
+     "candidates": 1196.83,
+     "wire_bytes": 42444728.03
+    },
+    "classes": {
+     "identifier": {
+      "ms": 22.931,
+      "best_ms": 21.36,
+      "nominate_ms": 18.224,
+      "best_nominate_ms": 15.846,
+      "candidates": 83.5,
+      "wire_bytes": 11898072.75
+     },
+     "word": {
+      "ms": 73.967,
+      "best_ms": 67.302,
+      "nominate_ms": 30.342,
+      "best_nominate_ms": 26.121,
+      "candidates": 2286,
+      "wire_bytes": 88797098.25
+     },
+     "phrase": {
+      "ms": 28.214,
+      "best_ms": 25.614,
+      "nominate_ms": 21.675,
+      "best_nominate_ms": 19.742,
+      "candidates": 420.25,
+      "wire_bytes": 11320286.5
+     },
+     "insensitive": {
+      "ms": 68.065,
+      "best_ms": 57.915,
+      "nominate_ms": 30.99,
+      "best_nominate_ms": 27.179,
+      "candidates": 1024.25,
+      "wire_bytes": 50495881
+     },
+     "regex": {
+      "ms": 64.653,
+      "best_ms": 61.084,
+      "nominate_ms": 30.62,
+      "best_nominate_ms": 28.995,
+      "candidates": 1238.75,
+      "wire_bytes": 53820218.25
+     },
+     "short3": {
+      "ms": 121.914,
+      "best_ms": 109.335,
+      "nominate_ms": 48.072,
+      "best_nominate_ms": 40.939,
+      "candidates": 5978.75,
+      "wire_bytes": 115729278.5
+     },
+     "short4": {
+      "ms": 110.763,
+      "best_ms": 90.013,
+      "nominate_ms": 41.452,
+      "best_nominate_ms": 33.113,
+      "candidates": 4423.5,
+      "wire_bytes": 108098988
+     },
+     "common": {
+      "ms": 130.561,
+      "best_ms": 100.918,
+      "nominate_ms": 51.684,
+      "best_nominate_ms": 37.759,
+      "candidates": 4937.25,
+      "wire_bytes": 117701172.25
+     },
+     "absent": {
+      "ms": 28.692,
+      "best_ms": 26.08,
+      "nominate_ms": 21.914,
+      "best_nominate_ms": 20.179,
+      "candidates": 59.5,
+      "wire_bytes": 8643138
+     }
+    }
+   },
+   "fixed 4096, k1": {
+    "mix": {
+     "ms": 62.2,
+     "best_ms": 54.76,
+     "nominate_ms": 25.62,
+     "best_nominate_ms": 21.31,
+     "candidates": 1436.47,
+     "wire_bytes": 67513313.25
+    },
+    "classes": {
+     "identifier": {
+      "ms": 37.975,
+      "best_ms": 34.182,
+      "nominate_ms": 17.547,
+      "best_nominate_ms": 15.213,
+      "candidates": 437,
+      "wire_bytes": 49086085
+     },
+     "word": {
+      "ms": 78.931,
+      "best_ms": 75.049,
+      "nominate_ms": 28.035,
+      "best_nominate_ms": 24.375,
+      "candidates": 2595,
+      "wire_bytes": 102231270.5
+     },
+     "phrase": {
+      "ms": 39.797,
+      "best_ms": 33.237,
+      "nominate_ms": 20.493,
+      "best_nominate_ms": 17.369,
+      "candidates": 635.5,
+      "wire_bytes": 35914259.5
+     },
+     "insensitive": {
+      "ms": 68.976,
+      "best_ms": 63.804,
+      "nominate_ms": 26.005,
+      "best_nominate_ms": 23.807,
+      "candidates": 1231.5,
+      "wire_bytes": 65676962.25
+     },
+     "regex": {
+      "ms": 73.316,
+      "best_ms": 63.702,
+      "nominate_ms": 31.848,
+      "best_nominate_ms": 24.67,
+      "candidates": 1459.5,
+      "wire_bytes": 74407148.5
+     },
+     "short3": {
+      "ms": 132.494,
+      "best_ms": 108.644,
+      "nominate_ms": 47.094,
+      "best_nominate_ms": 36.403,
+      "candidates": 6070,
+      "wire_bytes": 133638896
+     },
+     "short4": {
+      "ms": 106.973,
+      "best_ms": 90.503,
+      "nominate_ms": 35.799,
+      "best_nominate_ms": 30.87,
+      "candidates": 4191.25,
+      "wire_bytes": 113573230.5
+     },
+     "common": {
+      "ms": 131.798,
+      "best_ms": 106.927,
+      "nominate_ms": 46.208,
+      "best_nominate_ms": 33.544,
+      "candidates": 4890.25,
+      "wire_bytes": 124714875.5
+     },
+     "absent": {
+      "ms": 48.5,
+      "best_ms": 42.243,
+      "nominate_ms": 24.685,
+      "best_nominate_ms": 20.446,
+      "candidates": 330.5,
+      "wire_bytes": 42910262.5
+     }
+    }
+   },
+   "fixed 8192, k1": {
+    "mix": {
+     "ms": 57.63,
+     "best_ms": 52.03,
+     "nominate_ms": 27.42,
+     "best_nominate_ms": 24.83,
+     "candidates": 1162.35,
+     "wire_bytes": 50962947.7
+    },
+    "classes": {
+     "identifier": {
+      "ms": 30.238,
+      "best_ms": 28.882,
+      "nominate_ms": 19.538,
+      "best_nominate_ms": 18.147,
+      "candidates": 141.25,
+      "wire_bytes": 23627618
+     },
+     "word": {
+      "ms": 76.305,
+      "best_ms": 68.916,
+      "nominate_ms": 29.574,
+      "best_nominate_ms": 26.776,
+      "candidates": 2044.5,
+      "wire_bytes": 91668535
+     },
+     "phrase": {
+      "ms": 38.852,
+      "best_ms": 35.087,
+      "nominate_ms": 26.096,
+      "best_nominate_ms": 22.722,
+      "candidates": 516,
+      "wire_bytes": 23365850.75
+     },
+     "insensitive": {
+      "ms": 73.239,
+      "best_ms": 62.786,
+      "nominate_ms": 31.181,
+      "best_nominate_ms": 28.287,
+      "candidates": 1086.75,
+      "wire_bytes": 58803366.25
+     },
+     "regex": {
+      "ms": 68.586,
+      "best_ms": 64.942,
+      "nominate_ms": 30.861,
+      "best_nominate_ms": 29.296,
+      "candidates": 1269,
+      "wire_bytes": 60910137.5
+     },
+     "short3": {
+      "ms": 123.886,
+      "best_ms": 107.198,
+      "nominate_ms": 41.306,
+      "best_nominate_ms": 39.101,
+      "candidates": 5218.5,
+      "wire_bytes": 117188074.75
+     },
+     "short4": {
+      "ms": 103.529,
+      "best_ms": 93.941,
+      "nominate_ms": 37.998,
+      "best_nominate_ms": 33.394,
+      "candidates": 3921.5,
+      "wire_bytes": 108598544.75
+     },
+     "common": {
+      "ms": 135.416,
+      "best_ms": 108.224,
+      "nominate_ms": 48.9,
+      "best_nominate_ms": 37.852,
+      "candidates": 4675.5,
+      "wire_bytes": 121876548.5
+     },
+     "absent": {
+      "ms": 36.233,
+      "best_ms": 33.189,
+      "nominate_ms": 25.021,
+      "best_nominate_ms": 22.907,
+      "candidates": 107,
+      "wire_bytes": 19432296
+     }
+    }
+   },
+   "fixed 8192, k2": {
+    "mix": {
+     "ms": 58.14,
+     "best_ms": 50.13,
+     "nominate_ms": 28.82,
+     "best_nominate_ms": 24.6,
+     "candidates": 1141.81,
+     "wire_bytes": 51612151.12
+    },
+    "classes": {
+     "identifier": {
+      "ms": 30.594,
+      "best_ms": 27.409,
+      "nominate_ms": 20.991,
+      "best_nominate_ms": 18.922,
+      "candidates": 130.25,
+      "wire_bytes": 21527962.25
+     },
+     "word": {
+      "ms": 80.737,
+      "best_ms": 68.775,
+      "nominate_ms": 33.456,
+      "best_nominate_ms": 26.214,
+      "candidates": 2015.75,
+      "wire_bytes": 93873735
+     },
+     "phrase": {
+      "ms": 41.675,
+      "best_ms": 36.753,
+      "nominate_ms": 26.473,
+      "best_nominate_ms": 23.951,
+      "candidates": 505.25,
+      "wire_bytes": 28387620.5
+     },
+     "insensitive": {
+      "ms": 63.394,
+      "best_ms": 61.136,
+      "nominate_ms": 29.718,
+      "best_nominate_ms": 26.94,
+      "candidates": 952.5,
+      "wire_bytes": 55367345.75
+     },
+     "regex": {
+      "ms": 74.875,
+      "best_ms": 56.922,
+      "nominate_ms": 33.319,
+      "best_nominate_ms": 27.041,
+      "candidates": 1221.25,
+      "wire_bytes": 61518429.75
+     },
+     "short3": {
+      "ms": 119.43,
+      "best_ms": 111.972,
+      "nominate_ms": 47.772,
+      "best_nominate_ms": 42.336,
+      "candidates": 5152.25,
+      "wire_bytes": 119731532.75
+     },
+     "short4": {
+      "ms": 106.128,
+      "best_ms": 97.239,
+      "nominate_ms": 38.021,
+      "best_nominate_ms": 34.056,
+      "candidates": 4121.25,
+      "wire_bytes": 116642988.25
+     },
+     "common": {
+      "ms": 123.922,
+      "best_ms": 99.003,
+      "nominate_ms": 50.793,
+      "best_nominate_ms": 35.607,
+      "candidates": 4612,
+      "wire_bytes": 121478529.5
+     },
+     "absent": {
+      "ms": 38.341,
+      "best_ms": 35.976,
+      "nominate_ms": 24.738,
+      "best_nominate_ms": 22.688,
+      "candidates": 145.75,
+      "wire_bytes": 26542587.75
+     }
+    }
+   },
+   "4 bits, k3": {
+    "mix": {
+     "ms": 53.46,
+     "best_ms": 47.04,
+     "nominate_ms": 29.25,
+     "best_nominate_ms": 25.18,
+     "candidates": 1093.96,
+     "wire_bytes": 40398387.07
+    },
+    "classes": {
+     "identifier": {
+      "ms": 25.645,
+      "best_ms": 23.788,
+      "nominate_ms": 19.979,
+      "best_nominate_ms": 18.894,
+      "candidates": 66,
+      "wire_bytes": 11018530.75
+     },
+     "word": {
+      "ms": 74.352,
+      "best_ms": 68.003,
+      "nominate_ms": 32.65,
+      "best_nominate_ms": 26.549,
+      "candidates": 1945,
+      "wire_bytes": 83822712.25
+     },
+     "phrase": {
+      "ms": 33.225,
+      "best_ms": 27.63,
+      "nominate_ms": 27.098,
+      "best_nominate_ms": 21.419,
+      "candidates": 400.5,
+      "wire_bytes": 10498119.25
+     },
+     "insensitive": {
+      "ms": 64.558,
+      "best_ms": 57.291,
+      "nominate_ms": 33.473,
+      "best_nominate_ms": 26.395,
+      "candidates": 904,
+      "wire_bytes": 47518109.25
+     },
+     "regex": {
+      "ms": 64.603,
+      "best_ms": 58.289,
+      "nominate_ms": 34.016,
+      "best_nominate_ms": 29.854,
+      "candidates": 1169.25,
+      "wire_bytes": 50165407
+     },
+     "short3": {
+      "ms": 123.083,
+      "best_ms": 106.244,
+      "nominate_ms": 48.438,
+      "best_nominate_ms": 42.271,
+      "candidates": 5555.5,
+      "wire_bytes": 113246080.5
+     },
+     "short4": {
+      "ms": 111.385,
+      "best_ms": 91.459,
+      "nominate_ms": 39.595,
+      "best_nominate_ms": 35.793,
+      "candidates": 4172.75,
+      "wire_bytes": 108784903.5
+     },
+     "common": {
+      "ms": 128.221,
+      "best_ms": 102.531,
+      "nominate_ms": 51.273,
+      "best_nominate_ms": 38.231,
+      "candidates": 4651.25,
+      "wire_bytes": 116011674.75
+     },
+     "absent": {
+      "ms": 31.435,
+      "best_ms": 28.015,
+      "nominate_ms": 27.334,
+      "best_nominate_ms": 24.261,
+      "candidates": 35.5,
+      "wire_bytes": 6688748.75
+     }
+    }
+   },
+   "6 bits, k3": {
+    "mix": {
+     "ms": 55.09,
+     "best_ms": 48.53,
+     "nominate_ms": 31.11,
+     "best_nominate_ms": 26.77,
+     "candidates": 1022.41,
+     "wire_bytes": 38862527.68
+    },
+    "classes": {
+     "identifier": {
+      "ms": 28.003,
+      "best_ms": 24.589,
+      "nominate_ms": 23.562,
+      "best_nominate_ms": 19.917,
+      "candidates": 57,
+      "wire_bytes": 10199728.25
+     },
+     "word": {
+      "ms": 73.819,
+      "best_ms": 63.019,
+      "nominate_ms": 30.698,
+      "best_nominate_ms": 27.939,
+      "candidates": 1787,
+      "wire_bytes": 81694722.25
+     },
+     "phrase": {
+      "ms": 32.863,
+      "best_ms": 28.77,
+      "nominate_ms": 27.174,
+      "best_nominate_ms": 23.762,
+      "candidates": 390.5,
+      "wire_bytes": 9886246.25
+     },
+     "insensitive": {
+      "ms": 70.802,
+      "best_ms": 58.671,
+      "nominate_ms": 37.168,
+      "best_nominate_ms": 32.093,
+      "candidates": 842.25,
+      "wire_bytes": 45672494.5
+     },
+     "regex": {
+      "ms": 65.663,
+      "best_ms": 60.856,
+      "nominate_ms": 33.212,
+      "best_nominate_ms": 31.174,
+      "candidates": 1067,
+      "wire_bytes": 47648430
+     },
+     "short3": {
+      "ms": 116.319,
+      "best_ms": 111.038,
+      "nominate_ms": 49.626,
+      "best_nominate_ms": 42.969,
+      "candidates": 5202,
+      "wire_bytes": 108442803.5
+     },
+     "short4": {
+      "ms": 112.088,
+      "best_ms": 97.785,
+      "nominate_ms": 44.79,
+      "best_nominate_ms": 38.46,
+      "candidates": 3923.25,
+      "wire_bytes": 106216441.75
+     },
+     "common": {
+      "ms": 130.919,
+      "best_ms": 116.639,
+      "nominate_ms": 55.247,
+      "best_nominate_ms": 38.775,
+      "candidates": 4496.5,
+      "wire_bytes": 114304392
+     },
+     "absent": {
+      "ms": 32.03,
+      "best_ms": 27.123,
+      "nominate_ms": 28.332,
+      "best_nominate_ms": 23.382,
+      "candidates": 23.5,
+      "wire_bytes": 5873382
+     }
+    }
+   },
+   "8 bits, k3": {
+    "mix": {
+     "ms": 56.64,
+     "best_ms": 47.7,
+     "nominate_ms": 33.87,
+     "best_nominate_ms": 28.35,
+     "candidates": 1000.96,
+     "wire_bytes": 38372874.61
+    },
+    "classes": {
+     "identifier": {
+      "ms": 30.071,
+      "best_ms": 24.779,
+      "nominate_ms": 24.506,
+      "best_nominate_ms": 20.551,
+      "candidates": 56,
+      "wire_bytes": 10146889
+     },
+     "word": {
+      "ms": 76.334,
+      "best_ms": 65.867,
+      "nominate_ms": 34.474,
+      "best_nominate_ms": 30.211,
+      "candidates": 1745.5,
+      "wire_bytes": 80859988.5
+     },
+     "phrase": {
+      "ms": 35.566,
+      "best_ms": 31.044,
+      "nominate_ms": 30.054,
+      "best_nominate_ms": 25.662,
+      "candidates": 386.25,
+      "wire_bytes": 9728174.5
+     },
+     "insensitive": {
+      "ms": 62.873,
+      "best_ms": 60.121,
+      "nominate_ms": 34.239,
+      "best_nominate_ms": 32.785,
+      "candidates": 826.25,
+      "wire_bytes": 45370787.75
+     },
+     "regex": {
+      "ms": 73.143,
+      "best_ms": 54.049,
+      "nominate_ms": 44.105,
+      "best_nominate_ms": 32.056,
+      "candidates": 1031.25,
+      "wire_bytes": 46783521
+     },
+     "short3": {
+      "ms": 116.154,
+      "best_ms": 105.361,
+      "nominate_ms": 48.238,
+      "best_nominate_ms": 42.26,
+      "candidates": 5078,
+      "wire_bytes": 106888108.25
+     },
+     "short4": {
+      "ms": 109.358,
+      "best_ms": 94.281,
+      "nominate_ms": 48.948,
+      "best_nominate_ms": 39.977,
+      "candidates": 3848.25,
+      "wire_bytes": 105294538
+     },
+     "common": {
+      "ms": 128.63,
+      "best_ms": 113.875,
+      "nominate_ms": 53.713,
+      "best_nominate_ms": 49.424,
+      "candidates": 4448.75,
+      "wire_bytes": 113689334.75
+     },
+     "absent": {
+      "ms": 33.696,
+      "best_ms": 28.078,
+      "nominate_ms": 30.309,
+      "best_nominate_ms": 25.521,
+      "candidates": 19.5,
+      "wire_bytes": 4749718.75
+     }
+    }
+   }
+  },
+  "25000": {
+   "scan every body": {
+    "mix": {
+     "ms": 407.63,
+     "best_ms": 407.63,
+     "nominate_ms": 91.76,
+     "best_nominate_ms": 91.76,
+     "candidates": 25000.0,
+     "wire_bytes": 375667695.0
+    },
+    "classes": {
+     "identifier": {
+      "ms": 393.814,
+      "best_ms": 393.814,
+      "nominate_ms": 92.426,
+      "best_nominate_ms": 92.426,
+      "candidates": 25000,
+      "wire_bytes": 375667695
+     },
+     "word": {
+      "ms": 371.088,
+      "best_ms": 371.088,
+      "nominate_ms": 86.95,
+      "best_nominate_ms": 86.95,
+      "candidates": 25000,
+      "wire_bytes": 375667695
+     },
+     "phrase": {
+      "ms": 399.544,
+      "best_ms": 399.544,
+      "nominate_ms": 103.163,
+      "best_nominate_ms": 103.163,
+      "candidates": 25000,
+      "wire_bytes": 375667695
+     },
+     "insensitive": {
+      "ms": 542.787,
+      "best_ms": 542.787,
+      "nominate_ms": 87.766,
+      "best_nominate_ms": 87.766,
+      "candidates": 25000,
+      "wire_bytes": 375667695
+     },
+     "regex": {
+      "ms": 394.542,
+      "best_ms": 394.542,
+      "nominate_ms": 89.097,
+      "best_nominate_ms": 89.097,
+      "candidates": 25000,
+      "wire_bytes": 375667695
+     },
+     "short3": {
+      "ms": 458.42,
+      "best_ms": 458.42,
+      "nominate_ms": 124.494,
+      "best_nominate_ms": 124.494,
+      "candidates": 25000,
+      "wire_bytes": 375667695
+     },
+     "short4": {
+      "ms": 403.127,
+      "best_ms": 403.127,
+      "nominate_ms": 88.059,
+      "best_nominate_ms": 88.059,
+      "candidates": 25000,
+      "wire_bytes": 375667695
+     },
+     "common": {
+      "ms": 361.197,
+      "best_ms": 361.197,
+      "nominate_ms": 78.368,
+      "best_nominate_ms": 78.368,
+      "candidates": 25000,
+      "wire_bytes": 375667695
+     },
+     "absent": {
+      "ms": 399.82,
+      "best_ms": 399.82,
+      "nominate_ms": 96.666,
+      "best_nominate_ms": 96.666,
+      "candidates": 25000,
+      "wire_bytes": 375667695
+     }
+    }
+   },
+   "round one: pow2 2.5, k1": {
+    "mix": {
+     "ms": 132.2,
+     "best_ms": 118.31,
+     "nominate_ms": 66.76,
+     "best_nominate_ms": 60.96,
+     "candidates": 2962.79,
+     "wire_bytes": 99600853.61
+    },
+    "classes": {
+     "identifier": {
+      "ms": 64.65,
+      "best_ms": 59.648,
+      "nominate_ms": 49.511,
+      "best_nominate_ms": 46.494,
+      "candidates": 206,
+      "wire_bytes": 27753375.5
+     },
+     "word": {
+      "ms": 212.248,
+      "best_ms": 165.229,
+      "nominate_ms": 75.332,
+      "best_nominate_ms": 66.049,
+      "candidates": 5662.25,
+      "wire_bytes": 209956774.75
+     },
+     "phrase": {
+      "ms": 79.122,
+      "best_ms": 73.194,
+      "nominate_ms": 59.983,
+      "best_nominate_ms": 54.303,
+      "candidates": 1031.25,
+      "wire_bytes": 26338916
+     },
+     "insensitive": {
+      "ms": 144.613,
+      "best_ms": 131.512,
+      "nominate_ms": 66.459,
+      "best_nominate_ms": 61.836,
+      "candidates": 2521,
+      "wire_bytes": 117790220.75
+     },
+     "regex": {
+      "ms": 166.583,
+      "best_ms": 154.525,
+      "nominate_ms": 80.146,
+      "best_nominate_ms": 73.957,
+      "candidates": 3061,
+      "wire_bytes": 123363566.5
+     },
+     "short3": {
+      "ms": 313.95,
+      "best_ms": 259.759,
+      "nominate_ms": 120.031,
+      "best_nominate_ms": 92.475,
+      "candidates": 14889.25,
+      "wire_bytes": 277764409.75
+     },
+     "short4": {
+      "ms": 271.461,
+      "best_ms": 249.883,
+      "nominate_ms": 97.141,
+      "best_nominate_ms": 90.148,
+      "candidates": 10987,
+      "wire_bytes": 255443835
+     },
+     "common": {
+      "ms": 276.938,
+      "best_ms": 252.751,
+      "nominate_ms": 100.822,
+      "best_nominate_ms": 87.52,
+      "candidates": 12226.75,
+      "wire_bytes": 281048871.25
+     },
+     "absent": {
+      "ms": 69.258,
+      "best_ms": 66.384,
+      "nominate_ms": 56.649,
+      "best_nominate_ms": 53.121,
+      "candidates": 137.75,
+      "wire_bytes": 20670369.25
+     }
+    }
+   },
+   "fixed 4096, k1": {
+    "mix": {
+     "ms": 156.35,
+     "best_ms": 144.12,
+     "nominate_ms": 63.93,
+     "best_nominate_ms": 56.88,
+     "candidates": 3525.39,
+     "wire_bytes": 158490524.27
+    },
+    "classes": {
+     "identifier": {
+      "ms": 100.987,
+      "best_ms": 94.927,
+      "nominate_ms": 46.786,
+      "best_nominate_ms": 43.399,
+      "candidates": 1024.25,
+      "wire_bytes": 114057918.75
+     },
+     "word": {
+      "ms": 213.465,
+      "best_ms": 191.058,
+      "nominate_ms": 70.773,
+      "best_nominate_ms": 59.263,
+      "candidates": 6423,
+      "wire_bytes": 243007740
+     },
+     "phrase": {
+      "ms": 106.354,
+      "best_ms": 98.586,
+      "nominate_ms": 56.093,
+      "best_nominate_ms": 49.958,
+      "candidates": 1542.25,
+      "wire_bytes": 82577233.5
+     },
+     "insensitive": {
+      "ms": 163.189,
+      "best_ms": 151.269,
+      "nominate_ms": 63.12,
+      "best_nominate_ms": 56.746,
+      "candidates": 3019.75,
+      "wire_bytes": 153934142.25
+     },
+     "regex": {
+      "ms": 196.13,
+      "best_ms": 180.753,
+      "nominate_ms": 78.604,
+      "best_nominate_ms": 69.227,
+      "candidates": 3602.25,
+      "wire_bytes": 175308453.5
+     },
+     "short3": {
+      "ms": 355.782,
+      "best_ms": 289.515,
+      "nominate_ms": 123.43,
+      "best_nominate_ms": 102.764,
+      "candidates": 15099.25,
+      "wire_bytes": 321199919.25
+     },
+     "short4": {
+      "ms": 255.863,
+      "best_ms": 240.929,
+      "nominate_ms": 93.133,
+      "best_nominate_ms": 83.207,
+      "candidates": 10375,
+      "wire_bytes": 269850841.75
+     },
+     "common": {
+      "ms": 261.49,
+      "best_ms": 246.637,
+      "nominate_ms": 88.746,
+      "best_nominate_ms": 80.68,
+      "candidates": 12118.25,
+      "wire_bytes": 298046488.25
+     },
+     "absent": {
+      "ms": 106.267,
+      "best_ms": 98.464,
+      "nominate_ms": 59.361,
+      "best_nominate_ms": 50.929,
+      "candidates": 752.75,
+      "wire_bytes": 95607297.75
+     }
+    }
+   },
+   "fixed 8192, k1": {
+    "mix": {
+     "ms": 147.16,
+     "best_ms": 132.32,
+     "nominate_ms": 74.78,
+     "best_nominate_ms": 65.83,
+     "candidates": 2866.53,
+     "wire_bytes": 120100735.89
+    },
+    "classes": {
+     "identifier": {
+      "ms": 84.394,
+      "best_ms": 73.552,
+      "nominate_ms": 57.175,
+      "best_nominate_ms": 50.132,
+      "candidates": 339,
+      "wire_bytes": 55881811.75
+     },
+     "word": {
+      "ms": 204.18,
+      "best_ms": 183.479,
+      "nominate_ms": 75.146,
+      "best_nominate_ms": 67.821,
+      "candidates": 5047.25,
+      "wire_bytes": 216153955.25
+     },
+     "phrase": {
+      "ms": 108.291,
+      "best_ms": 97.619,
+      "nominate_ms": 68.296,
+      "best_nominate_ms": 63.836,
+      "candidates": 1251,
+      "wire_bytes": 53911571.5
+     },
+     "insensitive": {
+      "ms": 157.241,
+      "best_ms": 144.994,
+      "nominate_ms": 73.239,
+      "best_nominate_ms": 66.02,
+      "candidates": 2662.5,
+      "wire_bytes": 137374340.25
+     },
+     "regex": {
+      "ms": 198.422,
+      "best_ms": 178.656,
+      "nominate_ms": 100.322,
+      "best_nominate_ms": 84.5,
+      "candidates": 3122.25,
+      "wire_bytes": 142447714
+     },
+     "short3": {
+      "ms": 329.147,
+      "best_ms": 269.5,
+      "nominate_ms": 113.6,
+      "best_nominate_ms": 108.246,
+      "candidates": 12946.75,
+      "wire_bytes": 279774314.75
+     },
+     "short4": {
+      "ms": 253.632,
+      "best_ms": 236.073,
+      "nominate_ms": 107.441,
+      "best_nominate_ms": 91.027,
+      "candidates": 9726.75,
+      "wire_bytes": 256496313.25
+     },
+     "common": {
+      "ms": 266.582,
+      "best_ms": 250.471,
+      "nominate_ms": 99.688,
+      "best_nominate_ms": 89.384,
+      "candidates": 11602.25,
+      "wire_bytes": 290546112.25
+     },
+     "absent": {
+      "ms": 81.183,
+      "best_ms": 72.917,
+      "nominate_ms": 59.778,
+      "best_nominate_ms": 53.001,
+      "candidates": 258.25,
+      "wire_bytes": 46407844.5
+     }
+    }
+   },
+   "fixed 8192, k2": {
+    "mix": {
+     "ms": 145.22,
+     "best_ms": 130.99,
+     "nominate_ms": 71.29,
+     "best_nominate_ms": 64.31,
+     "candidates": 2817.98,
+     "wire_bytes": 122137169.05
+    },
+    "classes": {
+     "identifier": {
+      "ms": 80.315,
+      "best_ms": 72.791,
+      "nominate_ms": 55.635,
+      "best_nominate_ms": 50.393,
+      "candidates": 318.5,
+      "wire_bytes": 52785371
+     },
+     "word": {
+      "ms": 211.156,
+      "best_ms": 188.308,
+      "nominate_ms": 79.966,
+      "best_nominate_ms": 75.221,
+      "candidates": 4975,
+      "wire_bytes": 221540300.75
+     },
+     "phrase": {
+      "ms": 115.181,
+      "best_ms": 101.032,
+      "nominate_ms": 74.49,
+      "best_nominate_ms": 63.139,
+      "candidates": 1220.75,
+      "wire_bytes": 63282664.5
+     },
+     "insensitive": {
+      "ms": 149.766,
+      "best_ms": 135.38,
+      "nominate_ms": 70.032,
+      "best_nominate_ms": 62.989,
+      "candidates": 2337.75,
+      "wire_bytes": 130442685.75
+     },
+     "regex": {
+      "ms": 189.566,
+      "best_ms": 163.391,
+      "nominate_ms": 83.189,
+      "best_nominate_ms": 72.516,
+      "candidates": 3002.25,
+      "wire_bytes": 144010949
+     },
+     "short3": {
+      "ms": 292.29,
+      "best_ms": 276.609,
+      "nominate_ms": 110.229,
+      "best_nominate_ms": 106.036,
+      "candidates": 12773,
+      "wire_bytes": 285224106
+     },
+     "short4": {
+      "ms": 267.183,
+      "best_ms": 244.434,
+      "nominate_ms": 102.281,
+      "best_nominate_ms": 92.467,
+      "candidates": 10239.75,
+      "wire_bytes": 276863143.25
+     },
+     "common": {
+      "ms": 266.82,
+      "best_ms": 255.355,
+      "nominate_ms": 95.924,
+      "best_nominate_ms": 85.104,
+      "candidates": 11457.25,
+      "wire_bytes": 289864410.25
+     },
+     "absent": {
+      "ms": 87.88,
+      "best_ms": 84.521,
+      "nominate_ms": 57.564,
+      "best_nominate_ms": 55.953,
+      "candidates": 336,
+      "wire_bytes": 60983203.25
+     }
+    }
+   },
+   "4 bits, k3": {
+    "mix": {
+     "ms": 133.04,
+     "best_ms": 118.69,
+     "nominate_ms": 73.24,
+     "best_nominate_ms": 64.64,
+     "candidates": 2707.46,
+     "wire_bytes": 95115167.34
+    },
+    "classes": {
+     "identifier": {
+      "ms": 65.846,
+      "best_ms": 61.743,
+      "nominate_ms": 53.745,
+      "best_nominate_ms": 48.445,
+      "candidates": 159.75,
+      "wire_bytes": 25169594.75
+     },
+     "word": {
+      "ms": 185.989,
+      "best_ms": 163.839,
+      "nominate_ms": 79.533,
+      "best_nominate_ms": 67.194,
+      "candidates": 4789.75,
+      "wire_bytes": 198013915.25
+     },
+     "phrase": {
+      "ms": 96.356,
+      "best_ms": 83.993,
+      "nominate_ms": 75.882,
+      "best_nominate_ms": 64.67,
+      "candidates": 979.25,
+      "wire_bytes": 24158567.25
+     },
+     "insensitive": {
+      "ms": 136.994,
+      "best_ms": 129.815,
+      "nominate_ms": 67.154,
+      "best_nominate_ms": 63.549,
+      "candidates": 2245.75,
+      "wire_bytes": 110656580.5
+     },
+     "regex": {
+      "ms": 178.387,
+      "best_ms": 149.52,
+      "nominate_ms": 89.088,
+      "best_nominate_ms": 78.366,
+      "candidates": 2879.75,
+      "wire_bytes": 117874015.25
+     },
+     "short3": {
+      "ms": 314.644,
+      "best_ms": 291.886,
+      "nominate_ms": 128.709,
+      "best_nominate_ms": 107.063,
+      "candidates": 13812.5,
+      "wire_bytes": 271710767.75
+     },
+     "short4": {
+      "ms": 284.178,
+      "best_ms": 245.641,
+      "nominate_ms": 119.314,
+      "best_nominate_ms": 95.648,
+      "candidates": 10383.5,
+      "wire_bytes": 257809412.25
+     },
+     "common": {
+      "ms": 265.476,
+      "best_ms": 241.858,
+      "nominate_ms": 95.584,
+      "best_nominate_ms": 90.67,
+      "candidates": 11547.5,
+      "wire_bytes": 277683356
+     },
+     "absent": {
+      "ms": 73.567,
+      "best_ms": 66.993,
+      "nominate_ms": 65.316,
+      "best_nominate_ms": 58.163,
+      "candidates": 91.25,
+      "wire_bytes": 15732973.25
+     }
+    }
+   },
+   "6 bits, k3": {
+    "mix": {
+     "ms": 134.84,
+     "best_ms": 124.5,
+     "nominate_ms": 78.15,
+     "best_nominate_ms": 69.18,
+     "candidates": 2531.76,
+     "wire_bytes": 91475384.71
+    },
+    "classes": {
+     "identifier": {
+      "ms": 69.794,
+      "best_ms": 65.472,
+      "nominate_ms": 59.505,
+      "best_nominate_ms": 54.544,
+      "candidates": 141,
+      "wire_bytes": 23423001
+     },
+     "word": {
+      "ms": 189.661,
+      "best_ms": 175.17,
+      "nominate_ms": 82.435,
+      "best_nominate_ms": 70.886,
+      "candidates": 4411.25,
+      "wire_bytes": 192634726.75
+     },
+     "phrase": {
+      "ms": 93.777,
+      "best_ms": 79.499,
+      "nominate_ms": 76.945,
+      "best_nominate_ms": 63.829,
+      "candidates": 954.25,
+      "wire_bytes": 22740441
+     },
+     "insensitive": {
+      "ms": 139.081,
+      "best_ms": 132.131,
+      "nominate_ms": 75.701,
+      "best_nominate_ms": 65.604,
+      "candidates": 2071.75,
+      "wire_bytes": 105499325
+     },
+     "regex": {
+      "ms": 181.636,
+      "best_ms": 169.102,
+      "nominate_ms": 95.293,
+      "best_nominate_ms": 85.7,
+      "candidates": 2645.75,
+      "wire_bytes": 112578895.5
+     },
+     "short3": {
+      "ms": 319.469,
+      "best_ms": 283.741,
+      "nominate_ms": 136.402,
+      "best_nominate_ms": 119.881,
+      "candidates": 12935.25,
+      "wire_bytes": 260786076.75
+     },
+     "short4": {
+      "ms": 257.894,
+      "best_ms": 244.209,
+      "nominate_ms": 106.7,
+      "best_nominate_ms": 95.267,
+      "candidates": 9726,
+      "wire_bytes": 250868724.25
+     },
+     "common": {
+      "ms": 272.545,
+      "best_ms": 246.285,
+      "nominate_ms": 109.019,
+      "best_nominate_ms": 94.588,
+      "candidates": 11161,
+      "wire_bytes": 273341220.5
+     },
+     "absent": {
+      "ms": 78.134,
+      "best_ms": 69.362,
+      "nominate_ms": 70.482,
+      "best_nominate_ms": 60.922,
+      "candidates": 61.75,
+      "wire_bytes": 13500786.25
+     }
+    }
+   },
+   "8 bits, k3": {
+    "mix": {
+     "ms": 150.28,
+     "best_ms": 139.8,
+     "nominate_ms": 92.8,
+     "best_nominate_ms": 83.4,
+     "candidates": 2478.08,
+     "wire_bytes": 90334371.75
+    },
+    "classes": {
+     "identifier": {
+      "ms": 83.907,
+      "best_ms": 79.575,
+      "nominate_ms": 73.885,
+      "best_nominate_ms": 67.931,
+      "candidates": 138,
+      "wire_bytes": 23144823.75
+     },
+     "word": {
+      "ms": 214.064,
+      "best_ms": 202.317,
+      "nominate_ms": 104.421,
+      "best_nominate_ms": 87.359,
+      "candidates": 4315.5,
+      "wire_bytes": 191135586.25
+     },
+     "phrase": {
+      "ms": 94.983,
+      "best_ms": 92.713,
+      "nominate_ms": 79.536,
+      "best_nominate_ms": 77.241,
+      "candidates": 947.5,
+      "wire_bytes": 22535632
+     },
+     "insensitive": {
+      "ms": 154.791,
+      "best_ms": 144.416,
+      "nominate_ms": 85.12,
+      "best_nominate_ms": 83.302,
+      "candidates": 2027.75,
+      "wire_bytes": 104668275.75
+     },
+     "regex": {
+      "ms": 210.572,
+      "best_ms": 194.86,
+      "nominate_ms": 121.842,
+      "best_nominate_ms": 104.885,
+      "candidates": 2553.25,
+      "wire_bytes": 110287362.25
+     },
+     "short3": {
+      "ms": 311.631,
+      "best_ms": 277.837,
+      "nominate_ms": 128.631,
+      "best_nominate_ms": 106.46,
+      "candidates": 12611,
+      "wire_bytes": 257260019.5
+     },
+     "short4": {
+      "ms": 279.169,
+      "best_ms": 245.455,
+      "nominate_ms": 127.705,
+      "best_nominate_ms": 110.761,
+      "candidates": 9544.5,
+      "wire_bytes": 248832252.25
+     },
+     "common": {
+      "ms": 272.351,
+      "best_ms": 253.14,
+      "nominate_ms": 114.204,
+      "best_nominate_ms": 103.065,
+      "candidates": 11038,
+      "wire_bytes": 271633377.75
+     },
+     "absent": {
+      "ms": 85.221,
+      "best_ms": 78.121,
+      "nominate_ms": 78.06,
+      "best_nominate_ms": 71.658,
+      "candidates": 53.25,
+      "wire_bytes": 11663915
+     }
+    }
+   }
+  }
+ },
+ "writes": {
+  "round one: pow2 2.5, k1": {
+   "median file": {
+    "WAL": 20674,
+    "ms": 0.161
+   },
+   "any file": {
+    "WAL": 25925,
+    "ms": 0.177
+   }
+  },
+  "fixed 4096, k1": {
+   "median file": {
+    "WAL": 22807,
+    "ms": 0.188
+   },
+   "any file": {
+    "WAL": 27812,
+    "ms": 0.191
+   }
+  },
+  "fixed 8192, k1": {
+   "median file": {
+    "WAL": 24530,
+    "ms": 0.246
+   },
+   "any file": {
+    "WAL": 29288,
+    "ms": 0.154
+   }
+  },
+  "fixed 8192, k2": {
+   "median file": {
+    "WAL": 24530,
+    "ms": 0.174
+   },
+   "any file": {
+    "WAL": 29699,
+    "ms": 0.169
+   }
+  },
+  "4 bits, k3": {
+   "median file": {
+    "WAL": 23053,
+    "ms": 0.178
+   },
+   "any file": {
+    "WAL": 28714,
+    "ms": 0.119
+   }
+  },
+  "6 bits, k3": {
+   "median file": {
+    "WAL": 24038,
+    "ms": 0.17
+   },
+   "any file": {
+    "WAL": 29863,
+    "ms": 0.184
+   }
+  },
+  "8 bits, k3": {
+   "median file": {
+    "WAL": 25022,
+    "ms": 0.157
+   },
+   "any file": {
+    "WAL": 30929,
+    "ms": 0.254
+   }
+  }
+ },
+ "checks": {
+  "reads whose hits equal the truth": 5445,
+  "reads over planted rows": 36,
+  "a pattern with no trigram": "names no trigram, so no plan reaches the signature"
+ }
+}

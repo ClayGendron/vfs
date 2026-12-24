@@ -87,6 +87,7 @@ from vfs.storage.backends.database.dialects import (
     statement_budget,
     supports_values_update,
 )
+from vfs.storage.backends.database.fresh import reclaim_encoded
 from vfs.storage.backends.database.lexical import build_lexical_delta, build_lexical_epoch
 from vfs.storage.backends.database.links import LinkOutcome, LinkWork, extract_link_work, publish_links
 from vfs.storage.backends.database.membership import live_chunks, membership, rare
@@ -374,6 +375,8 @@ async def chunk_dirty(
     # A row the index never takes awaits nothing, so it leaves the side every grep scans.
     stamp = {**stamp, "encoded": True}
     await _flip_flags(session, entry, profile, parameter_budget, membership_budget, left_out, assignments=stamp)
+    if verb == "refresh":
+        await reclaim_encoded(session, tables, profile, membership_budget, [entry_id for entry_id, _ in left_out])
     # A re-split entry's stamp goes before its rows do, keyed by the primary key the flips hold:
     # a seek of the entry_id index here would wait on a relabel that holds it and waits on us.
     surrogate, unstamped = {row.entry_id: row.id for row in rows}, update(entry).values(indexed_epoch=None)
@@ -639,8 +642,9 @@ async def publish_delta(
 
     Kept entries flip version-guarded; posted ones flip the same way and are stamped with the delta whether or
     not their flag lands; their old ``vfs_lex_docs`` rows leave the live set, so a replaced chunk id resolves to
-    no entry; the delta is marked published; the generation moves in a compare-and-set on the base and the lease
-    holder, the index-state row last. A miss is the publish race, not retryable, rolled back whole.
+    no entry; the delta is marked published; the fresh rows of the entries now marked are deleted, by key; the
+    generation moves in a compare-and-set on the base and the lease holder, the index-state row last. A miss is the
+    publish race, not retryable, rolled back whole.
     """
     entry, index, docs = tables.entry, tables.index_state, tables.lex_docs
     flip = partial(_flip_flags, session, entry, profile, parameter_budget, membership_budget)
@@ -653,6 +657,8 @@ async def publish_delta(
             await session.execute(delete(docs).where(*where))
         marked = update(tables.gram_epochs).where(tables.gram_epochs.c.epoch == state.epoch)
         await session.execute(marked.values(published_at=datetime.now(UTC)))
+    encoded = [entry_id for entry_id, _version in (*state.kept, *state.posted)]
+    await reclaim_encoded(session, tables, profile, membership_budget, encoded)
     cas = update(index).where(index.c.id == 1, index.c.current_gram_epoch == state.base)
     cas = cas.where(index.c.lease_holder == state.token).values(index_generation=index.c.index_generation + 1)
     if cast("CursorResult[Any]", await session.execute(cas)).rowcount != 1:

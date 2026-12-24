@@ -1,0 +1,280 @@
+{
+ "engine": "sqlite",
+ "live": [
+  {
+   "segments": 1,
+   "grep": {
+    "ms": 1.39,
+    "statements": 2,
+    "rows": 14.75,
+    "bytes": 10175,
+    "answer": 905,
+    "ms_worst": 1.69,
+    "rows_worst": 22
+   },
+   "search": {
+    "ms": 8.72,
+    "statements": 3.88,
+    "rows": 167.88,
+    "bytes": 87216.75,
+    "answer": 60,
+    "ms_worst": 20.49,
+    "rows_worst": 466
+   }
+  },
+  {
+   "segments": 4,
+   "grep": {
+    "ms": 2.2,
+    "statements": 2,
+    "rows": 59,
+    "bytes": 25530.83,
+    "answer": 2256.92,
+    "ms_worst": 2.95,
+    "rows_worst": 88
+   },
+   "search": {
+    "ms": 34.66,
+    "statements": 3.88,
+    "rows": 786.38,
+    "bytes": 398618,
+    "answer": 60,
+    "ms_worst": 108.24,
+    "rows_worst": 2869
+   }
+  },
+  {
+   "segments": 16,
+   "grep": {
+    "ms": 3.11,
+    "statements": 2,
+    "rows": 234,
+    "bytes": 26415.67,
+    "answer": 2325.08,
+    "ms_worst": 4.12,
+    "rows_worst": 352
+   },
+   "search": {
+    "ms": 47.36,
+    "statements": 3.88,
+    "rows": 879.12,
+    "bytes": 405862.88,
+    "answer": 60,
+    "ms_worst": 132.24,
+    "rows_worst": 3004
+   }
+  },
+  {
+   "segments": 48,
+   "grep": {
+    "ms": 5.16,
+    "statements": 2,
+    "rows": 701.17,
+    "bytes": 28832.42,
+    "answer": 2502.58,
+    "ms_worst": 7.67,
+    "rows_worst": 1056
+   },
+   "search": {
+    "ms": 96.3,
+    "statements": 3.88,
+    "rows": 1162.25,
+    "bytes": 443522.5,
+    "answer": 60,
+    "ms_worst": 326.68,
+    "rows_worst": 3588
+   }
+  },
+  {
+   "segments": 100,
+   "grep": {
+    "ms": 9.99,
+    "statements": 2,
+    "rows": 1460.17,
+    "bytes": 32618.25,
+    "answer": 2789.5,
+    "ms_worst": 16.57,
+    "rows_worst": 2200
+   },
+   "search": {
+    "ms": 178.23,
+    "statements": 3.88,
+    "rows": 1614.25,
+    "bytes": 503471.88,
+    "answer": 60,
+    "ms_worst": 581.39,
+    "rows_worst": 4505
+   }
+  },
+  {
+   "segments": "1, whole",
+   "grep": {
+    "ms": 1.43,
+    "statements": 2,
+    "rows": 14.75,
+    "bytes": 31529.58,
+    "answer": 2789.5,
+    "ms_worst": 1.85,
+    "rows_worst": 22
+   },
+   "search": {
+    "ms": 20.15,
+    "statements": 4,
+    "rows": 377.5,
+    "bytes": 204053.75,
+    "answer": 60,
+    "ms_worst": 48.05,
+    "rows_worst": 1126
+   }
+  }
+ ],
+ "loose": [
+  {
+   "files": 100,
+   "grep": {
+    "ms": 0.5,
+    "statements": 1,
+    "rows": 3.5,
+    "bytes": 0,
+    "answer": 3.5,
+    "ms_worst": 0.69,
+    "rows_worst": 14,
+    "index_rows_visited": 389
+   },
+   "search": {
+    "ms": 0.69,
+    "statements": 1,
+    "rows": 222.38,
+    "bytes": 0,
+    "answer": 222.38,
+    "ms_worst": 1.32,
+    "rows_worst": 821
+   }
+  },
+  {
+   "files": 500,
+   "grep": {
+    "ms": 0.69,
+    "statements": 1,
+    "rows": 20.42,
+    "bytes": 0,
+    "answer": 20.42,
+    "ms_worst": 0.89,
+    "rows_worst": 80,
+    "index_rows_visited": 1967
+   },
+   "search": {
+    "ms": 1.91,
+    "statements": 1,
+    "rows": 1302.62,
+    "bytes": 0,
+    "answer": 1302.62,
+    "ms_worst": 5.9,
+    "rows_worst": 4515
+   }
+  },
+  {
+   "files": 1250,
+   "grep": {
+    "ms": 1.1,
+    "statements": 1,
+    "rows": 51.5,
+    "bytes": 0,
+    "answer": 51.5,
+    "ms_worst": 1.67,
+    "rows_worst": 202,
+    "index_rows_visited": 4930
+   },
+   "search": {
+    "ms": 5.12,
+    "statements": 1,
+    "rows": 3234.38,
+    "bytes": 0,
+    "answer": 3234.38,
+    "ms_worst": 19.6,
+    "rows_worst": 11191
+   }
+  },
+  {
+   "files": 2500,
+   "grep": {
+    "ms": 2.63,
+    "statements": 1,
+    "rows": 103,
+    "bytes": 0,
+    "answer": 103,
+    "ms_worst": 4.57,
+    "rows_worst": 400,
+    "index_rows_visited": 9871
+   },
+   "search": {
+    "ms": 14.14,
+    "statements": 1,
+    "rows": 6697,
+    "bytes": 0,
+    "answer": 6697,
+    "ms_worst": 44.31,
+    "rows_worst": 23303
+   }
+  },
+  {
+   "files": 10000,
+   "grep": {
+    "ms": 8.57,
+    "statements": 1,
+    "rows": 411.17,
+    "bytes": 0,
+    "answer": 411.17,
+    "ms_worst": 16.96,
+    "rows_worst": 1674,
+    "index_rows_visited": 39321
+   },
+   "search": {
+    "ms": 51.43,
+    "statements": 1,
+    "rows": 28459.62,
+    "bytes": 0,
+    "answer": 28459.62,
+    "ms_worst": 186.6,
+    "rows_worst": 100003
+   }
+  }
+ ],
+ "bytes": {
+  "base": {
+   "gram_rows": 211875,
+   "gram_blob": 30637268,
+   "term_rows": 745402,
+   "block_rows": 809747,
+   "lex_blob": 49295215
+  },
+  "batches": {
+   "gram_rows": 513334,
+   "gram_blob": 46677998,
+   "term_rows": 1432424,
+   "block_rows": 1522102,
+   "lex_blob": 74697501
+  },
+  "small": {
+   "gram_rows": 3087658,
+   "gram_blob": 25659645,
+   "term_rows": 1505184,
+   "block_rows": 1511487,
+   "lex_blob": 30371896
+  },
+  "whole": {
+   "gram_rows": 263504,
+   "gram_blob": 94314150,
+   "term_rows": 1389017,
+   "block_rows": 1602035,
+   "lex_blob": 151123996
+  },
+  "body_bytes_whole": 593908726
+ },
+ "tables": {
+  "vfs_grams_posting_list": 362381312,
+  "vfs_lex_df": 301432832,
+  "vfs_lex_postings": 503218176,
+  "vfs_lex_docs": 48218112
+ }
+}

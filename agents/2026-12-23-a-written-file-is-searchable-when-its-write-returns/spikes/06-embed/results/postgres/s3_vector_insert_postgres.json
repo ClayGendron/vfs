@@ -1,0 +1,245 @@
+{
+ "note": "copied from the run's printed output: the run reached its deadline inside 1,536 dimensions, measured in the file beside this one",
+ "256": {
+  "indexes": [
+   "vfs_chunks_pkey",
+   "uq_vfs_chunks_entry_index",
+   "ix_vfs_chunks_entry_id",
+   "ix_vfs_chunks_content_hash",
+   "ix_vfs_chunks_embedding"
+  ],
+  "sql": "CREATE INDEX ix_vfs_chunks_embedding ON public.vfs_chunks USING hnsw (embedding vector_cosine_ops)",
+  "hnsw text_only": {
+   "1": {
+    "ms": 0.3,
+    "wal_bytes": 14400,
+    "wal_per_row": 14400
+   },
+   "100": {
+    "ms": 6.48,
+    "wal_bytes": 374535,
+    "wal_per_row": 3745
+   },
+   "10000": {
+    "ms": 455.02,
+    "wal_bytes": 19802617,
+    "wal_per_row": 1980
+   }
+  },
+  "hnsw vector_in_the_copy": {
+   "1": {
+    "ms": 1.96,
+    "wal_bytes": 20092,
+    "wal_per_row": 20092
+   },
+   "100": {
+    "ms": 161.22,
+    "wal_bytes": 648675,
+    "wal_per_row": 6486
+   },
+   "10000": {
+    "ms": 28670.84,
+    "wal_bytes": 113773345,
+    "wal_per_row": 11377
+   }
+  },
+  "hnsw then_update_a_row": {
+   "1": {
+    "ms": 2.99,
+    "wal_bytes": 27322,
+    "wal_per_row": 27322
+   },
+   "100": {
+    "ms": 244.25,
+    "wal_bytes": 879514,
+    "wal_per_row": 8795
+   },
+   "10000": {
+    "ms": 41655.88,
+    "wal_bytes": 85881629,
+    "wal_per_row": 8588
+   }
+  },
+  "hnsw then_update_set_based": {
+   "1": {
+    "ms": 7.17,
+    "wal_bytes": 28151,
+    "wal_per_row": 28151
+   },
+   "100": {
+    "ms": 264.17,
+    "wal_bytes": 1069346,
+    "wal_per_row": 10693
+   },
+   "10000": {
+    "ms": 23355.77,
+    "wal_bytes": 67648029,
+    "wal_per_row": 6764
+   }
+  },
+  "index_bytes": 16048128,
+  "table_bytes": 24944640,
+  "plan": [
+   "Limit  (cost=483.28..499.94 rows=10 width=16) (actual time=0.923..0.983 rows=10.00 loops=1)",
+   "  Buffers: shared hit=983 read=9",
+   "  ->  Index Scan using ix_vfs_chunks_embedding on vfs_chunks  (cost=483.28..15192.60 rows=8829 width=16) (actual time=0.",
+   "        Order By: (embedding <=> '[0,0,0,0,0,0,0.046286874,-0.046286874,-0.023143437,0,0,0,0.023143437,0,-0.09257375,-0."
+  ],
+  "fresh_row_is_nearest": true,
+  "no_ann vector_in_the_copy": {
+   "1": {
+    "ms": 0.4,
+    "wal_bytes": 19505,
+    "wal_per_row": 19505
+   },
+   "100": {
+    "ms": 2.65,
+    "wal_bytes": 445387,
+    "wal_per_row": 4453
+   },
+   "10000": {
+    "ms": 501.86,
+    "wal_bytes": 28178815,
+    "wal_per_row": 2817
+   }
+  },
+  "no_ann then_update_set_based": {
+   "1": {
+    "ms": 4.5,
+    "wal_bytes": 20112,
+    "wal_per_row": 20112
+   },
+   "100": {
+    "ms": 19.93,
+    "wal_bytes": 873563,
+    "wal_per_row": 8735
+   },
+   "10000": {
+    "ms": 1566.05,
+    "wal_bytes": 49124756,
+    "wal_per_row": 4912
+   }
+  }
+ },
+ "384": {
+  "indexes": [
+   "vfs_chunks_pkey",
+   "uq_vfs_chunks_entry_index",
+   "ix_vfs_chunks_content_hash",
+   "ix_vfs_chunks_entry_id",
+   "ix_vfs_chunks_embedding"
+  ],
+  "sql": "CREATE INDEX ix_vfs_chunks_embedding ON public.vfs_chunks USING hnsw (embedding vector_cosine_ops)",
+  "hnsw text_only": {
+   "1": {
+    "ms": 0.55,
+    "wal_bytes": 9017,
+    "wal_per_row": 9017
+   },
+   "100": {
+    "ms": 2.72,
+    "wal_bytes": 359117,
+    "wal_per_row": 3591
+   },
+   "10000": {
+    "ms": 432.06,
+    "wal_bytes": 19672024,
+    "wal_per_row": 1967
+   }
+  },
+  "hnsw vector_in_the_copy": {
+   "1": {
+    "ms": 10.48,
+    "wal_bytes": 17312,
+    "wal_per_row": 17312
+   },
+   "100": {
+    "ms": 172.42,
+    "wal_bytes": 675582,
+    "wal_per_row": 6755
+   },
+   "10000": {
+    "ms": 30404.17,
+    "wal_bytes": 81956587,
+    "wal_per_row": 8195
+   }
+  },
+  "hnsw then_update_a_row": {
+   "1": {
+    "ms": 2.82,
+    "wal_bytes": 24858,
+    "wal_per_row": 24858
+   },
+   "100": {
+    "ms": 271.0,
+    "wal_bytes": 1031264,
+    "wal_per_row": 10312
+   },
+   "10000": {
+    "ms": 44137.99,
+    "wal_bytes": 119634976,
+    "wal_per_row": 11963
+   }
+  },
+  "hnsw then_update_set_based": {
+   "1": {
+    "ms": 7.83,
+    "wal_bytes": 22393,
+    "wal_per_row": 22393
+   },
+   "100": {
+    "ms": 310.13,
+    "wal_bytes": 1085406,
+    "wal_per_row": 10854
+   },
+   "10000": {
+    "ms": 42051.72,
+    "wal_bytes": 128469091,
+    "wal_per_row": 12846
+   }
+  },
+  "index_bytes": 24035328,
+  "table_bytes": 29704192,
+  "plan": [
+   "Limit  (cost=795.95..818.40 rows=10 width=16) (actual time=1.629..1.752 rows=10.00 loops=1)",
+   "  Buffers: shared hit=983 read=20",
+   "  ->  Index Scan using ix_vfs_chunks_embedding on vfs_chunks  (cost=795.95..18570.30 rows=7914 width=16) (actual time=1.",
+   "        Order By: (embedding <=> '[-0.025725733,0,0,0,0.077177204,-0.051451467,0.025725733,0,0,-0.025725733,0,-0.0257257"
+  ],
+  "fresh_row_is_nearest": true,
+  "no_ann vector_in_the_copy": {
+   "1": {
+    "ms": 4.96,
+    "wal_bytes": 13068,
+    "wal_per_row": 13068
+   },
+   "100": {
+    "ms": 11.57,
+    "wal_bytes": 544326,
+    "wal_per_row": 5443
+   },
+   "10000": {
+    "ms": 837.29,
+    "wal_bytes": 37439284,
+    "wal_per_row": 3743
+   }
+  },
+  "no_ann then_update_set_based": {
+   "1": {
+    "ms": 1.68,
+    "wal_bytes": 13739,
+    "wal_per_row": 13739
+   },
+   "100": {
+    "ms": 23.43,
+    "wal_bytes": 944495,
+    "wal_per_row": 9444
+   },
+   "10000": {
+    "ms": 1208.89,
+    "wal_bytes": 56130691,
+    "wal_per_row": 5613
+   }
+  }
+ }
+}

@@ -1,0 +1,47 @@
+{
+ "before 200ms together=20": {
+  "p50_ms": 637.631,
+  "p90_ms": 1440.285,
+  "max_ms": 1567.104,
+  "n": 40,
+  "landed_at_return": "40/40",
+  "null_vectors_at_return": 0,
+  "requests": 40,
+  "inputs": 124,
+  "most_at_once": 20,
+  "grep_finds_the_last": 1,
+  "search_finds_the_last": true,
+  "vector_leg_hits": 40,
+  "null_vectors_when_settled": 0
+ },
+ "after 200ms together=20": {
+  "p50_ms": 705.025,
+  "p90_ms": 1309.976,
+  "max_ms": 1635.961,
+  "n": 40,
+  "landed_at_return": "40/40",
+  "null_vectors_at_return": 0,
+  "requests": 40,
+  "inputs": 124,
+  "most_at_once": 12,
+  "grep_finds_the_last": 1,
+  "search_finds_the_last": true,
+  "vector_leg_hits": 38,
+  "null_vectors_when_settled": 0
+ },
+ "shared 200ms together=20": {
+  "p50_ms": 836.843,
+  "p90_ms": 1521.924,
+  "max_ms": 1750.016,
+  "n": 40,
+  "landed_at_return": "40/40",
+  "null_vectors_at_return": 0,
+  "requests": 12,
+  "inputs": 124,
+  "most_at_once": 1,
+  "grep_finds_the_last": 1,
+  "search_finds_the_last": true,
+  "vector_leg_hits": 40,
+  "null_vectors_when_settled": 0
+ }
+}

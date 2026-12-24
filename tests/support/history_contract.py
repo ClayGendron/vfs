@@ -301,6 +301,8 @@ class HistoryContract:
         assert (await storage.write(entries=[Entry(path=b_path, data=b"\x03\x04")], authority=BOB)).success
         assert (await storage.write(entries=[Entry(path=live_path, content="live-ok")], authority=ALICE)).success
 
+        # The first signatures start a statistics pass, which shares a memory store's one connection with this one.
+        await host.settle_statistics()
         tables = host.tables
         async with host.engine.begin() as conn:
             await conn.execute(

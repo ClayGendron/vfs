@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 import pytest
 from sqlalchemy import and_, delete, event, func, select, update
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.sql import visitors
 
 from tests.support.database_helpers import AllowListSpy, _url, begin_as_writer, writer_engine
 from tests.support.partial_callers import BOB, SYSTEM, RecordingSession, partial_store
@@ -42,6 +43,7 @@ from vfs.storage.backends.database import reads as reads_module
 from vfs.storage.backends.database import scope as scope_module
 from vfs.storage.backends.database.dialects import GENERIC, PROFILES, SQLITE, arm_budget
 from vfs.storage.backends.database.engine import EngineHost
+from vfs.storage.backends.database.fresh import SIGNED_PAGE_BINDS
 from vfs.storage.backends.database.pathterms import compile_channel
 from vfs.storage.backends.database.reads import ARM_FIXED_BINDS, AdmittedScope, ext_membership, kind_membership
 from vfs.storage.backends.database.rights import Clause
@@ -165,7 +167,8 @@ def _assert_one_group_each(statements: Sequence[Any], groups: Sequence[Clause], 
     """Every scan-tier statement carries exactly one of *groups* and binds at most *budget* parameters."""
     assert statements
     for statement in statements:
-        carried = [group for group in groups if any(term is group.predicate for term in statement._where_criteria)]
+        terms = list(visitors.iterate(statement))  # the rights stand in the page the signature's test wraps
+        carried = [group for group in groups if any(term is group.predicate for term in terms)]
         assert len(carried) == 1, statement
         assert len(statement.compile(compile_kwargs={"render_postcompile": True}).params) <= budget
 
@@ -1566,7 +1569,7 @@ class TestChannelFacts:
         recorded: list[tuple[str, Any]] = []
 
         def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
-            if statement.startswith("SELECT") and "vfs_entries" in statement and "LIMIT" in statement:
+            if statement.startswith("WITH page") and "vfs_entries" in statement and "LIMIT" in statement:
                 recorded.append((statement, parameters))
 
         engine = storage._host.engine.sync_engine
@@ -1778,7 +1781,7 @@ class TestPushdownBindAccounting:
         [groups] = made
         _assert_one_group_each(statements, groups, 56)
         host = storage._host
-        spend = max(group.binds for group in groups)
+        spend = max(group.binds for group in groups) + SIGNED_PAGE_BINDS
         kinds = kind_membership(host.tables.entry)
         per_arm = ARM_FIXED_BINDS + ext_membership(host.tables.entry, frozenset(), host.membership_budget).binds
         per_arm += kinds.binds
@@ -1817,8 +1820,9 @@ class TestPushdownBindAccounting:
         _assert_one_group_each(statements, groups, 120)
         host = storage._host
         per_arm = ARM_FIXED_BINDS + kind_membership(host.tables.entry).binds
-        widest = math.ceil(len(globs) / arm_budget(host.profile, 120 - max(g.binds for g in groups), per_arm))
-        assert widest != math.ceil(len(globs) / arm_budget(host.profile, 120 - min(g.binds for g in groups), per_arm))
+        room = 120 - SIGNED_PAGE_BINDS
+        widest = math.ceil(len(globs) / arm_budget(host.profile, room - max(g.binds for g in groups), per_arm))
+        assert widest != math.ceil(len(globs) / arm_budget(host.profile, room - min(g.binds for g in groups), per_arm))
         assert len(statements) == len(groups) * widest
         await storage.close()
 
@@ -1841,7 +1845,7 @@ class TestPushdownBindAccounting:
         _assert_one_group_each(statements, groups, 56)
         host = storage._host
         entry = host.tables.entry
-        spend = max(group.binds for group in groups)
+        spend = max(group.binds for group in groups) + SIGNED_PAGE_BINDS
         kinds = kind_membership(entry)
         facts = reads_module.scope_facts(entry, host.profile, 56, host.membership_budget, scope.arms)
         per_root = reads_module.ROOT_ARM_BINDS + ext_membership(entry, frozenset(), host.membership_budget).binds
@@ -2212,7 +2216,8 @@ async def test_grep_partial_view_uses_row_predicate_and_matches_model_validate(
         expected_paths = sorted([*(f"/f{n:02}/doc.md" for n in range(30)), "/f00/fresh.md"])
         assert _paths(result) == expected_paths
         assert made == []
-        entry_selects = [sql for sql, _, _ in statements if sql.startswith("SELECT vfs_entries.")]
+        # The indexed candidates' statement, and the overlay's, which opens with the page its signatures are tested on.
+        entry_selects = [sql for sql, _, _ in statements if sql.startswith(("SELECT vfs_entries.", "WITH page"))]
         assert len(entry_selects) == 2 and all("json_each" in sql for sql in entry_selects)
 
         # Constructed GrepHit and GrepLine instances must match full Pydantic validation identically.

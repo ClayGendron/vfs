@@ -1,0 +1,62 @@
+{
+ "rewrites": {
+  "left": {
+   "rewrites": 1000,
+   "block_rows_before": 680216,
+   "block_rows_after": 1030823,
+   "query_rows_before": 3056,
+   "query_rows_after": 5163,
+   "wal_bytes_per_rewrite": 57983,
+   "ms_per_rewrite_median": 5.5
+  },
+  "deleted": {
+   "rewrites": 1000,
+   "block_rows_before": 680216,
+   "block_rows_after": 695353,
+   "query_rows_before": 3056,
+   "query_rows_after": 3106,
+   "wal_bytes_per_rewrite": 72504,
+   "ms_per_rewrite_median": 6.48
+  }
+ },
+ "resolve": {
+  "docs": {
+   "rows": 1000,
+   "ms_median": 14.8,
+   "buffers": "Buffers: shared hit=172"
+  },
+  "chunks": {
+   "rows": 1000,
+   "ms_median": 12.05,
+   "buffers": "Buffers: shared hit=905"
+  }
+ },
+ "waited_for_checkpoint_s": 20,
+ "after_checkpoint": {
+  "block": {
+   "wal_bytes": 165293.2,
+   "wal_records": 271.0,
+   "wal_fpi": 21.3
+  },
+  "loose": {
+   "wal_bytes": 336950.7,
+   "wal_records": 571.8,
+   "wal_fpi": 46.1
+  },
+  "forward": {
+   "wal_bytes": 10337.2,
+   "wal_records": 14.3,
+   "wal_fpi": 0.6
+  },
+  "docs": {
+   "wal_bytes": 1145.5,
+   "wal_records": 13.2,
+   "wal_fpi": 0.0
+  },
+  "chunks": {
+   "wal_bytes": 17895.6,
+   "wal_records": 25.7,
+   "wal_fpi": 1.3
+  }
+ }
+}

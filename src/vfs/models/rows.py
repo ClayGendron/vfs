@@ -38,6 +38,11 @@ or removed, with what the entry was before. A row is written in the
 change's own transaction, names its session by the session's life and
 nothing else, and is removed only when that life is ended.
 
+``vfs_fresh`` holds what a write derived from a file's text for the readers
+that serve the file before the index does: one row for a file awaiting the
+index, naming the text it was made from. Nothing else reads it, so a missing
+row costs a body read and nothing more.
+
 ``vfs_principal_closure`` holds each member's groups, direct and inherited,
 written in the transaction of the membership change that moves them. Cold
 rights resolution reads a caller's groups from it in one statement, and a
@@ -154,7 +159,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 44
+SCHEMA_FORMAT_VERSION: Final = 45
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
@@ -403,6 +408,7 @@ class VFSTables(NamedTuple):
     entry: Table
     content: Table
     blobs: Table
+    fresh: Table
     versions: Table
     version_subjects: Table
     chunks: Table
@@ -642,6 +648,23 @@ def build_vfs_tables(
         schema=schema,
     )
     _attach_blob_storage_ddl(blobs)
+
+    # What a write derived from a file's text for the readers that serve it before the index does. The
+    # hash and the generation name the text it was made from; a part whose tag is not the running one is absent.
+    fresh = Table(
+        "vfs_fresh",
+        metadata,
+        Column("entry_id", ULIDKey(), primary_key=True),
+        Column("body_hash", String(64), nullable=False),
+        Column("render_generation", String(MAX_RENDER_GENERATION_LENGTH)),
+        Column("sig_tag", BigInteger, nullable=False),
+        Column("bits", _body_bytes(), nullable=False),
+        Column("words_tag", BigInteger),
+        Column("chunk_lengths", _body_bytes()),
+        Column("words", _body_bytes()),
+        schema=schema,
+    )
+    _attach_fresh_storage_ddl(fresh)
 
     # Version history. Every row carries an explicit ``payload_kind``: ``live``
     # for the current body-start metadata header (no duplicated body bytes),
@@ -1153,6 +1176,7 @@ def build_vfs_tables(
         entry=entry,
         content=content,
         blobs=blobs,
+        fresh=fresh,
         versions=versions,
         version_subjects=version_subjects,
         chunks=chunks,
@@ -1199,6 +1223,17 @@ def _attach_blob_storage_ddl(blobs: Table) -> None:
     """
     external = DDL("ALTER TABLE %(fullname)s ALTER COLUMN data SET STORAGE EXTERNAL").execute_if(dialect="postgresql")
     event.listen(blobs, "after_create", external)
+
+
+def _attach_fresh_storage_ddl(fresh: Table) -> None:
+    """Keep each signature on its row's own page — PostgreSQL only.
+
+    A scan reads the bits of every pending file, and by default one in six
+    is large enough to be moved out of the row, so a page is read for it
+    alone. MAIN moves a value out only when its row cannot fit a page.
+    """
+    main = DDL("ALTER TABLE %(fullname)s ALTER COLUMN bits SET STORAGE MAIN").execute_if(dialect="postgresql")
+    event.listen(fresh, "after_create", main)
 
 
 def _attach_path_range_ddl(grants: Table) -> None:

@@ -71,6 +71,7 @@ from vfs.paths import MAX_PATH_LENGTH, MAX_SEGMENT_LENGTH, Path
 TABLE_ATTRS = (
     "entry",
     "content",
+    "fresh",
     "versions",
     "version_subjects",
     "chunks",
@@ -221,6 +222,7 @@ class TestBuildVFSTables:
             "vfs_entries",
             "vfs_content",
             "vfs_blobs",
+            "vfs_fresh",
             "vfs_versions",
             "vfs_version_subjects",
             "vfs_chunks",
@@ -271,9 +273,43 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
         assert keys["ix_vfs_entries_owner_id"] == ["owner_id", "path"]
 
-    def test_the_schema_format_is_44(self) -> None:
-        # Gives the live-name index Postgres's pattern operators, so ls never ties onto it.
-        assert SCHEMA_FORMAT_VERSION == 44
+    def test_the_schema_format_is_45(self) -> None:
+        # Adds the table that holds what a write derives for the readers that come before the index.
+        assert SCHEMA_FORMAT_VERSION == 45
+
+    def test_a_fresh_row_is_keyed_by_its_entry_and_names_its_text(self, tables: VFSTables) -> None:
+        fresh = tables.fresh
+        assert [column.name for column in fresh.columns] == [
+            "entry_id",
+            "body_hash",
+            "render_generation",
+            "sig_tag",
+            "bits",
+            "words_tag",
+            "chunk_lengths",
+            "words",
+        ]
+        assert [column.name for column in fresh.primary_key.columns] == ["entry_id"]
+        assert type(fresh.c.entry_id.type) is type(tables.content.c.entry_id.type) is ULIDKey
+        nullable = {column.name for column in fresh.columns if column.nullable}
+        assert nullable == {"render_generation", "words_tag", "chunk_lengths", "words"}
+        assert not fresh.indexes and not fresh.foreign_keys
+
+    def test_postgres_alone_keeps_a_signature_on_its_rows_page(self) -> None:
+        """Guards: a scan of the pending files reading a page apart for every sixth signature."""
+
+        def emitted(url: str) -> list[str]:
+            statements: list[str] = []
+
+            def record(sql: object, *args: object, **kwargs: object) -> None:
+                statements.append(str(sql.compile(dialect=engine.dialect)))  # ty: ignore[missing-attribute]
+
+            engine = create_mock_engine(url, record)
+            build_vfs_tables(schema="tenant").metadata.create_all(engine, checkfirst=False)
+            return [sql for sql in statements if "vfs_fresh" in sql and "STORAGE" in sql]
+
+        assert emitted("sqlite://") == []
+        assert emitted("postgresql://") == ["ALTER TABLE tenant.vfs_fresh ALTER COLUMN bits SET STORAGE MAIN"]
 
     def test_the_grants_key_carries_the_level_on_postgres_alone(self, tables: VFSTables) -> None:
         """Guards: a statement reading a caller's grants at a level visiting the table for each row's level."""

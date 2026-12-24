@@ -1,0 +1,338 @@
+[
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "key-order",
+"width": 1,
+"mix_false": 10267.06,
+"trigrams_tested_a_row": 1.12,
+"terms": 1.21
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "key-order",
+"width": 2,
+"mix_false": 5531.42,
+"trigrams_tested_a_row": 1.66,
+"terms": 2.39
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "key-order",
+"width": 4,
+"mix_false": 2212.93,
+"trigrams_tested_a_row": 2.15,
+"terms": 4.5
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "key-order",
+"width": 8,
+"mix_false": 855.29,
+"trigrams_tested_a_row": 2.46,
+"terms": 7.95
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "key-order",
+"width": 16,
+"mix_false": 611.18,
+"trigrams_tested_a_row": 2.56,
+"terms": 11.02
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "key-order",
+"width": 32,
+"mix_false": 600.23,
+"trigrams_tested_a_row": 2.57,
+"terms": 11.81
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "key-order",
+"width": 1000,
+"mix_false": 600.17,
+"trigrams_tested_a_row": 2.57,
+"terms": 11.92
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "rarest",
+"width": 1,
+"mix_false": 6550.97,
+"trigrams_tested_a_row": 1.14,
+"terms": 1.21
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "rarest",
+"width": 2,
+"mix_false": 2360.27,
+"trigrams_tested_a_row": 1.55,
+"terms": 2.39
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "rarest",
+"width": 4,
+"mix_false": 849.29,
+"trigrams_tested_a_row": 1.79,
+"terms": 4.5
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "rarest",
+"width": 8,
+"mix_false": 611.55,
+"trigrams_tested_a_row": 1.91,
+"terms": 7.95
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "rarest",
+"width": 16,
+"mix_false": 600.45,
+"trigrams_tested_a_row": 1.94,
+"terms": 11.02
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "rarest",
+"width": 32,
+"mix_false": 600.17,
+"trigrams_tested_a_row": 1.95,
+"terms": 11.81
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "rarest",
+"width": 1000,
+"mix_false": 600.17,
+"trigrams_tested_a_row": 1.95,
+"terms": 11.92
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "spread",
+"width": 1,
+"mix_false": 9723.65,
+"trigrams_tested_a_row": 1.1,
+"terms": 1.21
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "spread",
+"width": 2,
+"mix_false": 5046.34,
+"trigrams_tested_a_row": 1.63,
+"terms": 2.39
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "spread",
+"width": 4,
+"mix_false": 2014.41,
+"trigrams_tested_a_row": 2.11,
+"terms": 4.5
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "spread",
+"width": 8,
+"mix_false": 791.21,
+"trigrams_tested_a_row": 2.38,
+"terms": 7.95
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "spread",
+"width": 16,
+"mix_false": 608.97,
+"trigrams_tested_a_row": 2.47,
+"terms": 11.02
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "spread",
+"width": 32,
+"mix_false": 600.2,
+"trigrams_tested_a_row": 2.47,
+"terms": 11.81
+},
+{
+"format": "bloom-k1-pow2-2.5-512-67108864-fib",
+"pick": "spread",
+"width": 1000,
+"mix_false": 600.17,
+"trigrams_tested_a_row": 2.47,
+"terms": 11.92
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "key-order",
+"width": 1,
+"mix_false": 6456.17,
+"trigrams_tested_a_row": 1.15,
+"terms": 1.21
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "key-order",
+"width": 2,
+"mix_false": 2911.99,
+"trigrams_tested_a_row": 1.52,
+"terms": 2.39
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "key-order",
+"width": 4,
+"mix_false": 846.72,
+"trigrams_tested_a_row": 1.84,
+"terms": 4.5
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "key-order",
+"width": 8,
+"mix_false": 187.51,
+"trigrams_tested_a_row": 2.02,
+"terms": 7.95
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "key-order",
+"width": 16,
+"mix_false": 52.2,
+"trigrams_tested_a_row": 2.07,
+"terms": 11.02
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "key-order",
+"width": 32,
+"mix_false": 48.7,
+"trigrams_tested_a_row": 2.07,
+"terms": 11.81
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "key-order",
+"width": 1000,
+"mix_false": 48.67,
+"trigrams_tested_a_row": 2.07,
+"terms": 11.92
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "rarest",
+"width": 1,
+"mix_false": 1685.47,
+"trigrams_tested_a_row": 1.19,
+"terms": 1.21
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "rarest",
+"width": 2,
+"mix_false": 428.53,
+"trigrams_tested_a_row": 1.36,
+"terms": 2.39
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "rarest",
+"width": 4,
+"mix_false": 116.8,
+"trigrams_tested_a_row": 1.47,
+"terms": 4.5
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "rarest",
+"width": 8,
+"mix_false": 52.75,
+"trigrams_tested_a_row": 1.54,
+"terms": 7.95
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "rarest",
+"width": 16,
+"mix_false": 48.75,
+"trigrams_tested_a_row": 1.56,
+"terms": 11.02
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "rarest",
+"width": 32,
+"mix_false": 48.67,
+"trigrams_tested_a_row": 1.57,
+"terms": 11.81
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "rarest",
+"width": 1000,
+"mix_false": 48.67,
+"trigrams_tested_a_row": 1.57,
+"terms": 11.92
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "spread",
+"width": 1,
+"mix_false": 6209.43,
+"trigrams_tested_a_row": 1.12,
+"terms": 1.21
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "spread",
+"width": 2,
+"mix_false": 2719.96,
+"trigrams_tested_a_row": 1.51,
+"terms": 2.39
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "spread",
+"width": 4,
+"mix_false": 778.27,
+"trigrams_tested_a_row": 1.82,
+"terms": 4.5
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "spread",
+"width": 8,
+"mix_false": 152.2,
+"trigrams_tested_a_row": 1.99,
+"terms": 7.95
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "spread",
+"width": 16,
+"mix_false": 52.87,
+"trigrams_tested_a_row": 2.04,
+"terms": 11.02
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "spread",
+"width": 32,
+"mix_false": 48.68,
+"trigrams_tested_a_row": 2.05,
+"terms": 11.81
+},
+{
+"format": "bloom-k3-fine64-8-512-67108864-fib64",
+"pick": "spread",
+"width": 1000,
+"mix_false": 48.67,
+"trigrams_tested_a_row": 2.05,
+"terms": 11.92
+}
+]

@@ -1,0 +1,25 @@
+{
+ "upgrade": {
+  "landings": 20,
+  "failed": 19,
+  "errors": {
+   "<class 'asyncpg.exceptions.DeadlockDetectedError'>: deadlock detected": 19
+  },
+  "seconds": 16.18,
+  "chunks still without a vector": 58
+ },
+ "claim first": {
+  "landings": 20,
+  "failed": 0,
+  "errors": {},
+  "seconds": 0.26,
+  "chunks still without a vector": 0
+ },
+ "already recorded": {
+  "landings": 20,
+  "failed": 0,
+  "errors": {},
+  "seconds": 0.26,
+  "chunks still without a vector": 0
+ }
+}

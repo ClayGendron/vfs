@@ -1,0 +1,115 @@
+{
+ "base_chunks": 76533,
+ "fresh_chunks": 17103,
+ "avg_dl": [
+  219.75585695059647,
+  219.94368618907257
+ ],
+ "queries": 269,
+ "k": {
+  "10": {
+   "today, shipped": {
+    "wrong_rankings": 107,
+    "head_blocks_total": 6494,
+    "tail_blocks_total": 11623,
+    "tail_blocks_p90": 113
+   },
+   "today, whole rest": {
+    "wrong_rankings": 0,
+    "head_blocks_total": 6494,
+    "tail_blocks_total": 22024,
+    "tail_blocks_p90": 217
+   },
+   "rescaled, shipped": {
+    "wrong_rankings": 108,
+    "head_blocks_total": 6494,
+    "tail_blocks_total": 11652,
+    "tail_blocks_p90": 113
+   },
+   "rescaled, whole rest": {
+    "wrong_rankings": 0,
+    "head_blocks_total": 6494,
+    "tail_blocks_total": 22002,
+    "tail_blocks_p90": 217
+   },
+   "unscaled, shipped": {
+    "wrong_rankings": 110,
+    "head_blocks_total": 6494,
+    "tail_blocks_total": 11617,
+    "tail_blocks_p90": 113
+   },
+   "unscaled, whole rest": {
+    "wrong_rankings": 3,
+    "head_blocks_total": 6494,
+    "tail_blocks_total": 21985,
+    "tail_blocks_p90": 217
+   },
+   "joined, shipped": {
+    "wrong_rankings": 105,
+    "head_blocks_total": 6494,
+    "tail_blocks_total": 10541,
+    "tail_blocks_p90": 105
+   },
+   "joined, whole rest": {
+    "wrong_rankings": 0,
+    "head_blocks_total": 6494,
+    "tail_blocks_total": 21434,
+    "tail_blocks_p90": 217
+   },
+   "every_block_total": 31409,
+   "every_block_median": 74
+  },
+  "1000": {
+   "today, shipped": {
+    "wrong_rankings": 92,
+    "head_blocks_total": 6494,
+    "tail_blocks_total": 21149,
+    "tail_blocks_p90": 203
+   },
+   "today, whole rest": {
+    "wrong_rankings": 0,
+    "head_blocks_total": 6494,
+    "tail_blocks_total": 24897,
+    "tail_blocks_p90": 234
+   },
+   "rescaled, shipped": {
+    "wrong_rankings": 91,
+    "head_blocks_total": 6494,
+    "tail_blocks_total": 21156,
+    "tail_blocks_p90": 203
+   },
+   "rescaled, whole rest": {
+    "wrong_rankings": 0,
+    "head_blocks_total": 6494,
+    "tail_blocks_total": 24897,
+    "tail_blocks_p90": 234
+   },
+   "unscaled, shipped": {
+    "wrong_rankings": 91,
+    "head_blocks_total": 6494,
+    "tail_blocks_total": 21149,
+    "tail_blocks_p90": 203
+   },
+   "unscaled, whole rest": {
+    "wrong_rankings": 0,
+    "head_blocks_total": 6494,
+    "tail_blocks_total": 24896,
+    "tail_blocks_p90": 234
+   },
+   "joined, shipped": {
+    "wrong_rankings": 109,
+    "head_blocks_total": 6494,
+    "tail_blocks_total": 19855,
+    "tail_blocks_p90": 200
+   },
+   "joined, whole rest": {
+    "wrong_rankings": 0,
+    "head_blocks_total": 6494,
+    "tail_blocks_total": 24846,
+    "tail_blocks_p90": 234
+   },
+   "every_block_total": 31409,
+   "every_block_median": 74
+  }
+ }
+}

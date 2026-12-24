@@ -1,0 +1,58 @@
+{
+ ".py carry=True": {
+  "chunks": 61,
+  "first_embedded": 61,
+  "embedded_per_edit": 1.3,
+  "write_txn": {
+   "p50_ms": 60.533,
+   "p90_ms": 114.815,
+   "max_ms": 137.976,
+   "n": 50
+  },
+  "highest_id": 3111,
+  "lowest_id": 3051,
+  "statements_per_edit_with_the_fill": 24.4
+ },
+ ".py carry=False": {
+  "chunks": 61,
+  "first_embedded": 61,
+  "embedded_per_edit": 61.0,
+  "write_txn": {
+   "p50_ms": 40.917,
+   "p90_ms": 71.084,
+   "max_ms": 86.911,
+   "n": 50
+  },
+  "highest_id": 3111,
+  "lowest_id": 3051,
+  "statements_per_edit_with_the_fill": 22.3
+ },
+ ".md carry=True": {
+  "chunks": 60,
+  "first_embedded": 62,
+  "embedded_per_edit": 1.56,
+  "write_txn": {
+   "p50_ms": 46.971,
+   "p90_ms": 56.72,
+   "max_ms": 80.722,
+   "n": 50
+  },
+  "highest_id": 3103,
+  "lowest_id": 3044,
+  "statements_per_edit_with_the_fill": 24.4
+ },
+ ".md carry=False": {
+  "chunks": 60,
+  "first_embedded": 62,
+  "embedded_per_edit": 60.82,
+  "write_txn": {
+   "p50_ms": 23.167,
+   "p90_ms": 41.362,
+   "max_ms": 63.262,
+   "n": 50
+  },
+  "highest_id": 3103,
+  "lowest_id": 3044,
+  "statements_per_edit_with_the_fill": 22.4
+ }
+}

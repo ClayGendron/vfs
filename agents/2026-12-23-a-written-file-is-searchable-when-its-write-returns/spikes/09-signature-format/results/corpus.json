@@ -1,0 +1,416 @@
+{
+ "bytes": {
+  "n": 25000,
+  "mean": 14914,
+  "p10": 261,
+  "p25": 1359,
+  "p50": 4317,
+  "p75": 12469,
+  "p90": 31761,
+  "p95": 53644,
+  "p99": 173246,
+  "max": 1727104
+ },
+ "grams": {
+  "n": 25000,
+  "mean": 1524,
+  "p10": 180,
+  "p25": 549,
+  "p50": 1112,
+  "p75": 2029,
+  "p90": 3394,
+  "p95": 4427,
+  "p99": 6641,
+  "max": 19055
+ },
+ "prose_bytes": {
+  "n": 5008,
+  "mean": 16758,
+  "p10": 409,
+  "p25": 1648,
+  "p50": 6011,
+  "p75": 17874,
+  "p90": 38117,
+  "p95": 53542,
+  "p99": 123479,
+  "max": 1366733
+ },
+ "prose_grams": {
+  "n": 5008,
+  "mean": 2013,
+  "p10": 258,
+  "p25": 682,
+  "p50": 1553,
+  "p75": 3001,
+  "p90": 4463,
+  "p95": 5144,
+  "p99": 6839,
+  "max": 16670
+ },
+ "code_bytes": {
+  "n": 19992,
+  "mean": 14452,
+  "p10": 223,
+  "p25": 1303,
+  "p50": 4019,
+  "p75": 11251,
+  "p90": 29128,
+  "p95": 53788,
+  "p99": 183253,
+  "max": 1727104
+ },
+ "code_grams": {
+  "n": 19992,
+  "mean": 1401,
+  "p10": 171,
+  "p25": 528,
+  "p50": 1043,
+  "p75": 1836,
+  "p90": 2988,
+  "p95": 3939,
+  "p99": 6524,
+  "max": 19055
+ },
+ "by_size": {
+  "0-1024": {
+   "prose": {
+    "n": 928,
+    "mean": 254,
+    "p10": 33,
+    "p25": 128,
+    "p50": 248,
+    "p75": 369,
+    "p90": 482,
+    "p95": 521,
+    "p99": 589,
+    "max": 695
+   },
+   "code": {
+    "n": 4218,
+    "mean": 224,
+    "p10": 64,
+    "p25": 103,
+    "p50": 177,
+    "p75": 330,
+    "p90": 451,
+    "p95": 499,
+    "p99": 558,
+    "max": 649
+   }
+  },
+  "1024-3072": {
+   "prose": {
+    "n": 833,
+    "mean": 775,
+    "p10": 477,
+    "p25": 617,
+    "p50": 765,
+    "p75": 937,
+    "p90": 1095,
+    "p95": 1199,
+    "p99": 1349,
+    "max": 1589
+   },
+   "code": {
+    "n": 4488,
+    "mean": 720,
+    "p10": 469,
+    "p25": 583,
+    "p50": 715,
+    "p75": 851,
+    "p90": 979,
+    "p95": 1052,
+    "p99": 1195,
+    "max": 1645
+   }
+  },
+  "3072-5120": {
+   "prose": {
+    "n": 562,
+    "mean": 1265,
+    "p10": 892,
+    "p25": 1088,
+    "p50": 1269,
+    "p75": 1450,
+    "p90": 1639,
+    "p95": 1744,
+    "p99": 1973,
+    "max": 2154
+   },
+   "code": {
+    "n": 2521,
+    "mean": 1092,
+    "p10": 792,
+    "p25": 951,
+    "p50": 1099,
+    "p75": 1248,
+    "p90": 1385,
+    "p95": 1473,
+    "p99": 1619,
+    "max": 3542
+   }
+  },
+  "5120-10240": {
+   "prose": {
+    "n": 809,
+    "mean": 1845,
+    "p10": 1176,
+    "p25": 1532,
+    "p50": 1853,
+    "p75": 2155,
+    "p90": 2462,
+    "p95": 2665,
+    "p99": 3091,
+    "max": 7325
+   },
+   "code": {
+    "n": 3359,
+    "mean": 1478,
+    "p10": 1020,
+    "p25": 1249,
+    "p50": 1487,
+    "p75": 1715,
+    "p90": 1940,
+    "p95": 2080,
+    "p99": 2324,
+    "max": 3403
+   }
+  },
+  "10240-32768": {
+   "prose": {
+    "n": 1233,
+    "mean": 3074,
+    "p10": 1940,
+    "p25": 2465,
+    "p50": 3040,
+    "p75": 3707,
+    "p90": 4196,
+    "p95": 4521,
+    "p99": 5116,
+    "max": 11055
+   },
+   "code": {
+    "n": 3636,
+    "mean": 2280,
+    "p10": 1458,
+    "p25": 1858,
+    "p50": 2249,
+    "p75": 2711,
+    "p90": 3140,
+    "p95": 3379,
+    "p99": 3937,
+    "max": 5954
+   }
+  },
+  "32768-131072": {
+   "prose": {
+    "n": 597,
+    "mean": 4816,
+    "p10": 3346,
+    "p25": 4250,
+    "p50": 4807,
+    "p75": 5462,
+    "p90": 6305,
+    "p95": 6754,
+    "p99": 8042,
+    "max": 11653
+   },
+   "code": {
+    "n": 1425,
+    "mean": 3976,
+    "p10": 2573,
+    "p25": 3271,
+    "p50": 3878,
+    "p75": 4668,
+    "p90": 5589,
+    "p95": 6016,
+    "p99": 7274,
+    "max": 17984
+   }
+  },
+  "131072-4194304": {
+   "prose": {
+    "n": 46,
+    "mean": 7212,
+    "p10": 3298,
+    "p25": 5455,
+    "p50": 6827,
+    "p75": 8373,
+    "p90": 9537,
+    "p95": 16321,
+    "p99": 16670,
+    "max": 16670
+   },
+   "code": {
+    "n": 345,
+    "mean": 6290,
+    "p10": 3005,
+    "p25": 4948,
+    "p50": 6463,
+    "p75": 7594,
+    "p90": 8565,
+    "p95": 9525,
+    "p99": 16731,
+    "max": 19055
+   }
+  }
+ },
+ "checkouts": {
+  "manticoresearch": 2580,
+  "vfs": 4063,
+  "lucene": 2215,
+  "lance": 2082,
+  "tantivy": 382,
+  "paradedb": 1807,
+  "vespa": 781,
+  "milvus": 1706,
+  "postgres": 2312,
+  "qdrant": 1895,
+  "sgp": 474,
+  "elasticsearch": 978,
+  "sqlite": 1532,
+  "pgvector": 102,
+  "lancedb": 1205,
+  "pg_textsearch": 390,
+  "sqlite-vec": 186,
+  "zoekt": 235,
+  "VectorChord-bm25": 75
+ },
+ "refused": [
+  {
+   "name": "lance/benchmarks/emeans/sweep/sweep.jsonl",
+   "bytes": 2151953,
+   "grams": 2510
+  },
+  {
+   "name": "lance/benchmarks/sift/Results.ipynb",
+   "bytes": 78393,
+   "grams": 31702
+  },
+  {
+   "name": "lance/notebooks/youtube_transcript_search.ipynb",
+   "bytes": 54385,
+   "grams": 27983
+  },
+  {
+   "name": "lance/benchmarks/full_report/report.ipynb",
+   "bytes": 399107,
+   "grams": 54406
+  },
+  {
+   "name": "lancedb/docs/web-tests/ts/package-lock.json",
+   "bytes": 200275,
+   "grams": 27416
+  },
+  {
+   "name": "lancedb/nodejs/examples/pnpm-lock.yaml",
+   "bytes": 116931,
+   "grams": 26066
+  },
+  {
+   "name": "lancedb/nodejs/pnpm-lock.yaml",
+   "bytes": 259026,
+   "grams": 39113
+  },
+  {
+   "name": "lucene/lucene/spatial-extras/src/test-files/data/geonames-IE.txt",
+   "bytes": 2400527,
+   "grams": 11938
+  },
+  {
+   "name": "lucene/lucene/spatial-extras/src/test-files/data/countries-poly.txt",
+   "bytes": 2880558,
+   "grams": 3984
+  },
+  {
+   "name": "lucene/lucene/analysis/common/src/test/org/apache/lucene/analysis/email/urls.from.random.text.with.urls.txt",
+   "bytes": 42409,
+   "grams": 27437
+  },
+  {
+   "name": "lucene/lucene/analysis/common/src/test/org/apache/lucene/analysis/email/random.text.with.urls.txt",
+   "bytes": 96103,
+   "grams": 31160
+  },
+  {
+   "name": "manticoresearch/test/test_080/model.bin",
+   "bytes": 4204980,
+   "grams": 315
+  },
+  {
+   "name": "manticoresearch/test/test_043/model.bin",
+   "bytes": 3840715,
+   "grams": 402
+  },
+  {
+   "name": "manticoresearch/test/test_138/model.bin",
+   "bytes": 6647679,
+   "grams": 952
+  },
+  {
+   "name": "manticoresearch/manual/chinese/Changelog.md",
+   "bytes": 481614,
+   "grams": 28821
+  },
+  {
+   "name": "milvus/pkg/go.sum",
+   "bytes": 140594,
+   "grams": 34394
+  },
+  {
+   "name": "milvus/go.sum",
+   "bytes": 176779,
+   "grams": 38252
+  },
+  {
+   "name": "postgres/src/backend/po/zh_CN.po",
+   "bytes": 905313,
+   "grams": 22853
+  },
+  {
+   "name": "sgp/pnpm-lock.yaml",
+   "bytes": 1053912,
+   "grams": 57777
+  },
+  {
+   "name": "sgp/doc/_resources/assets/logo-theme-dark.svg",
+   "bytes": 34354,
+   "grams": 22525
+  },
+  {
+   "name": "sgp/go.sum",
+   "bytes": 354715,
+   "grams": 50408
+  },
+  {
+   "name": "sgp/deps.bzl",
+   "bytes": 364441,
+   "grams": 38791
+  },
+  {
+   "name": "sqlite/test/window3.test",
+   "bytes": 5163177,
+   "grams": 2909
+  },
+  {
+   "name": "sqlite/art/sqlite370.eps",
+   "bytes": 347823,
+   "grams": 108795
+  },
+  {
+   "name": "tantivy/benches/hdfs.json",
+   "bytes": 22406992,
+   "grams": 3689
+  },
+  {
+   "name": "tantivy/benches/gh.json",
+   "bytes": 2370381,
+   "grams": 26485
+  },
+  {
+   "name": "vfs/context/research/studies/2026-08-26-glean/hierarchy-edges-experiment/hierarchy_edges.json",
+   "bytes": 5063312,
+   "grams": 5172
+  }
+ ]
+}

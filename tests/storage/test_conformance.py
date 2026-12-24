@@ -1250,7 +1250,11 @@ class TestPostgresNameGlobPlan:
             captured: list[Captured] = []
 
             def capture(conn, cursor, statement, parameters, context, executemany) -> None:
-                if statement.startswith("SELECT") and "vfs_entries.name" in statement and "LIMIT" in statement:
+                if (
+                    statement.startswith(("SELECT", "WITH page"))
+                    and "vfs_entries.name" in statement
+                    and "LIMIT" in statement
+                ):
                     captured.append((statement, parameters, ()))
 
             engine = storage._host.engine
@@ -1270,8 +1274,10 @@ class TestPostgresNameGlobPlan:
                     grepped = await storage.grep(pattern="needle", globs=(f"**/{name}",), allow_scan=True)
                     assert grepped.success is True and [str(r.path) for r in grepped.rows] == expected, name
                     assert len(captured) == 1, (name, captured)
+                    # The signatures joined to the page are a table of their own; the bound is on the entries read.
                     nodes = _nodes(await _explain(storage, captured[0]))
-                    assert {node["Index Name"] for node in nodes if "Index Name" in node} == {LIVE_NAME_INDEX}, nodes
+                    used = {node["Index Name"] for node in nodes if "Index Name" in node}
+                    assert {name for name in used if "vfs_fresh" not in name} == {LIVE_NAME_INDEX}, nodes
                     assert _rows_read(nodes) == 100, nodes
             finally:
                 event.remove(engine.sync_engine, "before_cursor_execute", capture)
@@ -1355,6 +1361,16 @@ class TestPostgresBlobColumn:
             "WHERE n.nspname = :schema AND c.relname = 'vfs_blobs' AND a.attname = 'data'",
         )
         assert (kind, storage) == ("bytea", "e")
+
+    async def test_a_signature_stays_on_its_rows_page(self) -> None:
+        # MAIN: a scan reads the bits of every pending file, and one moved out of the row is a page of its own.
+        kind, storage = await _blob_column(
+            "VFS_TEST_POSTGRES_URL",
+            "SELECT format_type(a.atttypid, a.atttypmod), a.attstorage::text FROM pg_attribute a "
+            "JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = :schema AND c.relname = 'vfs_fresh' AND a.attname = 'bits'",
+        )
+        assert (kind, storage) == ("bytea", "m")
 
 
 @pytest.mark.postgres

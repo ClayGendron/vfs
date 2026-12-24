@@ -1,0 +1,46 @@
+{
+ "pushed": {
+  "rare": {
+   "hits": 3,
+   "ms": 304.565,
+   "client_ms": 1197.926
+  },
+  "short": {
+   "hits": 302,
+   "ms": 624.556,
+   "client_ms": 940.182
+  },
+  "common": {
+   "hits": 11654,
+   "ms": 364.032,
+   "client_ms": 973.585
+  }
+ },
+ "signature_100k": {
+  "bytes": 77668352,
+  "rare": {
+   "candidates": 65,
+   "nominate_ms": 51.765
+  },
+  "identifier": {
+   "candidates": 1069,
+   "nominate_ms": 67.116
+  },
+  "insensitive": {
+   "candidates": 3381,
+   "nominate_ms": 76.97
+  },
+  "alternation": {
+   "candidates": 14892,
+   "nominate_ms": 185.28
+  },
+  "short": {
+   "candidates": 30348,
+   "nominate_ms": 65.338
+  },
+  "common": {
+   "candidates": 50263,
+   "nominate_ms": 116.215
+  }
+ }
+}

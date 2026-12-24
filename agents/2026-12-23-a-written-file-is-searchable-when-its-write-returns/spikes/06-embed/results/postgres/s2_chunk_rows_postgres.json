@@ -1,0 +1,384 @@
+{
+ "today": {
+  "create 4KB": {
+   "p50_ms": 59.627,
+   "p90_ms": 113.634,
+   "max_ms": 131.751,
+   "n": 30,
+   "split_cpu_ms": 0.0,
+   "all_cpu_ms": 10.3,
+   "statements": 10,
+   "copies": 4,
+   "wal_bytes_per_write": 6512
+  },
+  "overwrite 4KB": {
+   "p50_ms": 53.235,
+   "p90_ms": 126.894,
+   "max_ms": 225.18,
+   "n": 30,
+   "split_cpu_ms": 0.001,
+   "all_cpu_ms": 9.892,
+   "statements": 7,
+   "copies": 2,
+   "wal_bytes_per_write": 9040
+  },
+  "create 100KB": {
+   "p50_ms": 33.215,
+   "p90_ms": 84.036,
+   "max_ms": 94.054,
+   "n": 30,
+   "split_cpu_ms": 0.001,
+   "all_cpu_ms": 8.682,
+   "statements": 10,
+   "copies": 4,
+   "wal_bytes_per_write": 62886
+  },
+  "overwrite 100KB": {
+   "p50_ms": 46.631,
+   "p90_ms": 84.665,
+   "max_ms": 103.56,
+   "n": 30,
+   "split_cpu_ms": 0.001,
+   "all_cpu_ms": 12.219,
+   "statements": 7,
+   "copies": 2,
+   "wal_bytes_per_write": 107948
+  },
+  "batch 100": {
+   "s": 0.199,
+   "split_cpu_s": 0.0,
+   "all_cpu_s": 0.044,
+   "statements": 24,
+   "copies": 4,
+   "wal_bytes": 910821,
+   "copied": {
+    "vfs_segments": 558,
+    "vfs_edges": 117,
+    "vfs_versions": 100,
+    "vfs_content": 100
+   },
+   "top": [
+    [
+     "INSERT INTO vfs_entries",
+     4
+    ],
+    [
+     "SELECT vfs_principal_revisions.revision FROM vfs_principal_revisions W",
+     2
+    ],
+    [
+     "MANY INSERT INTO vfs_entries",
+     2
+    ],
+    [
+     "SELECT vfs_entries.entry_id, vfs_entries.path, vfs_entries.kind, vfs_e",
+     1
+    ],
+    [
+     "SELECT vfs_grants.path_prefix, vfs_grants.level FROM vfs_grants WHERE ",
+     1
+    ],
+    [
+     "SAVEPOINT sa_savepoint_1",
+     1
+    ]
+   ]
+  },
+  "batch 10000": {
+   "s": 11.604,
+   "split_cpu_s": 0.0,
+   "all_cpu_s": 2.028,
+   "statements": 48,
+   "copies": 13,
+   "wal_bytes": 100281003,
+   "copied": {
+    "vfs_segments": 55198,
+    "vfs_edges": 11318,
+    "vfs_versions": 10000,
+    "vfs_content": 10000
+   },
+   "top": [
+    [
+     "MANY INSERT INTO vfs_entries",
+     13
+    ],
+    [
+     "SELECT vfs_principal_revisions.revision FROM vfs_principal_revisions W",
+     2
+    ],
+    [
+     "SELECT vfs_entries.entry_id, vfs_entries.path, vfs_entries.kind, vfs_e",
+     1
+    ],
+    [
+     "SELECT vfs_grants.path_prefix, vfs_grants.level FROM vfs_grants WHERE ",
+     1
+    ],
+    [
+     "SAVEPOINT sa_savepoint_1",
+     1
+    ],
+    [
+     "INSERT INTO vfs_entries",
+     1
+    ]
+   ]
+  }
+ },
+ "chunk": {
+  "create 4KB": {
+   "p50_ms": 53.556,
+   "p90_ms": 114.918,
+   "max_ms": 178.892,
+   "n": 30,
+   "split_cpu_ms": 1.467,
+   "all_cpu_ms": 10.46,
+   "statements": 10,
+   "copies": 5,
+   "wal_bytes_per_write": 12132
+  },
+  "overwrite 4KB": {
+   "p50_ms": 38.047,
+   "p90_ms": 76.753,
+   "max_ms": 94.177,
+   "n": 30,
+   "split_cpu_ms": 1.765,
+   "all_cpu_ms": 12.025,
+   "statements": 9,
+   "copies": 3,
+   "wal_bytes_per_write": 14618
+  },
+  "create 100KB": {
+   "p50_ms": 158.873,
+   "p90_ms": 276.385,
+   "max_ms": 303.519,
+   "n": 30,
+   "split_cpu_ms": 32.208,
+   "all_cpu_ms": 47.653,
+   "statements": 10,
+   "copies": 5,
+   "wal_bytes_per_write": 201906
+  },
+  "overwrite 100KB": {
+   "p50_ms": 234.387,
+   "p90_ms": 323.023,
+   "max_ms": 361.983,
+   "n": 30,
+   "split_cpu_ms": 36.706,
+   "all_cpu_ms": 55.715,
+   "statements": 9,
+   "copies": 3,
+   "wal_bytes_per_write": 350623
+  },
+  "batch 100": {
+   "s": 0.933,
+   "split_cpu_s": 0.229,
+   "all_cpu_s": 0.286,
+   "statements": 24,
+   "copies": 5,
+   "wal_bytes": 1944781,
+   "copied": {
+    "vfs_segments": 558,
+    "vfs_edges": 117,
+    "vfs_versions": 100,
+    "vfs_content": 100,
+    "vfs_chunks": 544
+   },
+   "top": [
+    [
+     "INSERT INTO vfs_entries",
+     4
+    ],
+    [
+     "SELECT vfs_principal_revisions.revision FROM vfs_principal_revisions W",
+     2
+    ],
+    [
+     "MANY INSERT INTO vfs_entries",
+     2
+    ],
+    [
+     "SELECT vfs_entries.entry_id, vfs_entries.path, vfs_entries.kind, vfs_e",
+     1
+    ],
+    [
+     "SELECT vfs_grants.path_prefix, vfs_grants.level FROM vfs_grants WHERE ",
+     1
+    ],
+    [
+     "SAVEPOINT sa_savepoint_1",
+     1
+    ]
+   ]
+  },
+  "batch 10000": {
+   "s": 86.23,
+   "split_cpu_s": 30.616,
+   "all_cpu_s": 33.827,
+   "statements": 54,
+   "copies": 28,
+   "wal_bytes": 218817280,
+   "copied": {
+    "vfs_segments": 55198,
+    "vfs_edges": 11318,
+    "vfs_versions": 10000,
+    "vfs_content": 10000,
+    "vfs_chunks": 62514
+   },
+   "top": [
+    [
+     "MANY INSERT INTO vfs_entries",
+     15
+    ],
+    [
+     "SELECT vfs_principal_revisions.revision FROM vfs_principal_revisions W",
+     2
+    ],
+    [
+     "SELECT vfs_entries.entry_id, vfs_entries.path, vfs_entries.kind, vfs_e",
+     1
+    ],
+    [
+     "SELECT vfs_grants.path_prefix, vfs_grants.level FROM vfs_grants WHERE ",
+     1
+    ],
+    [
+     "SAVEPOINT sa_savepoint_1",
+     1
+    ],
+    [
+     "INSERT INTO vfs_entries",
+     1
+    ]
+   ]
+  }
+ },
+ "chunk_and_links": {
+  "create 4KB": {
+   "p50_ms": 51.852,
+   "p90_ms": 72.403,
+   "max_ms": 210.743,
+   "n": 30,
+   "split_cpu_ms": 5.289,
+   "all_cpu_ms": 19.024,
+   "statements": 12,
+   "copies": 5,
+   "wal_bytes_per_write": 12204
+  },
+  "overwrite 4KB": {
+   "p50_ms": 58.175,
+   "p90_ms": 94.413,
+   "max_ms": 112.486,
+   "n": 30,
+   "split_cpu_ms": 5.445,
+   "all_cpu_ms": 18.606,
+   "statements": 11,
+   "copies": 3,
+   "wal_bytes_per_write": 14691
+  },
+  "create 100KB": {
+   "p50_ms": 369.844,
+   "p90_ms": 431.628,
+   "max_ms": 481.2,
+   "n": 30,
+   "split_cpu_ms": 111.508,
+   "all_cpu_ms": 134.445,
+   "statements": 12,
+   "copies": 5,
+   "wal_bytes_per_write": 191264
+  },
+  "overwrite 100KB": {
+   "p50_ms": 495.462,
+   "p90_ms": 655.102,
+   "max_ms": 815.436,
+   "n": 30,
+   "split_cpu_ms": 122.339,
+   "all_cpu_ms": 148.647,
+   "statements": 11,
+   "copies": 3,
+   "wal_bytes_per_write": 310747
+  },
+  "batch 100": {
+   "s": 2.754,
+   "split_cpu_s": 0.702,
+   "all_cpu_s": 0.81,
+   "statements": 26,
+   "copies": 5,
+   "wal_bytes": 1988709,
+   "copied": {
+    "vfs_segments": 558,
+    "vfs_edges": 117,
+    "vfs_versions": 100,
+    "vfs_content": 100,
+    "vfs_chunks": 544
+   },
+   "top": [
+    [
+     "INSERT INTO vfs_entries",
+     4
+    ],
+    [
+     "SELECT vfs_principal_revisions.revision FROM vfs_principal_revisions W",
+     2
+    ],
+    [
+     "MANY INSERT INTO vfs_entries",
+     2
+    ],
+    [
+     "SELECT vfs_entries.entry_id, vfs_entries.path, vfs_entries.kind, vfs_e",
+     1
+    ],
+    [
+     "SELECT vfs_grants.path_prefix, vfs_grants.level FROM vfs_grants WHERE ",
+     1
+    ],
+    [
+     "SAVEPOINT sa_savepoint_1",
+     1
+    ]
+   ]
+  },
+  "batch 10000": {
+   "s": 159.601,
+   "split_cpu_s": 82.311,
+   "all_cpu_s": 89.145,
+   "statements": 60,
+   "copies": 29,
+   "wal_bytes": 217954350,
+   "copied": {
+    "vfs_segments": 55198,
+    "vfs_edges": 11350,
+    "vfs_versions": 10000,
+    "vfs_content": 10000,
+    "vfs_chunks": 62514
+   },
+   "top": [
+    [
+     "MANY INSERT INTO vfs_entries",
+     15
+    ],
+    [
+     "SELECT vfs_entries.path, vfs_entries.entry_id FROM vfs_entries WHERE v",
+     3
+    ],
+    [
+     "SELECT vfs_principal_revisions.revision FROM vfs_principal_revisions W",
+     2
+    ],
+    [
+     "SELECT vfs_entries.entry_id, vfs_entries.path, vfs_entries.kind, vfs_e",
+     1
+    ],
+    [
+     "SELECT vfs_grants.path_prefix, vfs_grants.level FROM vfs_grants WHERE ",
+     1
+    ],
+    [
+     "SAVEPOINT sa_savepoint_1",
+     1
+    ]
+   ]
+  }
+ }
+}

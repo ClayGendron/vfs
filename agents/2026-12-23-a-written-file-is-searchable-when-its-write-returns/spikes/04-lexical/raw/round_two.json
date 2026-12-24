@@ -1,0 +1,63 @@
+{
+ "example": {
+  "terms": [
+   "type",
+   "next",
+   "mut",
+   "option"
+  ],
+  "term_df": {
+   "type": 8884,
+   "next": 3452,
+   "mut": 2552,
+   "option": 3077
+  },
+  "term_max": {
+   "type": 3.7692,
+   "next": 5.6696,
+   "mut": 6.2308,
+   "option": 6.0615
+  },
+  "chunk": 33560,
+  "true_score": 15.075086,
+  "true_rank": 1,
+  "score_from_two_rounds": 11.978872,
+  "score_at_1000": 7.206013,
+  "blocks_holding_it": {
+   "mut": {
+    "block_no": 14,
+    "block_max": 5.8411
+   },
+   "next": {
+    "block_no": 17,
+    "block_max": 5.4203
+   },
+   "option": {
+    "block_no": 16,
+    "block_max": 5.4163
+   },
+   "type": {
+    "block_no": 44,
+    "block_max": 3.6917
+   }
+  }
+ },
+ "phrase of 2 to 4 words": {
+  "queries": 200,
+  "overflowing_terms_2_or_more": 110,
+  "any_of_1000_differs": 42,
+  "top_10_differs": 15,
+  "top_10_set_differs": 13,
+  "top_1_differs": 5,
+  "chunks_missing_from_1000": 2920
+ },
+ "3 common words": {
+  "queries": 100,
+  "overflowing_terms_2_or_more": 100,
+  "any_of_1000_differs": 43,
+  "top_10_differs": 34,
+  "top_10_set_differs": 34,
+  "top_1_differs": 18,
+  "chunks_missing_from_1000": 9248
+ }
+}

@@ -1,0 +1,149 @@
+[
+ {
+  "moment": "indexed",
+  "caller": "whole view",
+  "query": "falcon lantern",
+  "paths": [
+   "/pub/faq.txt",
+   "/pub/plan.txt"
+  ],
+  "n_docs": 7,
+  "df": {
+   "falcon": 1,
+   "lantern": 1
+  },
+  "statements": 9,
+  "tables_read": [
+   "",
+   "vfs_entries+vfs_index_state",
+   "vfs_gram_epochs",
+   "vfs_lex_df",
+   "vfs_lex_stats",
+   "vfs_lex_postings",
+   "vfs_entries+vfs_lex_docs",
+   "vfs_entries+vfs_index_state",
+   "vfs_chunks"
+  ]
+ },
+ {
+  "moment": "rewritten, then granted, no refresh",
+  "caller": "whole view",
+  "query": "falcon lantern",
+  "paths": [
+   "/pub/faq.txt",
+   "/pub/plan.txt"
+  ],
+  "n_docs": 7,
+  "df": {
+   "falcon": 1,
+   "lantern": 1
+  },
+  "statements": 13,
+  "tables_read": [
+   "",
+   "vfs_entries+vfs_index_state",
+   "vfs_gram_epochs",
+   "vfs_lex_df",
+   "vfs_lex_stats",
+   "vfs_lex_postings",
+   "vfs_entries+vfs_lex_docs",
+   "vfs_entries",
+   "vfs_entries",
+   "vfs_content",
+   "vfs_index_state",
+   "vfs_chunks",
+   "vfs_content"
+  ]
+ },
+ {
+  "moment": "rewritten, then granted, no refresh",
+  "caller": "bob",
+  "query": "falcon lantern",
+  "paths": [
+   "/pub/faq.txt",
+   "/pub/plan.txt"
+  ],
+  "n_docs": 2,
+  "df": {
+   "falcon": 1,
+   "lantern": 1
+  },
+  "statements": 20,
+  "tables_read": [
+   "",
+   "vfs_meta",
+   "vfs_memberships",
+   "vfs_principal_revisions+vfs_relabels",
+   "vfs_grants",
+   "vfs_meta",
+   "vfs_entries+vfs_index_state",
+   "vfs_gram_epochs",
+   "vfs_lex_df",
+   "vfs_lex_stats",
+   "vfs_entries+vfs_lex_docs",
+   "vfs_lex_postings",
+   "vfs_entries+vfs_lex_docs",
+   "vfs_entries+vfs_lex_docs",
+   "vfs_entries",
+   "vfs_entries",
+   "vfs_content",
+   "vfs_index_state",
+   "vfs_chunks",
+   "vfs_content"
+  ]
+ },
+ {
+  "moment": "refreshed",
+  "caller": "whole view",
+  "query": "falcon lantern",
+  "paths": [
+   "/pub/faq.txt",
+   "/pub/plan.txt"
+  ],
+  "n_docs": 8,
+  "df": {
+   "falcon": 1,
+   "lantern": 2
+  },
+  "statements": 9,
+  "tables_read": [
+   "",
+   "vfs_entries+vfs_index_state",
+   "vfs_gram_epochs",
+   "vfs_lex_df",
+   "vfs_lex_stats",
+   "vfs_lex_postings",
+   "vfs_entries+vfs_lex_docs",
+   "vfs_entries+vfs_index_state",
+   "vfs_chunks"
+  ]
+ },
+ {
+  "moment": "refreshed",
+  "caller": "bob",
+  "query": "falcon lantern",
+  "paths": [
+   "/pub/faq.txt",
+   "/pub/plan.txt"
+  ],
+  "n_docs": 2,
+  "df": {
+   "lantern": 2
+  },
+  "statements": 12,
+  "tables_read": [
+   "",
+   "vfs_principal_revisions+vfs_relabels",
+   "vfs_entries+vfs_index_state",
+   "vfs_gram_epochs",
+   "vfs_lex_df",
+   "vfs_lex_stats",
+   "vfs_entries+vfs_lex_docs",
+   "vfs_lex_postings",
+   "vfs_entries+vfs_lex_docs",
+   "vfs_entries+vfs_lex_docs",
+   "vfs_entries+vfs_index_state",
+   "vfs_chunks"
+  ]
+ }
+]

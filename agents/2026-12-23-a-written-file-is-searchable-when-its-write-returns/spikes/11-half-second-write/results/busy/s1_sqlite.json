@@ -1,0 +1,1980 @@
+{
+ "engine": "sqlite",
+ "round_trip_ms": 0.0,
+ "load_before": [
+  2.49072265625,
+  1.62255859375,
+  0.71533203125
+ ],
+ "cases": {
+  "today | new 4 KB": {
+   "total": {
+    "n": 400,
+    "p50": 29.3,
+    "p95": 40.66,
+    "max": 85.98,
+    "p99": 49.06
+   },
+   "phase_p50_ms": {
+    "apply, all": 8.52,
+    "body rows": 0.41,
+    "commit": 1.17,
+    "hash the body": 0.02,
+    "history row": 1.0,
+    "open the transaction": 7.96,
+    "planner check": 1.13,
+    "read the old row": 0.89,
+    "rest of the storage call": 1.7,
+    "rights": 4.47,
+    "router, policy, call log": 0.67,
+    "storage call": 28.69
+   },
+   "counts": {
+    "statements": 15,
+    "control_statements": 6,
+    "rows_written": 7,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 3.0
+  },
+  "today | overwrite 4 KB": {
+   "total": {
+    "n": 400,
+    "p50": 27.49,
+    "p95": 37.95,
+    "max": 47.87,
+    "p99": 44.1
+   },
+   "phase_p50_ms": {
+    "apply, all": 7.95,
+    "body rows": 0.99,
+    "commit": 0.95,
+    "hash the body": 0.02,
+    "history row": 2.68,
+    "open the transaction": 7.41,
+    "planner check": 1.09,
+    "read the old row": 0.89,
+    "rest of the storage call": 1.1,
+    "rights": 3.13,
+    "router, policy, call log": 0.63,
+    "storage call": 26.82
+   },
+   "counts": {
+    "statements": 13,
+    "control_statements": 6,
+    "rows_written": 6,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 3.4
+  },
+  "today | edit 4 KB": {
+   "total": {
+    "n": 400,
+    "p50": 10.45,
+    "p95": 20.15,
+    "max": 30.83,
+    "p99": 24.68
+   },
+   "phase_p50_ms": {
+    "apply, all": 3.43,
+    "body rows": 0.66,
+    "commit": 0.82,
+    "history row": 1.3,
+    "match the edit": 0.32,
+    "open the transaction": 0.65,
+    "planner check": 0.55,
+    "read the old row": 1.24,
+    "rest of the storage call": 0.79,
+    "rights": 1.91,
+    "router, policy, call log": 0.33,
+    "storage call": 10.14
+   },
+   "counts": {
+    "statements": 13,
+    "control_statements": 6,
+    "rows_written": 6,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 3.5
+  },
+  "today | append 4 KB": {
+   "total": {
+    "n": 400,
+    "p50": 10.69,
+    "p95": 18.71,
+    "max": 72.41,
+    "p99": 23.28
+   },
+   "phase_p50_ms": {
+    "apply, all": 4.07,
+    "body rows": 0.63,
+    "commit": 0.82,
+    "hash the body": 0.01,
+    "history row": 2.07,
+    "open the transaction": 0.56,
+    "planner check": 0.51,
+    "read the old row": 1.23,
+    "rest of the storage call": 0.78,
+    "rights": 1.8,
+    "router, policy, call log": 0.43,
+    "storage call": 10.27,
+    "verify the base": 0.04
+   },
+   "counts": {
+    "statements": 15,
+    "control_statements": 6,
+    "rows_written": 6,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 3.5
+  },
+  "today | new 27 KB": {
+   "total": {
+    "n": 250,
+    "p50": 13.55,
+    "p95": 18.14,
+    "max": 25.42,
+    "p99": 23.77
+   },
+   "phase_p50_ms": {
+    "apply, all": 3.81,
+    "body rows": 0.25,
+    "commit": 1.01,
+    "hash the body": 0.04,
+    "history row": 0.67,
+    "open the transaction": 4.53,
+    "planner check": 0.54,
+    "read the old row": 0.6,
+    "rest of the storage call": 1.1,
+    "rights": 2.21,
+    "router, policy, call log": 0.51,
+    "storage call": 13.02
+   },
+   "counts": {
+    "statements": 15,
+    "control_statements": 6,
+    "rows_written": 7,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 3.5
+  },
+  "today | overwrite 27 KB": {
+   "total": {
+    "n": 250,
+    "p50": 9.95,
+    "p95": 16.6,
+    "max": 43.56,
+    "p99": 28.86
+   },
+   "phase_p50_ms": {
+    "apply, all": 3.8,
+    "body rows": 0.64,
+    "commit": 0.81,
+    "hash the body": 0.04,
+    "history row": 1.91,
+    "open the transaction": 0.58,
+    "planner check": 0.5,
+    "read the old row": 0.58,
+    "rest of the storage call": 0.75,
+    "rights": 1.79,
+    "router, policy, call log": 0.45,
+    "storage call": 9.49
+   },
+   "counts": {
+    "statements": 13,
+    "control_statements": 6,
+    "rows_written": 6,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 3.6
+  },
+  "today | edit 27 KB": {
+   "total": {
+    "n": 250,
+    "p50": 14.48,
+    "p95": 17.29,
+    "max": 22.67,
+    "p99": 21.63
+   },
+   "phase_p50_ms": {
+    "apply, all": 3.47,
+    "body rows": 0.68,
+    "commit": 0.86,
+    "history row": 1.29,
+    "match the edit": 0.4,
+    "open the transaction": 4.78,
+    "planner check": 0.54,
+    "read the old row": 1.27,
+    "rest of the storage call": 0.79,
+    "rights": 1.94,
+    "router, policy, call log": 0.32,
+    "storage call": 14.18
+   },
+   "counts": {
+    "statements": 13,
+    "control_statements": 6,
+    "rows_written": 6,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 3.7
+  },
+  "today | append 27 KB": {
+   "total": {
+    "n": 250,
+    "p50": 13.73,
+    "p95": 21.07,
+    "max": 30.31,
+    "p99": 27.97
+   },
+   "phase_p50_ms": {
+    "apply, all": 5.13,
+    "body rows": 0.79,
+    "commit": 0.95,
+    "hash the body": 0.02,
+    "history row": 2.62,
+    "open the transaction": 0.71,
+    "planner check": 0.63,
+    "read the old row": 1.51,
+    "rest of the storage call": 1.0,
+    "rights": 2.21,
+    "router, policy, call log": 0.54,
+    "storage call": 13.18,
+    "verify the base": 0.08
+   },
+   "counts": {
+    "statements": 15,
+    "control_statements": 6,
+    "rows_written": 6,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 3.7
+  },
+  "today | new 100 KB": {
+   "total": {
+    "n": 200,
+    "p50": 13.38,
+    "p95": 18.49,
+    "max": 27.86,
+    "p99": 24.26
+   },
+   "phase_p50_ms": {
+    "apply, all": 4.1,
+    "body rows": 0.29,
+    "commit": 1.11,
+    "hash the body": 0.27,
+    "history row": 0.71,
+    "open the transaction": 0.69,
+    "planner check": 0.57,
+    "read the old row": 0.64,
+    "rest of the storage call": 1.16,
+    "rights": 2.28,
+    "router, policy, call log": 0.87,
+    "storage call": 12.64
+   },
+   "counts": {
+    "statements": 15,
+    "control_statements": 6,
+    "rows_written": 7,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 3.8
+  },
+  "today | overwrite 100 KB": {
+   "total": {
+    "n": 200,
+    "p50": 18.27,
+    "p95": 26.78,
+    "max": 37.37,
+    "p99": 34.8
+   },
+   "phase_p50_ms": {
+    "apply, all": 5.74,
+    "body rows": 0.79,
+    "commit": 1.1,
+    "hash the body": 0.86,
+    "history row": 3.23,
+    "open the transaction": 4.53,
+    "planner check": 0.65,
+    "read the old row": 0.71,
+    "rest of the storage call": 0.95,
+    "rights": 2.16,
+    "router, policy, call log": 1.16,
+    "storage call": 16.98
+   },
+   "counts": {
+    "statements": 13,
+    "control_statements": 6,
+    "rows_written": 6,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 3.9
+  },
+  "today | edit 100 KB": {
+   "total": {
+    "n": 200,
+    "p50": 16.36,
+    "p95": 28.77,
+    "max": 106.01,
+    "p99": 35.14
+   },
+   "phase_p50_ms": {
+    "apply, all": 3.98,
+    "body rows": 0.77,
+    "commit": 1.06,
+    "history row": 1.59,
+    "match the edit": 0.92,
+    "open the transaction": 4.93,
+    "planner check": 0.6,
+    "read the old row": 1.43,
+    "rest of the storage call": 0.88,
+    "rights": 2.08,
+    "router, policy, call log": 0.39,
+    "storage call": 15.96
+   },
+   "counts": {
+    "statements": 13,
+    "control_statements": 6,
+    "rows_written": 6,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 3.9
+  },
+  "today | append 100 KB": {
+   "total": {
+    "n": 200,
+    "p50": 16.72,
+    "p95": 21.0,
+    "max": 26.27,
+    "p99": 24.36
+   },
+   "phase_p50_ms": {
+    "apply, all": 5.02,
+    "body rows": 0.73,
+    "commit": 1.07,
+    "hash the body": 0.02,
+    "history row": 2.69,
+    "open the transaction": 4.83,
+    "planner check": 0.57,
+    "read the old row": 1.39,
+    "rest of the storage call": 1.1,
+    "rights": 2.02,
+    "router, policy, call log": 0.61,
+    "storage call": 16.1,
+    "verify the base": 0.24
+   },
+   "counts": {
+    "statements": 15,
+    "control_statements": 6,
+    "rows_written": 6,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 4.0
+  },
+  "today | new 1 MB": {
+   "total": {
+    "n": 40,
+    "p50": 23.79,
+    "p95": 36.21,
+    "max": 38.23
+   },
+   "phase_p50_ms": {
+    "apply, all": 5.64,
+    "body rows": 0.8,
+    "commit": 2.26,
+    "hash the body": 1.42,
+    "history row": 1.28,
+    "open the transaction": 4.99,
+    "planner check": 0.69,
+    "read the old row": 0.72,
+    "rest of the storage call": 1.38,
+    "rights": 2.74,
+    "router, policy, call log": 3.34,
+    "storage call": 20.41
+   },
+   "counts": {
+    "statements": 15,
+    "control_statements": 6,
+    "rows_written": 7,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 4.0
+  },
+  "today | overwrite 1 MB": {
+   "total": {
+    "n": 40,
+    "p50": 29.74,
+    "p95": 41.84,
+    "max": 49.44
+   },
+   "phase_p50_ms": {
+    "apply, all": 10.22,
+    "body rows": 1.29,
+    "commit": 3.17,
+    "hash the body": 1.29,
+    "history row": 7.23,
+    "open the transaction": 4.89,
+    "planner check": 0.66,
+    "read the old row": 0.69,
+    "rest of the storage call": 1.02,
+    "rights": 2.22,
+    "router, policy, call log": 3.11,
+    "storage call": 26.84
+   },
+   "counts": {
+    "statements": 13,
+    "control_statements": 6,
+    "rows_written": 6,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 4.1
+  },
+  "today | edit 1 MB": {
+   "total": {
+    "n": 40,
+    "p50": 27.42,
+    "p95": 42.35,
+    "max": 44.07
+   },
+   "phase_p50_ms": {
+    "apply, all": 5.38,
+    "body rows": 1.33,
+    "commit": 3.0,
+    "history row": 2.36,
+    "match the edit": 6.34,
+    "open the transaction": 5.42,
+    "planner check": 0.66,
+    "read the old row": 1.78,
+    "rest of the storage call": 0.98,
+    "rights": 2.19,
+    "router, policy, call log": 0.45,
+    "storage call": 27.22
+   },
+   "counts": {
+    "statements": 13,
+    "control_statements": 6,
+    "rows_written": 6,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 4.1
+  },
+  "today | append 1 MB": {
+   "total": {
+    "n": 40,
+    "p50": 26.7,
+    "p95": 44.72,
+    "max": 45.98
+   },
+   "phase_p50_ms": {
+    "apply, all": 6.5,
+    "body rows": 1.25,
+    "commit": 2.95,
+    "hash the body": 0.02,
+    "history row": 3.54,
+    "open the transaction": 5.46,
+    "planner check": 0.62,
+    "read the old row": 1.8,
+    "rest of the storage call": 2.37,
+    "rights": 2.13,
+    "router, policy, call log": 0.65,
+    "storage call": 26.09,
+    "verify the base": 1.57
+   },
+   "counts": {
+    "statements": 14,
+    "control_statements": 6,
+    "rows_written": 6,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 4.1
+  },
+  "today | new 2 MB": {
+   "total": {
+    "n": 25,
+    "p50": 29.87,
+    "p95": 53.18,
+    "max": 62.58
+   },
+   "phase_p50_ms": {
+    "apply, all": 6.36,
+    "body rows": 1.25,
+    "commit": 3.31,
+    "hash the body": 2.75,
+    "history row": 1.68,
+    "open the transaction": 3.56,
+    "planner check": 0.66,
+    "read the old row": 0.73,
+    "rest of the storage call": 1.32,
+    "rights": 2.6,
+    "router, policy, call log": 5.71,
+    "storage call": 23.13
+   },
+   "counts": {
+    "statements": 15,
+    "control_statements": 6,
+    "rows_written": 7,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 4.1
+  },
+  "today | overwrite 2 MB": {
+   "total": {
+    "n": 25,
+    "p50": 45.99,
+    "p95": 60.68,
+    "max": 62.7
+   },
+   "phase_p50_ms": {
+    "apply, all": 14.54,
+    "body rows": 2.27,
+    "commit": 5.38,
+    "hash the body": 3.13,
+    "history row": 8.77,
+    "open the transaction": 3.59,
+    "planner check": 0.67,
+    "read the old row": 0.73,
+    "rest of the storage call": 1.11,
+    "rights": 2.56,
+    "router, policy, call log": 6.01,
+    "storage call": 38.14
+   },
+   "counts": {
+    "statements": 13,
+    "control_statements": 6,
+    "rows_written": 6,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 4.1
+  },
+  "today | edit 2 MB": {
+   "total": {
+    "n": 25,
+    "p50": 45.37,
+    "p95": 71.52,
+    "max": 90.24
+   },
+   "phase_p50_ms": {
+    "apply, all": 8.17,
+    "body rows": 2.23,
+    "commit": 5.35,
+    "history row": 3.54,
+    "match the edit": 15.02,
+    "open the transaction": 5.78,
+    "planner check": 0.68,
+    "read the old row": 2.56,
+    "rest of the storage call": 1.28,
+    "rights": 2.4,
+    "router, policy, call log": 0.46,
+    "storage call": 44.92
+   },
+   "counts": {
+    "statements": 13,
+    "control_statements": 6,
+    "rows_written": 6,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 4.2
+  },
+  "today | append 2 MB": {
+   "total": {
+    "n": 25,
+    "p50": 32.27,
+    "p95": 50.29,
+    "max": 56.2
+   },
+   "phase_p50_ms": {
+    "apply, all": 8.19,
+    "body rows": 1.81,
+    "commit": 5.27,
+    "hash the body": 0.02,
+    "history row": 4.62,
+    "open the transaction": 2.94,
+    "planner check": 0.55,
+    "read the old row": 2.33,
+    "rest of the storage call": 3.71,
+    "rights": 2.38,
+    "router, policy, call log": 0.67,
+    "storage call": 31.46,
+    "verify the base": 2.87
+   },
+   "counts": {
+    "statements": 14,
+    "control_statements": 6,
+    "rows_written": 6,
+    "executemany_rows": {}
+   },
+   "index_rows": {},
+   "load": 4.2
+  },
+  "today | new x10": {
+   "total": {
+    "n": 60,
+    "p50": 16.28,
+    "p95": 31.8,
+    "max": 47.39
+   },
+   "phase_p50_ms": {
+    "apply, all": 7.23,
+    "body rows": 0.44,
+    "commit": 1.55,
+    "hash the body": 0.2,
+    "history row": 0.95,
+    "open the transaction": 0.58,
+    "planner check": 0.54,
+    "read the old row": 0.73,
+    "rest of the storage call": 1.6,
+    "rights": 2.49,
+    "router, policy, call log": 0.92,
+    "storage call": 15.42
+   },
+   "counts": {
+    "statements": 16,
+    "control_statements": 8,
+    "rows_written": 113,
+    "executemany_rows": {
+     "INSERT INTO vfs_entries": 12,
+     "INSERT INTO vfs_segments": 58,
+     "INSERT INTO vfs_edges": 12,
+     "INSERT INTO vfs_versions": 10,
+     "INSERT INTO vfs_version_subjects": 10,
+     "INSERT INTO vfs_content": 10
+    }
+   },
+   "index_rows": {},
+   "load": 4.2
+  },
+  "today | new x100": {
+   "total": {
+    "n": 25,
+    "p50": 52.02,
+    "p95": 65.97,
+    "max": 66.27
+   },
+   "phase_p50_ms": {
+    "apply, all": 22.22,
+    "body rows": 1.99,
+    "commit": 4.09,
+    "hash the body": 4.19,
+    "history row": 3.35,
+    "open the transaction": 4.95,
+    "planner check": 0.65,
+    "read the old row": 1.04,
+    "rest of the storage call": 4.55,
+    "rights": 4.16,
+    "router, policy, call log": 3.67,
+    "storage call": 48.72
+   },
+   "counts": {
+    "statements": 16,
+    "control_statements": 8,
+    "rows_written": 1074,
+    "executemany_rows": {
+     "INSERT INTO vfs_entries": 112,
+     "INSERT INTO vfs_segments": 548,
+     "INSERT INTO vfs_edges": 112,
+     "INSERT INTO vfs_versions": 100,
+     "INSERT INTO vfs_version_subjects": 100,
+     "INSERT INTO vfs_content": 100,
+     "UPDATE vfs_entries SET": 2
+    }
+   },
+   "index_rows": {},
+   "load": 4.2
+  },
+  "index rows | new 4 KB": {
+   "total": {
+    "n": 400,
+    "p50": 17.21,
+    "p95": 39.19,
+    "max": 62.97,
+    "p99": 48.59
+   },
+   "phase_p50_ms": {
+    "apply, all": 4.7,
+    "body rows": 0.25,
+    "commit": 1.21,
+    "cpu gate": 0.04,
+    "cpu signature": 0.01,
+    "cpu split": 1.38,
+    "cpu words": 0.46,
+    "derive before": 2.14,
+    "hash the body": 0.03,
+    "history row": 0.66,
+    "index rows": 0.72,
+    "open the transaction": 2.74,
+    "planner check": 0.57,
+    "read the old row": 0.65,
+    "rest of the storage call": 1.2,
+    "rights": 2.35,
+    "router, policy, call log": 0.56,
+    "storage call": 14.08
+   },
+   "counts": {
+    "statements": 17,
+    "control_statements": 6,
+    "rows_written": 11,
+    "executemany_rows": {
+     "INSERT INTO vfs_chunks": 3
+    }
+   },
+   "index_rows": {
+    "chunks in": 3,
+    "fresh": 1
+   },
+   "load": 4.2
+  },
+  "index rows | overwrite 4 KB": {
+   "total": {
+    "n": 400,
+    "p50": 23.46,
+    "p95": 47.36,
+    "max": 72.02,
+    "p99": 55.37
+   },
+   "phase_p50_ms": {
+    "apply, all": 7.91,
+    "body rows": 0.83,
+    "commit": 1.2,
+    "cpu gate": 0.05,
+    "cpu signature": 0.01,
+    "cpu split": 1.51,
+    "cpu words": 0.49,
+    "derive before": 2.49,
+    "hash the body": 0.03,
+    "history row": 2.28,
+    "index rows": 2.84,
+    "open the transaction": 4.23,
+    "planner check": 0.75,
+    "read the old row": 0.77,
+    "rest of the storage call": 0.99,
+    "rights": 2.46,
+    "router, policy, call log": 0.64,
+    "storage call": 19.74
+   },
+   "counts": {
+    "statements": 19,
+    "control_statements": 6,
+    "rows_written": 13,
+    "executemany_rows": {
+     "INSERT INTO vfs_chunks": 2
+    }
+   },
+   "index_rows": {
+    "chunks in": 2,
+    "chunks out": 2,
+    "moved": 1,
+    "fresh": 1
+   },
+   "load": 4.7
+  },
+  "index rows | edit 4 KB": {
+   "total": {
+    "n": 400,
+    "p50": 22.88,
+    "p95": 29.92,
+    "max": 48.27,
+    "p99": 38.01
+   },
+   "phase_p50_ms": {
+    "apply, all": 9.14,
+    "body rows": 0.89,
+    "commit": 1.2,
+    "cpu gate": 0.04,
+    "cpu signature": 0.01,
+    "cpu split": 1.11,
+    "cpu words": 0.44,
+    "derive inside": 1.88,
+    "history row": 1.68,
+    "index rows": 2.58,
+    "match the edit": 0.38,
+    "open the transaction": 5.78,
+    "planner check": 0.93,
+    "read the old row": 1.59,
+    "rest of the storage call": 0.95,
+    "rights": 2.68,
+    "router, policy, call log": 0.37,
+    "storage call": 22.52
+   },
+   "counts": {
+    "statements": 18,
+    "control_statements": 6,
+    "rows_written": 10,
+    "executemany_rows": {}
+   },
+   "index_rows": {
+    "chunks in": 1,
+    "chunks out": 1,
+    "fresh": 1
+   },
+   "load": 4.2
+  },
+  "index rows | append 4 KB": {
+   "total": {
+    "n": 400,
+    "p50": 22.48,
+    "p95": 33.62,
+    "max": 122.4,
+    "p99": 40.59
+   },
+   "phase_p50_ms": {
+    "apply, all": 9.89,
+    "body rows": 0.79,
+    "commit": 1.11,
+    "cpu gate": 0.04,
+    "cpu signature": 0.01,
+    "cpu split": 1.1,
+    "cpu words": 0.37,
+    "derive inside": 1.89,
+    "hash the body": 0.01,
+    "history row": 2.72,
+    "index rows": 2.35,
+    "open the transaction": 5.26,
+    "planner check": 0.86,
+    "read the old row": 1.45,
+    "rest of the storage call": 0.91,
+    "rights": 2.37,
+    "router, policy, call log": 0.48,
+    "storage call": 22.03,
+    "verify the base": 0.05
+   },
+   "counts": {
+    "statements": 20,
+    "control_statements": 6,
+    "rows_written": 10,
+    "executemany_rows": {}
+   },
+   "index_rows": {
+    "chunks in": 1,
+    "chunks out": 1,
+    "fresh": 1
+   },
+   "load": 4.0
+  },
+  "index rows | new 27 KB": {
+   "total": {
+    "n": 250,
+    "p50": 24.99,
+    "p95": 31.34,
+    "max": 41.37,
+    "p99": 35.34
+   },
+   "phase_p50_ms": {
+    "apply, all": 5.9,
+    "body rows": 0.36,
+    "commit": 1.59,
+    "cpu gate": 0.12,
+    "cpu signature": 0.01,
+    "cpu split": 7.09,
+    "cpu words": 1.67,
+    "derive before": 9.39,
+    "hash the body": 0.05,
+    "history row": 0.9,
+    "index rows": 1.1,
+    "open the transaction": 1.02,
+    "planner check": 0.88,
+    "read the old row": 0.73,
+    "rest of the storage call": 1.38,
+    "rights": 2.9,
+    "router, policy, call log": 0.58,
+    "storage call": 14.8
+   },
+   "counts": {
+    "statements": 17,
+    "control_statements": 6,
+    "rows_written": 26,
+    "executemany_rows": {
+     "INSERT INTO vfs_chunks": 18
+    }
+   },
+   "index_rows": {
+    "chunks in": 18,
+    "fresh": 1
+   },
+   "load": 3.9
+  },
+  "index rows | overwrite 27 KB": {
+   "total": {
+    "n": 250,
+    "p50": 25.36,
+    "p95": 34.59,
+    "max": 39.71,
+    "p99": 37.8
+   },
+   "phase_p50_ms": {
+    "apply, all": 8.09,
+    "body rows": 0.84,
+    "commit": 1.53,
+    "cpu gate": 0.12,
+    "cpu signature": 0.01,
+    "cpu split": 6.61,
+    "cpu words": 1.63,
+    "derive before": 8.91,
+    "hash the body": 0.05,
+    "history row": 2.38,
+    "index rows": 3.16,
+    "open the transaction": 0.96,
+    "planner check": 0.87,
+    "read the old row": 0.71,
+    "rest of the storage call": 0.91,
+    "rights": 2.3,
+    "router, policy, call log": 0.6,
+    "storage call": 15.59
+   },
+   "counts": {
+    "statements": 19,
+    "control_statements": 6,
+    "rows_written": 32,
+    "executemany_rows": {
+     "UPDATE vfs_chunks SET": 11,
+     "INSERT INTO vfs_chunks": 6
+    }
+   },
+   "index_rows": {
+    "chunks in": 6,
+    "chunks out": 7,
+    "moved": 11,
+    "fresh": 1
+   },
+   "load": 3.8
+  },
+  "index rows | edit 27 KB": {
+   "total": {
+    "n": 250,
+    "p50": 29.7,
+    "p95": 39.82,
+    "max": 54.25,
+    "p99": 48.88
+   },
+   "phase_p50_ms": {
+    "apply, all": 15.67,
+    "body rows": 0.86,
+    "commit": 1.25,
+    "cpu gate": 0.1,
+    "cpu signature": 0.01,
+    "cpu split": 6.08,
+    "cpu words": 1.73,
+    "derive inside": 8.26,
+    "history row": 1.63,
+    "index rows": 2.57,
+    "match the edit": 0.5,
+    "open the transaction": 5.5,
+    "planner check": 0.91,
+    "read the old row": 1.46,
+    "rest of the storage call": 0.9,
+    "rights": 2.47,
+    "router, policy, call log": 0.36,
+    "storage call": 29.34
+   },
+   "counts": {
+    "statements": 18,
+    "control_statements": 6,
+    "rows_written": 10,
+    "executemany_rows": {}
+   },
+   "index_rows": {
+    "chunks in": 1,
+    "chunks out": 1,
+    "fresh": 1
+   },
+   "load": 3.8
+  },
+  "index rows | append 27 KB": {
+   "total": {
+    "n": 250,
+    "p50": 28.21,
+    "p95": 41.38,
+    "max": 56.8,
+    "p99": 49.44
+   },
+   "phase_p50_ms": {
+    "apply, all": 16.59,
+    "body rows": 0.84,
+    "commit": 1.27,
+    "cpu gate": 0.11,
+    "cpu signature": 0.01,
+    "cpu split": 6.1,
+    "cpu words": 1.66,
+    "derive inside": 8.23,
+    "hash the body": 0.01,
+    "history row": 2.72,
+    "index rows": 2.5,
+    "open the transaction": 1.12,
+    "planner check": 0.88,
+    "read the old row": 1.48,
+    "rest of the storage call": 0.98,
+    "rights": 2.37,
+    "router, policy, call log": 0.53,
+    "storage call": 27.77,
+    "verify the base": 0.07
+   },
+   "counts": {
+    "statements": 20,
+    "control_statements": 6,
+    "rows_written": 10,
+    "executemany_rows": {}
+   },
+   "index_rows": {
+    "chunks in": 1,
+    "chunks out": 1,
+    "fresh": 1
+   },
+   "load": 3.6
+  },
+  "index rows | new 100 KB": {
+   "total": {
+    "n": 200,
+    "p50": 49.03,
+    "p95": 67.33,
+    "max": 153.07,
+    "p99": 80.98
+   },
+   "phase_p50_ms": {
+    "apply, all": 6.5,
+    "body rows": 0.35,
+    "commit": 2.52,
+    "cpu gate": 0.28,
+    "cpu signature": 0.01,
+    "cpu split": 23.91,
+    "cpu words": 5.7,
+    "derive before": 30.47,
+    "hash the body": 0.26,
+    "history row": 0.84,
+    "index rows": 1.61,
+    "open the transaction": 1.09,
+    "planner check": 0.83,
+    "read the old row": 0.7,
+    "rest of the storage call": 1.41,
+    "rights": 3.04,
+    "router, policy, call log": 1.38,
+    "storage call": 16.78
+   },
+   "counts": {
+    "statements": 17,
+    "control_statements": 6,
+    "rows_written": 69,
+    "executemany_rows": {
+     "INSERT INTO vfs_chunks": 61
+    }
+   },
+   "index_rows": {
+    "chunks in": 61,
+    "fresh": 1
+   },
+   "load": 3.6
+  },
+  "index rows | overwrite 100 KB": {
+   "total": {
+    "n": 200,
+    "p50": 49.95,
+    "p95": 64.93,
+    "max": 84.46,
+    "p99": 77.13
+   },
+   "phase_p50_ms": {
+    "apply, all": 9.55,
+    "body rows": 0.77,
+    "commit": 2.37,
+    "cpu gate": 0.27,
+    "cpu signature": 0.01,
+    "cpu split": 23.88,
+    "cpu words": 5.67,
+    "derive before": 30.29,
+    "hash the body": 0.25,
+    "history row": 3.15,
+    "index rows": 3.75,
+    "open the transaction": 1.05,
+    "planner check": 0.82,
+    "read the old row": 0.71,
+    "rest of the storage call": 0.94,
+    "rights": 2.49,
+    "router, policy, call log": 1.25,
+    "storage call": 18.75
+   },
+   "counts": {
+    "statements": 19,
+    "control_statements": 6,
+    "rows_written": 122,
+    "executemany_rows": {
+     "UPDATE vfs_chunks SET": 8,
+     "INSERT INTO vfs_chunks": 53
+    }
+   },
+   "index_rows": {
+    "chunks in": 53,
+    "chunks out": 53,
+    "moved": 8,
+    "fresh": 1
+   },
+   "load": 3.5
+  },
+  "index rows | edit 100 KB": {
+   "total": {
+    "n": 200,
+    "p50": 55.27,
+    "p95": 74.14,
+    "max": 191.23,
+    "p99": 89.87
+   },
+   "phase_p50_ms": {
+    "apply, all": 39.5,
+    "body rows": 0.98,
+    "commit": 1.54,
+    "cpu gate": 0.29,
+    "cpu signature": 0.01,
+    "cpu split": 23.32,
+    "cpu words": 6.02,
+    "derive inside": 30.07,
+    "history row": 2.05,
+    "index rows": 3.04,
+    "match the edit": 0.95,
+    "open the transaction": 5.85,
+    "planner check": 0.93,
+    "read the old row": 1.52,
+    "rest of the storage call": 1.0,
+    "rights": 2.56,
+    "router, policy, call log": 0.43,
+    "storage call": 54.89
+   },
+   "counts": {
+    "statements": 18,
+    "control_statements": 6,
+    "rows_written": 10,
+    "executemany_rows": {}
+   },
+   "index_rows": {
+    "chunks in": 1,
+    "chunks out": 1,
+    "fresh": 1
+   },
+   "load": 3.3
+  },
+  "index rows | append 100 KB": {
+   "total": {
+    "n": 200,
+    "p50": 60.88,
+    "p95": 95.02,
+    "max": 136.41,
+    "p99": 109.42
+   },
+   "phase_p50_ms": {
+    "apply, all": 43.9,
+    "body rows": 0.93,
+    "commit": 1.49,
+    "cpu gate": 0.25,
+    "cpu signature": 0.01,
+    "cpu split": 25.34,
+    "cpu words": 6.07,
+    "derive inside": 32.9,
+    "hash the body": 0.02,
+    "history row": 3.22,
+    "index rows": 2.96,
+    "open the transaction": 5.72,
+    "planner check": 0.91,
+    "read the old row": 1.58,
+    "rest of the storage call": 1.26,
+    "rights": 2.54,
+    "router, policy, call log": 0.62,
+    "storage call": 60.3,
+    "verify the base": 0.3
+   },
+   "counts": {
+    "statements": 20,
+    "control_statements": 6,
+    "rows_written": 10,
+    "executemany_rows": {}
+   },
+   "index_rows": {
+    "chunks in": 1,
+    "chunks out": 1,
+    "fresh": 1
+   },
+   "load": 3.5
+  },
+  "index rows | new 1 MB": {
+   "total": {
+    "n": 40,
+    "p50": 367.42,
+    "p95": 477.35,
+    "max": 493.83
+   },
+   "phase_p50_ms": {
+    "apply, all": 13.24,
+    "body rows": 0.79,
+    "commit": 7.56,
+    "cpu gate": 1.83,
+    "cpu signature": 0.01,
+    "cpu split": 291.71,
+    "cpu words": 59.91,
+    "derive before": 355.48,
+    "hash the body": 1.53,
+    "history row": 1.26,
+    "index rows": 6.52,
+    "open the transaction": 1.37,
+    "planner check": 0.66,
+    "read the old row": 0.68,
+    "rest of the storage call": 1.52,
+    "rights": 3.01,
+    "router, policy, call log": 3.79,
+    "storage call": 32.58
+   },
+   "counts": {
+    "statements": 17,
+    "control_statements": 6,
+    "rows_written": 618,
+    "executemany_rows": {
+     "INSERT INTO vfs_chunks": 610
+    }
+   },
+   "index_rows": {
+    "chunks in": 610,
+    "fresh": 1
+   },
+   "load": 4.1
+  },
+  "index rows | overwrite 1 MB": {
+   "total": {
+    "n": 40,
+    "p50": 503.98,
+    "p95": 622.6,
+    "max": 692.31
+   },
+   "phase_p50_ms": {
+    "apply, all": 36.3,
+    "body rows": 1.44,
+    "commit": 11.04,
+    "cpu gate": 2.02,
+    "cpu signature": 0.01,
+    "cpu split": 369.49,
+    "cpu words": 63.67,
+    "derive before": 446.01,
+    "hash the body": 1.52,
+    "history row": 9.79,
+    "index rows": 16.65,
+    "open the transaction": 1.48,
+    "planner check": 0.72,
+    "read the old row": 0.81,
+    "rest of the storage call": 1.2,
+    "rights": 2.7,
+    "router, policy, call log": 4.47,
+    "storage call": 58.65
+   },
+   "counts": {
+    "statements": 19,
+    "control_statements": 6,
+    "rows_written": 633,
+    "executemany_rows": {
+     "UPDATE vfs_chunks SET": 595,
+     "INSERT INTO vfs_chunks": 15
+    }
+   },
+   "index_rows": {
+    "chunks in": 15,
+    "chunks out": 15,
+    "moved": 595,
+    "fresh": 1
+   },
+   "load": 5.3
+  },
+  "index rows | edit 1 MB": {
+   "total": {
+    "n": 40,
+    "p50": 519.97,
+    "p95": 621.42,
+    "max": 716.19
+   },
+   "phase_p50_ms": {
+    "apply, all": 476.62,
+    "body rows": 1.57,
+    "commit": 7.59,
+    "cpu gate": 2.03,
+    "cpu signature": 0.01,
+    "cpu split": 385.46,
+    "cpu words": 65.5,
+    "derive inside": 454.96,
+    "history row": 2.85,
+    "index rows": 8.28,
+    "match the edit": 13.85,
+    "open the transaction": 6.41,
+    "planner check": 0.79,
+    "read the old row": 2.11,
+    "rest of the storage call": 1.17,
+    "rights": 3.25,
+    "router, policy, call log": 0.73,
+    "storage call": 520.99
+   },
+   "counts": {
+    "statements": 18,
+    "control_statements": 6,
+    "rows_written": 10,
+    "executemany_rows": {}
+   },
+   "index_rows": {
+    "chunks in": 1,
+    "chunks out": 1,
+    "fresh": 1
+   },
+   "load": 6.9
+  },
+  "index rows | append 1 MB": {
+   "total": {
+    "n": 40,
+    "p50": 399.18,
+    "p95": 530.74,
+    "max": 619.45
+   },
+   "phase_p50_ms": {
+    "apply, all": 392.56,
+    "body rows": 1.5,
+    "commit": 7.82,
+    "cpu gate": 1.64,
+    "cpu signature": 0.01,
+    "cpu split": 309.12,
+    "cpu words": 54.39,
+    "derive inside": 367.47,
+    "hash the body": 0.02,
+    "history row": 4.12,
+    "index rows": 7.75,
+    "open the transaction": 1.03,
+    "planner check": 0.68,
+    "read the old row": 1.88,
+    "rest of the storage call": 2.66,
+    "rights": 2.37,
+    "router, policy, call log": 0.88,
+    "storage call": 423.02,
+    "verify the base": 1.56
+   },
+   "counts": {
+    "statements": 19,
+    "control_statements": 6,
+    "rows_written": 10,
+    "executemany_rows": {}
+   },
+   "index_rows": {
+    "chunks in": 1,
+    "chunks out": 1,
+    "fresh": 1
+   },
+   "load": 7.9
+  },
+  "index rows | new 2 MB": {
+   "total": {
+    "n": 25,
+    "p50": 849.68,
+    "p95": 971.22,
+    "max": 1040.83
+   },
+   "phase_p50_ms": {
+    "apply, all": 23.85,
+    "body rows": 1.22,
+    "commit": 26.66,
+    "cpu gate": 3.77,
+    "cpu signature": 0.01,
+    "cpu split": 664.75,
+    "cpu words": 124.24,
+    "derive before": 795.52,
+    "hash the body": 2.93,
+    "history row": 1.92,
+    "index rows": 16.44,
+    "open the transaction": 1.31,
+    "planner check": 0.65,
+    "read the old row": 0.71,
+    "rest of the storage call": 1.54,
+    "rights": 2.89,
+    "router, policy, call log": 7.68,
+    "storage call": 60.79
+   },
+   "counts": {
+    "statements": 17,
+    "control_statements": 6,
+    "rows_written": 1228,
+    "executemany_rows": {
+     "INSERT INTO vfs_chunks": 1220
+    }
+   },
+   "index_rows": {
+    "chunks in": 1220,
+    "fresh": 1
+   },
+   "load": 9.0
+  },
+  "index rows | overwrite 2 MB": {
+   "total": {
+    "n": 25,
+    "p50": 747.54,
+    "p95": 976.16,
+    "max": 990.37
+   },
+   "phase_p50_ms": {
+    "apply, all": 33.58,
+    "body rows": 1.89,
+    "commit": 24.23,
+    "cpu gate": 3.23,
+    "cpu signature": 0.01,
+    "cpu split": 529.19,
+    "cpu words": 88.16,
+    "derive before": 622.48,
+    "hash the body": 2.87,
+    "history row": 6.58,
+    "index rows": 23.09,
+    "open the transaction": 1.26,
+    "planner check": 0.61,
+    "read the old row": 0.73,
+    "rest of the storage call": 1.13,
+    "rights": 2.4,
+    "router, policy, call log": 7.22,
+    "storage call": 66.66
+   },
+   "counts": {
+    "statements": 19,
+    "control_statements": 6,
+    "rows_written": 1239,
+    "executemany_rows": {
+     "UPDATE vfs_chunks SET": 1209,
+     "INSERT INTO vfs_chunks": 11
+    }
+   },
+   "index_rows": {
+    "chunks in": 11,
+    "chunks out": 11,
+    "moved": 1209,
+    "fresh": 1
+   },
+   "load": 9.5
+  },
+  "index rows | edit 2 MB": {
+   "total": {
+    "n": 25,
+    "p50": 689.89,
+    "p95": 922.45,
+    "max": 963.03
+   },
+   "phase_p50_ms": {
+    "apply, all": 627.6,
+    "body rows": 1.98,
+    "commit": 8.32,
+    "cpu gate": 3.42,
+    "cpu signature": 0.01,
+    "cpu split": 489.52,
+    "cpu words": 104.58,
+    "derive inside": 600.9,
+    "history row": 3.88,
+    "index rows": 13.02,
+    "match the edit": 16.31,
+    "open the transaction": 1.91,
+    "planner check": 0.63,
+    "read the old row": 2.69,
+    "rest of the storage call": 1.04,
+    "rights": 3.61,
+    "router, policy, call log": 0.82,
+    "storage call": 689.07
+   },
+   "counts": {
+    "statements": 18,
+    "control_statements": 6,
+    "rows_written": 10,
+    "executemany_rows": {}
+   },
+   "index_rows": {
+    "chunks in": 1,
+    "chunks out": 1,
+    "fresh": 1
+   },
+   "load": 8.6
+  },
+  "index rows | append 2 MB": {
+   "total": {
+    "n": 25,
+    "p50": 691.08,
+    "p95": 879.61,
+    "max": 1110.68
+   },
+   "phase_p50_ms": {
+    "apply, all": 639.39,
+    "body rows": 2.1,
+    "commit": 11.41,
+    "cpu gate": 3.72,
+    "cpu signature": 0.01,
+    "cpu split": 508.86,
+    "cpu words": 94.52,
+    "derive inside": 609.16,
+    "hash the body": 0.02,
+    "history row": 5.65,
+    "index rows": 12.25,
+    "open the transaction": 5.18,
+    "planner check": 0.6,
+    "read the old row": 3.05,
+    "rest of the storage call": 4.42,
+    "rights": 2.82,
+    "router, policy, call log": 1.06,
+    "storage call": 690.11,
+    "verify the base": 2.95
+   },
+   "counts": {
+    "statements": 19,
+    "control_statements": 6,
+    "rows_written": 11,
+    "executemany_rows": {
+     "INSERT INTO vfs_chunks": 2
+    }
+   },
+   "index_rows": {
+    "chunks in": 2,
+    "chunks out": 1,
+    "fresh": 1
+   },
+   "load": 8.2
+  },
+  "index rows | new x10": {
+   "total": {
+    "n": 60,
+    "p50": 55.09,
+    "p95": 111.7,
+    "max": 127.49
+   },
+   "phase_p50_ms": {
+    "apply, all": 10.25,
+    "body rows": 0.45,
+    "commit": 3.41,
+    "cpu gate": 0.53,
+    "cpu signature": 0.09,
+    "cpu split": 23.71,
+    "cpu words": 6.03,
+    "derive before": 31.75,
+    "hash the body": 0.19,
+    "history row": 0.96,
+    "index rows": 1.75,
+    "open the transaction": 1.05,
+    "planner check": 0.64,
+    "read the old row": 0.71,
+    "rest of the storage call": 1.66,
+    "rights": 3.01,
+    "router, policy, call log": 1.02,
+    "storage call": 22.15
+   },
+   "counts": {
+    "statements": 18,
+    "control_statements": 8,
+    "rows_written": 227,
+    "executemany_rows": {
+     "INSERT INTO vfs_entries": 12,
+     "INSERT INTO vfs_segments": 58,
+     "INSERT INTO vfs_edges": 12,
+     "INSERT INTO vfs_versions": 10,
+     "INSERT INTO vfs_version_subjects": 10,
+     "INSERT INTO vfs_content": 10,
+     "INSERT INTO vfs_chunks": 104,
+     "INSERT INTO study11_fresh": 10
+    }
+   },
+   "index_rows": {
+    "chunks in": 104,
+    "fresh": 10
+   },
+   "load": 8.2
+  },
+  "index rows | new x100": {
+   "total": {
+    "n": 25,
+    "p50": 360.04,
+    "p95": 566.42,
+    "max": 639.91
+   },
+   "phase_p50_ms": {
+    "apply, all": 34.68,
+    "body rows": 2.03,
+    "commit": 22.87,
+    "cpu gate": 5.4,
+    "cpu signature": 0.66,
+    "cpu split": 205.31,
+    "cpu words": 63.4,
+    "derive before": 281.02,
+    "hash the body": 2.26,
+    "history row": 3.41,
+    "index rows": 10.41,
+    "open the transaction": 1.97,
+    "planner check": 0.63,
+    "read the old row": 1.06,
+    "rest of the storage call": 4.57,
+    "rights": 4.85,
+    "router, policy, call log": 4.4,
+    "storage call": 72.28
+   },
+   "counts": {
+    "statements": 18,
+    "control_statements": 8,
+    "rows_written": 1789,
+    "executemany_rows": {
+     "INSERT INTO vfs_entries": 112,
+     "INSERT INTO vfs_segments": 548,
+     "INSERT INTO vfs_edges": 112,
+     "INSERT INTO vfs_versions": 100,
+     "INSERT INTO vfs_version_subjects": 100,
+     "INSERT INTO vfs_content": 100,
+     "UPDATE vfs_entries SET": 2,
+     "INSERT INTO vfs_chunks": 615,
+     "INSERT INTO study11_fresh": 100
+    }
+   },
+   "index_rows": {
+    "chunks in": 615,
+    "fresh": 100
+   },
+   "load": 8.1
+  },
+  "index rows, plain past 256 KB | new 1 MB": {
+   "total": {
+    "n": 40,
+    "p50": 159.95,
+    "p95": 211.74,
+    "max": 299.26
+   },
+   "phase_p50_ms": {
+    "apply, all": 15.29,
+    "body rows": 0.76,
+    "commit": 6.26,
+    "cpu gate": 1.95,
+    "cpu signature": 0.01,
+    "cpu split": 45.57,
+    "cpu words": 61.34,
+    "derive before": 112.83,
+    "hash the body": 1.72,
+    "history row": 1.27,
+    "index rows": 9.03,
+    "open the transaction": 1.39,
+    "planner check": 0.65,
+    "read the old row": 0.74,
+    "rest of the storage call": 1.49,
+    "rights": 3.5,
+    "router, policy, call log": 4.91,
+    "storage call": 37.05
+   },
+   "counts": {
+    "statements": 17,
+    "control_statements": 6,
+    "rows_written": 643,
+    "executemany_rows": {
+     "INSERT INTO vfs_chunks": 635
+    }
+   },
+   "index_rows": {
+    "chunks in": 635,
+    "fresh": 1
+   },
+   "load": 7.9
+  },
+  "index rows, plain past 256 KB | overwrite 1 MB": {
+   "total": {
+    "n": 40,
+    "p50": 171.55,
+    "p95": 212.14,
+    "max": 233.88
+   },
+   "phase_p50_ms": {
+    "apply, all": 30.84,
+    "body rows": 2.0,
+    "commit": 7.59,
+    "cpu gate": 1.92,
+    "cpu signature": 0.01,
+    "cpu split": 47.83,
+    "cpu words": 58.7,
+    "derive before": 111.03,
+    "hash the body": 1.57,
+    "history row": 9.93,
+    "index rows": 15.8,
+    "open the transaction": 2.05,
+    "planner check": 1.03,
+    "read the old row": 1.05,
+    "rest of the storage call": 1.21,
+    "rights": 4.47,
+    "router, policy, call log": 4.84,
+    "storage call": 56.79
+   },
+   "counts": {
+    "statements": 19,
+    "control_statements": 6,
+    "rows_written": 657,
+    "executemany_rows": {
+     "UPDATE vfs_chunks SET": 621,
+     "INSERT INTO vfs_chunks": 14
+    }
+   },
+   "index_rows": {
+    "chunks in": 14,
+    "chunks out": 14,
+    "moved": 621,
+    "fresh": 1
+   },
+   "load": 7.9
+  },
+  "index rows, plain past 256 KB | edit 1 MB": {
+   "total": {
+    "n": 40,
+    "p50": 165.39,
+    "p95": 219.13,
+    "max": 249.08
+   },
+   "phase_p50_ms": {
+    "apply, all": 132.15,
+    "body rows": 2.05,
+    "commit": 4.54,
+    "cpu gate": 1.99,
+    "cpu signature": 0.01,
+    "cpu split": 47.82,
+    "cpu words": 64.75,
+    "derive inside": 116.22,
+    "history row": 3.53,
+    "index rows": 8.62,
+    "match the edit": 8.11,
+    "open the transaction": 6.41,
+    "planner check": 1.17,
+    "read the old row": 2.71,
+    "rest of the storage call": 1.25,
+    "rights": 3.86,
+    "router, policy, call log": 0.69,
+    "storage call": 169.51
+   },
+   "counts": {
+    "statements": 18,
+    "control_statements": 6,
+    "rows_written": 10,
+    "executemany_rows": {}
+   },
+   "index_rows": {
+    "chunks in": 1,
+    "chunks out": 1,
+    "fresh": 1
+   },
+   "load": 7.7
+  },
+  "index rows, plain past 256 KB | append 1 MB": {
+   "total": {
+    "n": 40,
+    "p50": 123.32,
+    "p95": 175.93,
+    "max": 244.45
+   },
+   "phase_p50_ms": {
+    "apply, all": 100.24,
+    "body rows": 1.37,
+    "commit": 4.03,
+    "cpu gate": 1.64,
+    "cpu signature": 0.01,
+    "cpu split": 32.8,
+    "cpu words": 46.71,
+    "derive inside": 84.06,
+    "hash the body": 0.02,
+    "history row": 3.93,
+    "index rows": 7.06,
+    "open the transaction": 5.85,
+    "planner check": 0.7,
+    "read the old row": 1.74,
+    "rest of the storage call": 2.59,
+    "rights": 2.08,
+    "router, policy, call log": 0.84,
+    "storage call": 124.95,
+    "verify the base": 1.59
+   },
+   "counts": {
+    "statements": 19,
+    "control_statements": 6,
+    "rows_written": 10,
+    "executemany_rows": {}
+   },
+   "index_rows": {
+    "chunks in": 1,
+    "chunks out": 1,
+    "fresh": 1
+   },
+   "load": 7.7
+  },
+  "index rows, plain past 256 KB | new 2 MB": {
+   "total": {
+    "n": 25,
+    "p50": 258.83,
+    "p95": 395.61,
+    "max": 410.66
+   },
+   "phase_p50_ms": {
+    "apply, all": 24.85,
+    "body rows": 1.33,
+    "commit": 26.35,
+    "cpu gate": 3.53,
+    "cpu signature": 0.01,
+    "cpu split": 79.87,
+    "cpu words": 92.16,
+    "derive before": 191.02,
+    "hash the body": 3.0,
+    "history row": 2.02,
+    "index rows": 16.3,
+    "open the transaction": 1.55,
+    "planner check": 0.73,
+    "read the old row": 0.78,
+    "rest of the storage call": 1.93,
+    "rights": 3.51,
+    "router, policy, call log": 8.06,
+    "storage call": 62.93
+   },
+   "counts": {
+    "statements": 17,
+    "control_statements": 6,
+    "rows_written": 1278,
+    "executemany_rows": {
+     "INSERT INTO vfs_chunks": 1270
+    }
+   },
+   "index_rows": {
+    "chunks in": 1270,
+    "fresh": 1
+   },
+   "load": 7.4
+  },
+  "index rows, plain past 256 KB | overwrite 2 MB": {
+   "total": {
+    "n": 25,
+    "p50": 262.72,
+    "p95": 370.02,
+    "max": 387.87
+   },
+   "phase_p50_ms": {
+    "apply, all": 40.66,
+    "body rows": 2.36,
+    "commit": 23.01,
+    "cpu gate": 3.63,
+    "cpu signature": 0.01,
+    "cpu split": 72.63,
+    "cpu words": 96.33,
+    "derive before": 175.66,
+    "hash the body": 3.14,
+    "history row": 8.8,
+    "index rows": 25.25,
+    "open the transaction": 2.57,
+    "planner check": 1.13,
+    "read the old row": 0.87,
+    "rest of the storage call": 1.24,
+    "rights": 3.97,
+    "router, policy, call log": 7.3,
+    "storage call": 81.22
+   },
+   "counts": {
+    "statements": 19,
+    "control_statements": 6,
+    "rows_written": 1418,
+    "executemany_rows": {
+     "UPDATE vfs_chunks SET": 1130,
+     "INSERT INTO vfs_chunks": 140
+    }
+   },
+   "index_rows": {
+    "chunks in": 140,
+    "chunks out": 140,
+    "moved": 1130,
+    "fresh": 1
+   },
+   "load": 7.3
+  },
+  "index rows, plain past 256 KB | edit 2 MB": {
+   "total": {
+    "n": 25,
+    "p50": 270.99,
+    "p95": 329.44,
+    "max": 391.01
+   },
+   "phase_p50_ms": {
+    "apply, all": 218.81,
+    "body rows": 2.89,
+    "commit": 8.16,
+    "cpu gate": 3.6,
+    "cpu signature": 0.01,
+    "cpu split": 78.16,
+    "cpu words": 105.67,
+    "derive inside": 202.24,
+    "history row": 5.03,
+    "index rows": 14.02,
+    "match the edit": 16.71,
+    "open the transaction": 1.96,
+    "planner check": 0.97,
+    "read the old row": 3.37,
+    "rest of the storage call": 1.29,
+    "rights": 3.37,
+    "router, policy, call log": 0.85,
+    "storage call": 269.18
+   },
+   "counts": {
+    "statements": 18,
+    "control_statements": 6,
+    "rows_written": 10,
+    "executemany_rows": {}
+   },
+   "index_rows": {
+    "chunks in": 1,
+    "chunks out": 1,
+    "fresh": 1
+   },
+   "load": 7.2
+  },
+  "index rows, plain past 256 KB | append 2 MB": {
+   "total": {
+    "n": 25,
+    "p50": 223.87,
+    "p95": 283.83,
+    "max": 323.1
+   },
+   "phase_p50_ms": {
+    "apply, all": 188.37,
+    "body rows": 2.52,
+    "commit": 7.79,
+    "cpu gate": 3.5,
+    "cpu signature": 0.01,
+    "cpu split": 65.34,
+    "cpu words": 88.14,
+    "derive inside": 164.36,
+    "hash the body": 0.02,
+    "history row": 5.93,
+    "index rows": 12.78,
+    "open the transaction": 1.32,
+    "planner check": 0.8,
+    "read the old row": 2.92,
+    "rest of the storage call": 4.18,
+    "rights": 3.19,
+    "router, policy, call log": 1.01,
+    "storage call": 222.87,
+    "verify the base": 2.93
+   },
+   "counts": {
+    "statements": 19,
+    "control_statements": 6,
+    "rows_written": 10,
+    "executemany_rows": {}
+   },
+   "index_rows": {
+    "chunks in": 1,
+    "chunks out": 1,
+    "fresh": 1
+   },
+   "load": 7.3
+  }
+ },
+ "load_after": [
+  7.2646484375,
+  5.5791015625,
+  2.81591796875
+ ]
+}

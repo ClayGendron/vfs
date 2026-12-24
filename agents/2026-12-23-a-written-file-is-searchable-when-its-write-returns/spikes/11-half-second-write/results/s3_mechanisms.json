@@ -1,0 +1,2031 @@
+{
+ "14/s | fast, up | refresh only": {
+  "before it returned": 0.0,
+  "within 1 s": 0.005,
+  "within 5 s": 0.0285,
+  "by refresh only": 0.7595,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 494927.63,
+   "p95": 845947.67,
+   "max": 899851.34,
+   "p99": 885755.35
+  },
+  "left to refresh": 21482,
+  "requests a write": 0.0,
+  "tokens wasted, share": 0.0
+ },
+ "14/s | fast, up | wait, then cancel": {
+  "before it returned": 0.9185,
+  "within 1 s": 0.9192,
+  "within 5 s": 0.922,
+  "by refresh only": 0.0569,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 157.43,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 157.28,
+   "p95": 350181.33,
+   "max": 897219.7,
+   "p99": 789999.82
+  },
+  "requests": 8395,
+  "tokens": 14248800,
+  "most at once": 10,
+  "tokens wasted": 1126560,
+  "requests failed": 662,
+  "left to refresh": 1638,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.079
+ },
+ "14/s | fast, up | wait, then leave it running": {
+  "before it returned": 0.9185,
+  "within 1 s": 0.9889,
+  "within 5 s": 1.0,
+  "by refresh only": 0.0,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 157.43,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 157.28,
+   "p95": 565.21,
+   "max": 2960.81,
+   "p99": 1046.63
+  },
+  "requests": 8395,
+  "tokens": 14137440,
+  "most at once": 11,
+  "tokens wasted": 24480,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.002
+ },
+ "14/s | fast, up | one task a write": {
+  "before it returned": 0.0,
+  "within 1 s": 0.9889,
+  "within 5 s": 1.0,
+  "by refresh only": 0.0,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 157.28,
+   "p95": 565.21,
+   "max": 2960.81,
+   "p99": 1046.63
+  },
+  "requests": 8395,
+  "tokens": 14137440,
+  "most at once": 11,
+  "tokens wasted": 24480,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.002
+ },
+ "14/s | fast, up | one owner, four lanes": {
+  "before it returned": 0.0,
+  "within 1 s": 0.9889,
+  "within 5 s": 1.0,
+  "by refresh only": 0.0,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 168.29,
+   "p95": 567.59,
+   "max": 2960.81,
+   "p99": 1059.8
+  },
+  "requests": 7693,
+  "tokens": 14128320,
+  "most at once": 4,
+  "tokens wasted": 14400,
+  "requests a write": 0.916,
+  "tokens wasted, share": 0.001,
+  "most waiting": 7,
+  "dropped": 0
+ },
+ "14/s | fast, up | the next write carries it": {
+  "before it returned": 0.3764,
+  "within 1 s": 0.9999,
+  "within 5 s": 0.9999,
+  "by refresh only": 0.0001,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 157.43,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 202.44,
+   "p95": 409.08,
+   "max": 299771.68,
+   "p99": 527.87
+  },
+  "requests": 8393,
+  "tokens": 33711360,
+  "most at once": 10,
+  "tokens wasted": 19501920,
+  "requests failed": 662,
+  "left to refresh": 5,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.578
+ },
+ "14/s | fast, up | a search carries it": {
+  "before it returned": 0.0,
+  "within 1 s": 0.985,
+  "within 5 s": 0.9989,
+  "by refresh only": 0.0011,
+  "writes": 8332,
+  "write": {
+   "n": 8332,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8332,
+   "p50": 294.0,
+   "p95": 740.54,
+   "max": 300431.81,
+   "p99": 1084.87
+  },
+  "requests": 3342,
+  "tokens": 23318400,
+  "most at once": 6,
+  "tokens wasted": 9475200,
+  "requests failed": 4,
+  "left to refresh": 37,
+  "search waited": {
+   "n": 3361,
+   "p50": 117.13,
+   "p95": 512.52,
+   "max": 2000.0,
+   "p99": 1046.85
+  },
+  "requests a write": 0.401,
+  "tokens wasted, share": 0.406
+ },
+ "14/s | middle, up | refresh only": {
+  "before it returned": 0.0,
+  "within 1 s": 0.005,
+  "within 5 s": 0.0285,
+  "by refresh only": 0.7595,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 494927.63,
+   "p95": 845947.67,
+   "max": 899851.34,
+   "p99": 885755.35
+  },
+  "left to refresh": 21482,
+  "requests a write": 0.0,
+  "tokens wasted, share": 0.0
+ },
+ "14/s | middle, up | wait, then cancel": {
+  "before it returned": 0.7572,
+  "within 1 s": 0.7585,
+  "within 5 s": 0.7689,
+  "by refresh only": 0.1661,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 254.87,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 254.48,
+   "p95": 704108.18,
+   "max": 899851.34,
+   "p99": 852128.22
+  },
+  "requests": 8395,
+  "tokens": 14535360,
+  "most at once": 14,
+  "tokens wasted": 3447840,
+  "requests failed": 1973,
+  "left to refresh": 4887,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.237
+ },
+ "14/s | middle, up | wait, then leave it running": {
+  "before it returned": 0.7572,
+  "within 1 s": 0.9422,
+  "within 5 s": 0.9993,
+  "by refresh only": 0.0,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 254.87,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 254.48,
+   "p95": 1067.81,
+   "max": 5861.62,
+   "p99": 2033.27
+  },
+  "requests": 8395,
+  "tokens": 14146560,
+  "most at once": 16,
+  "tokens wasted": 47040,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.003
+ },
+ "14/s | middle, up | one task a write": {
+  "before it returned": 0.0,
+  "within 1 s": 0.9422,
+  "within 5 s": 0.9993,
+  "by refresh only": 0.0,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 254.48,
+   "p95": 1067.81,
+   "max": 5861.62,
+   "p99": 2033.27
+  },
+  "requests": 8395,
+  "tokens": 14146560,
+  "most at once": 16,
+  "tokens wasted": 47040,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.003
+ },
+ "14/s | middle, up | one owner, four lanes": {
+  "before it returned": 0.0,
+  "within 1 s": 0.9413,
+  "within 5 s": 0.9993,
+  "by refresh only": 0.0,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 303.12,
+   "p95": 1073.15,
+   "max": 5915.5,
+   "p99": 2028.03
+  },
+  "requests": 5913,
+  "tokens": 14123040,
+  "most at once": 4,
+  "tokens wasted": 44640,
+  "requests a write": 0.704,
+  "tokens wasted, share": 0.003,
+  "most waiting": 15,
+  "dropped": 0
+ },
+ "14/s | middle, up | the next write carries it": {
+  "before it returned": 0.482,
+  "within 1 s": 0.9995,
+  "within 5 s": 0.9999,
+  "by refresh only": 0.0001,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 254.86,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 260.7,
+   "p95": 507.0,
+   "max": 299771.68,
+   "p99": 658.08
+  },
+  "requests": 8393,
+  "tokens": 45844800,
+  "most at once": 15,
+  "tokens wasted": 31360320,
+  "requests failed": 1973,
+  "left to refresh": 5,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.684
+ },
+ "14/s | middle, up | a search carries it": {
+  "before it returned": 0.0,
+  "within 1 s": 0.9734,
+  "within 5 s": 0.9989,
+  "by refresh only": 0.0011,
+  "writes": 8332,
+  "write": {
+   "n": 8332,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8332,
+   "p50": 378.71,
+   "p95": 876.02,
+   "max": 300431.81,
+   "p99": 1273.15
+  },
+  "requests": 3356,
+  "tokens": 29565600,
+  "most at once": 8,
+  "tokens wasted": 15726240,
+  "requests failed": 35,
+  "left to refresh": 37,
+  "search waited": {
+   "n": 3361,
+   "p50": 215.52,
+   "p95": 1007.15,
+   "max": 2000.0,
+   "p99": 2000.0
+  },
+  "requests a write": 0.403,
+  "tokens wasted, share": 0.532
+ },
+ "14/s | slow, up | refresh only": {
+  "before it returned": 0.0,
+  "within 1 s": 0.005,
+  "within 5 s": 0.0285,
+  "by refresh only": 0.7595,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 494927.63,
+   "p95": 845947.67,
+   "max": 899851.34,
+   "p99": 885755.35
+  },
+  "left to refresh": 21482,
+  "requests a write": 0.0,
+  "tokens wasted, share": 0.0
+ },
+ "14/s | slow, up | wait, then cancel": {
+  "before it returned": 0.6156,
+  "within 1 s": 0.6176,
+  "within 5 s": 0.6309,
+  "by refresh only": 0.268,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 352.3,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 351.38,
+   "p95": 777681.52,
+   "max": 899851.34,
+   "p99": 868260.05
+  },
+  "requests": 8395,
+  "tokens": 14756160,
+  "most at once": 15,
+  "tokens wasted": 5613600,
+  "requests failed": 3154,
+  "left to refresh": 7925,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.38
+ },
+ "14/s | slow, up | wait, then leave it running": {
+  "before it returned": 0.6156,
+  "within 1 s": 0.8805,
+  "within 5 s": 0.9979,
+  "by refresh only": 0.0,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 352.3,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 351.38,
+   "p95": 1569.08,
+   "max": 8762.43,
+   "p99": 3012.93
+  },
+  "requests": 8395,
+  "tokens": 14153760,
+  "most at once": 19,
+  "tokens wasted": 69120,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.005
+ },
+ "14/s | slow, up | one task a write": {
+  "before it returned": 0.0,
+  "within 1 s": 0.8805,
+  "within 5 s": 0.9979,
+  "by refresh only": 0.0,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 351.38,
+   "p95": 1569.08,
+   "max": 8762.43,
+   "p99": 3012.93
+  },
+  "requests": 8395,
+  "tokens": 14153760,
+  "most at once": 19,
+  "tokens wasted": 69120,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.005
+ },
+ "14/s | slow, up | one owner, four lanes": {
+  "before it returned": 0.0,
+  "within 1 s": 0.8612,
+  "within 5 s": 0.9967,
+  "by refresh only": 0.0,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 452.6,
+   "p95": 1633.89,
+   "max": 8942.14,
+   "p99": 3144.84
+  },
+  "requests": 4441,
+  "tokens": 14119200,
+  "most at once": 4,
+  "tokens wasted": 59040,
+  "requests a write": 0.529,
+  "tokens wasted, share": 0.004,
+  "most waiting": 17,
+  "dropped": 0
+ },
+ "14/s | slow, up | the next write carries it": {
+  "before it returned": 0.509,
+  "within 1 s": 0.9985,
+  "within 5 s": 0.9999,
+  "by refresh only": 0.0001,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 352.29,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 308.5,
+   "p95": 598.95,
+   "max": 299771.68,
+   "p99": 802.13
+  },
+  "requests": 8393,
+  "tokens": 55873440,
+  "most at once": 15,
+  "tokens wasted": 41250240,
+  "requests failed": 3154,
+  "left to refresh": 5,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.738
+ },
+ "14/s | slow, up | a search carries it": {
+  "before it returned": 0.0,
+  "within 1 s": 0.9556,
+  "within 5 s": 0.9989,
+  "by refresh only": 0.0011,
+  "writes": 8332,
+  "write": {
+   "n": 8332,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8332,
+   "p50": 446.57,
+   "p95": 979.13,
+   "max": 300431.81,
+   "p99": 1397.11
+  },
+  "requests": 3356,
+  "tokens": 34949280,
+  "most at once": 11,
+  "tokens wasted": 21089760,
+  "requests failed": 88,
+  "left to refresh": 37,
+  "search waited": {
+   "n": 3361,
+   "p50": 313.28,
+   "p95": 1500.73,
+   "max": 2000.0,
+   "p99": 2000.0
+  },
+  "requests a write": 0.403,
+  "tokens wasted, share": 0.603
+ },
+ "14/s | middle, outage | refresh only": {
+  "before it returned": 0.0,
+  "within 1 s": 0.005,
+  "within 5 s": 0.0285,
+  "by refresh only": 0.7595,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 494927.63,
+   "p95": 845947.67,
+   "max": 899851.34,
+   "p99": 885755.35
+  },
+  "left to refresh": 21482,
+  "requests a write": 0.0,
+  "tokens wasted, share": 0.0
+ },
+ "14/s | middle, outage | wait, then cancel": {
+  "before it returned": 0.3811,
+  "within 1 s": 0.3826,
+  "within 5 s": 0.3969,
+  "by refresh only": 0.4635,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 450.0,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 46582.1,
+   "p95": 812895.41,
+   "max": 899851.34,
+   "p99": 855089.94
+  },
+  "requests": 8395,
+  "tokens": 15174240,
+  "most at once": 16,
+  "tokens wasted": 1728000,
+  "requests failed": 5158,
+  "left to refresh": 13141,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.114
+ },
+ "14/s | middle, outage | wait, then leave it running": {
+  "before it returned": 0.3811,
+  "within 1 s": 0.4734,
+  "within 5 s": 0.5099,
+  "by refresh only": 0.3771,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 450.0,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 2239.4,
+   "p95": 801855.9,
+   "max": 839861.51,
+   "p99": 832193.76
+  },
+  "requests": 8395,
+  "tokens": 15002400,
+  "most at once": 169,
+  "tokens wasted": 323040,
+  "requests failed": 4194,
+  "left to refresh": 10593,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.022
+ },
+ "14/s | middle, outage | one task a write": {
+  "before it returned": 0.0,
+  "within 1 s": 0.4734,
+  "within 5 s": 0.5099,
+  "by refresh only": 0.3771,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 2239.4,
+   "p95": 801855.9,
+   "max": 839861.51,
+   "p99": 832193.76
+  },
+  "requests": 8395,
+  "tokens": 15002400,
+  "most at once": 169,
+  "tokens wasted": 323040,
+  "requests failed": 4194,
+  "left to refresh": 10593,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.022
+ },
+ "14/s | middle, outage | one owner, four lanes": {
+  "before it returned": 0.0,
+  "within 1 s": 0.4298,
+  "within 5 s": 0.4762,
+  "by refresh only": 0.0,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 11009.39,
+   "p95": 281985.59,
+   "max": 318534.29,
+   "p99": 311150.85
+  },
+  "requests": 2786,
+  "tokens": 12997920,
+  "most at once": 4,
+  "tokens wasted": 88800,
+  "requests failed": 16,
+  "requests a write": 0.332,
+  "tokens wasted, share": 0.007,
+  "most waiting": 3046,
+  "dropped": 0
+ },
+ "14/s | middle, outage | the next write carries it": {
+  "before it returned": 0.2251,
+  "within 1 s": 0.468,
+  "within 5 s": 0.4842,
+  "by refresh only": 0.0001,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 450.0,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 9055.41,
+   "p95": 265443.53,
+   "max": 301110.41,
+   "p99": 293677.98
+  },
+  "requests": 8380,
+  "tokens": 344303040,
+  "most at once": 16,
+  "tokens wasted": 27209280,
+  "requests failed": 5152,
+  "left to refresh": 5,
+  "requests a write": 0.998,
+  "tokens wasted, share": 0.079
+ },
+ "14/s | middle, outage | a search carries it": {
+  "before it returned": 0.0,
+  "within 1 s": 0.4269,
+  "within 5 s": 0.4554,
+  "by refresh only": 0.0011,
+  "writes": 8332,
+  "write": {
+   "n": 8332,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8332,
+   "p50": 16155.25,
+   "p95": 262539.37,
+   "max": 301566.82,
+   "p99": 295535.14
+  },
+  "requests": 3350,
+  "tokens": 119890560,
+  "most at once": 22,
+  "tokens wasted": 13486080,
+  "requests failed": 1731,
+  "left to refresh": 37,
+  "search waited": {
+   "n": 3361,
+   "p50": 2000.0,
+   "p95": 2000.0,
+   "max": 2000.0,
+   "p99": 2000.0
+  },
+  "requests a write": 0.402,
+  "tokens wasted, share": 0.112
+ },
+ "14/s | middle, refused for a minute | refresh only": {
+  "before it returned": 0.0,
+  "within 1 s": 0.005,
+  "within 5 s": 0.0285,
+  "by refresh only": 0.7595,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 494927.63,
+   "p95": 845947.67,
+   "max": 899851.34,
+   "p99": 885755.35
+  },
+  "left to refresh": 21482,
+  "requests a write": 0.0,
+  "tokens wasted, share": 0.0
+ },
+ "14/s | middle, refused for a minute | wait, then cancel": {
+  "before it returned": 0.6791,
+  "within 1 s": 0.6804,
+  "within 5 s": 0.6923,
+  "by refresh only": 0.2269,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 254.22,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 283.76,
+   "p95": 812243.36,
+   "max": 899851.34,
+   "p99": 855089.94
+  },
+  "requests": 8395,
+  "tokens": 14654880,
+  "most at once": 14,
+  "tokens wasted": 3139680,
+  "requests failed": 2637,
+  "left to refresh": 6627,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.214
+ },
+ "14/s | middle, refused for a minute | wait, then leave it running": {
+  "before it returned": 0.6791,
+  "within 1 s": 0.8474,
+  "within 5 s": 0.9004,
+  "by refresh only": 0.0746,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 254.22,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 283.76,
+   "p95": 800713.46,
+   "max": 841708.0,
+   "p99": 832525.54
+  },
+  "requests": 8395,
+  "tokens": 14302560,
+  "most at once": 16,
+  "tokens wasted": 42720,
+  "requests failed": 854,
+  "left to refresh": 2177,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.003
+ },
+ "14/s | middle, refused for a minute | one task a write": {
+  "before it returned": 0.0,
+  "within 1 s": 0.8474,
+  "within 5 s": 0.9004,
+  "by refresh only": 0.0746,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 283.76,
+   "p95": 800713.46,
+   "max": 841708.0,
+   "p99": 832525.54
+  },
+  "requests": 8395,
+  "tokens": 14302560,
+  "most at once": 16,
+  "tokens wasted": 42720,
+  "requests failed": 854,
+  "left to refresh": 2177,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.003
+ },
+ "14/s | middle, refused for a minute | one owner, four lanes": {
+  "before it returned": 0.0,
+  "within 1 s": 0.8163,
+  "within 5 s": 0.8773,
+  "by refresh only": 0.0,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 347.25,
+   "p95": 41949.75,
+   "max": 76411.06,
+   "p99": 68590.24
+  },
+  "requests": 5173,
+  "tokens": 14158080,
+  "most at once": 4,
+  "tokens wasted": 44160,
+  "requests failed": 8,
+  "requests a write": 0.616,
+  "tokens wasted, share": 0.003,
+  "most waiting": 853,
+  "dropped": 0
+ },
+ "14/s | middle, refused for a minute | the next write carries it": {
+  "before it returned": 0.4312,
+  "within 1 s": 0.8906,
+  "within 5 s": 0.9022,
+  "by refresh only": 0.0002,
+  "writes": 8395,
+  "write": {
+   "n": 8395,
+   "p50": 254.19,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 8395,
+   "p50": 279.86,
+   "p95": 29394.62,
+   "max": 300024.09,
+   "p99": 53888.89
+  },
+  "requests": 8392,
+  "tokens": 98128800,
+  "most at once": 14,
+  "tokens wasted": 31867680,
+  "requests failed": 2637,
+  "left to refresh": 9,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.325
+ },
+ "14/s | middle, refused for a minute | a search carries it": {
+  "before it returned": 0.0,
+  "within 1 s": 0.8707,
+  "within 5 s": 0.9036,
+  "by refresh only": 0.0011,
+  "writes": 8332,
+  "write": {
+   "n": 8332,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 8332,
+   "p50": 409.17,
+   "p95": 27958.46,
+   "max": 300431.81,
+   "p99": 55548.62
+  },
+  "requests": 3352,
+  "tokens": 45573600,
+  "most at once": 9,
+  "tokens wasted": 15610560,
+  "requests failed": 352,
+  "left to refresh": 37,
+  "search waited": {
+   "n": 3361,
+   "p50": 214.3,
+   "p95": 1005.25,
+   "max": 2000.0,
+   "p99": 2000.0
+  },
+  "requests a write": 0.402,
+  "tokens wasted, share": 0.343
+ },
+ "1.7/s | fast, up | refresh only": {
+  "before it returned": 0.0,
+  "within 1 s": 0.0058,
+  "within 5 s": 0.0211,
+  "by refresh only": 0.7565,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 475923.25,
+   "p95": 851591.58,
+   "max": 898937.69,
+   "p99": 886047.58
+  },
+  "left to refresh": 2617,
+  "requests a write": 0.0,
+  "tokens wasted, share": 0.0
+ },
+ "1.7/s | fast, up | wait, then cancel": {
+  "before it returned": 0.9223,
+  "within 1 s": 0.9223,
+  "within 5 s": 0.9252,
+  "by refresh only": 0.0499,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 157.43,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 156.95,
+   "p95": 58872.92,
+   "max": 858995.11,
+   "p99": 798770.1
+  },
+  "requests": 1043,
+  "tokens": 1773600,
+  "most at once": 4,
+  "tokens wasted": 149760,
+  "requests failed": 78,
+  "left to refresh": 200,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.084
+ },
+ "1.7/s | fast, up | wait, then leave it running": {
+  "before it returned": 0.9223,
+  "within 1 s": 0.9885,
+  "within 5 s": 1.0,
+  "by refresh only": 0.0,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 157.43,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 156.95,
+   "p95": 564.27,
+   "max": 2817.56,
+   "p99": 1031.75
+  },
+  "requests": 1043,
+  "tokens": 1753440,
+  "most at once": 4,
+  "tokens wasted": 6720,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.004
+ },
+ "1.7/s | fast, up | one task a write": {
+  "before it returned": 0.0,
+  "within 1 s": 0.9885,
+  "within 5 s": 1.0,
+  "by refresh only": 0.0,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 156.95,
+   "p95": 564.27,
+   "max": 2817.56,
+   "p99": 1031.75
+  },
+  "requests": 1043,
+  "tokens": 1753440,
+  "most at once": 4,
+  "tokens wasted": 6720,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.004
+ },
+ "1.7/s | fast, up | one owner, four lanes": {
+  "before it returned": 0.0,
+  "within 1 s": 0.9885,
+  "within 5 s": 1.0,
+  "by refresh only": 0.0,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 157.13,
+   "p95": 570.06,
+   "max": 2817.56,
+   "p99": 1031.75
+  },
+  "requests": 1042,
+  "tokens": 1749600,
+  "most at once": 4,
+  "tokens wasted": 5760,
+  "requests a write": 0.999,
+  "tokens wasted, share": 0.003,
+  "most waiting": 1,
+  "dropped": 0
+ },
+ "1.7/s | fast, up | the next write carries it": {
+  "before it returned": 0.0825,
+  "within 1 s": 0.7191,
+  "within 5 s": 0.9981,
+  "by refresh only": 0.001,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 156.57,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 586.36,
+   "p95": 2167.41,
+   "max": 299513.46,
+   "p99": 2737.99
+  },
+  "requests": 1036,
+  "tokens": 2214240,
+  "most at once": 4,
+  "tokens wasted": 472320,
+  "requests failed": 77,
+  "left to refresh": 2,
+  "requests a write": 0.993,
+  "tokens wasted, share": 0.213
+ },
+ "1.7/s | fast, up | a search carries it": {
+  "before it returned": 0.0,
+  "within 1 s": 0.4535,
+  "within 5 s": 0.9703,
+  "by refresh only": 0.002,
+  "writes": 1010,
+  "write": {
+   "n": 1010,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1010,
+   "p50": 1147.26,
+   "p95": 4028.88,
+   "max": 300080.26,
+   "p99": 6484.07
+  },
+  "requests": 419,
+  "tokens": 1827840,
+  "most at once": 3,
+  "tokens wasted": 181920,
+  "left to refresh": 10,
+  "search waited": {
+   "n": 421,
+   "p50": 125.6,
+   "p95": 533.92,
+   "max": 1333.15,
+   "p99": 1087.41
+  },
+  "requests a write": 0.415,
+  "tokens wasted, share": 0.1
+ },
+ "1.7/s | middle, up | refresh only": {
+  "before it returned": 0.0,
+  "within 1 s": 0.0058,
+  "within 5 s": 0.0211,
+  "by refresh only": 0.7565,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 475923.25,
+   "p95": 851591.58,
+   "max": 898937.69,
+   "p99": 886047.58
+  },
+  "left to refresh": 2617,
+  "requests a write": 0.0,
+  "tokens wasted, share": 0.0
+ },
+ "1.7/s | middle, up | wait, then cancel": {
+  "before it returned": 0.7689,
+  "within 1 s": 0.7689,
+  "within 5 s": 0.7766,
+  "by refresh only": 0.1524,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 254.87,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 253.89,
+   "p95": 711587.35,
+   "max": 898775.74,
+   "p99": 857773.83
+  },
+  "requests": 1043,
+  "tokens": 1810560,
+  "most at once": 4,
+  "tokens wasted": 418560,
+  "requests failed": 230,
+  "left to refresh": 569,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.231
+ },
+ "1.7/s | middle, up | wait, then leave it running": {
+  "before it returned": 0.7689,
+  "within 1 s": 0.9434,
+  "within 5 s": 0.999,
+  "by refresh only": 0.0,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 254.87,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 253.89,
+   "p95": 1068.55,
+   "max": 5575.11,
+   "p99": 2003.51
+  },
+  "requests": 1043,
+  "tokens": 1753440,
+  "most at once": 5,
+  "tokens wasted": 10560,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.006
+ },
+ "1.7/s | middle, up | one task a write": {
+  "before it returned": 0.0,
+  "within 1 s": 0.9434,
+  "within 5 s": 0.999,
+  "by refresh only": 0.0,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 253.89,
+   "p95": 1068.55,
+   "max": 5575.11,
+   "p99": 2003.51
+  },
+  "requests": 1043,
+  "tokens": 1753440,
+  "most at once": 5,
+  "tokens wasted": 10560,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.006
+ },
+ "1.7/s | middle, up | one owner, four lanes": {
+  "before it returned": 0.0,
+  "within 1 s": 0.9425,
+  "within 5 s": 0.999,
+  "by refresh only": 0.0,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 254.25,
+   "p95": 1080.13,
+   "max": 5575.11,
+   "p99": 2003.51
+  },
+  "requests": 1042,
+  "tokens": 1749600,
+  "most at once": 4,
+  "tokens wasted": 6720,
+  "requests a write": 0.999,
+  "tokens wasted, share": 0.004,
+  "most waiting": 1,
+  "dropped": 0
+ },
+ "1.7/s | middle, up | the next write carries it": {
+  "before it returned": 0.1122,
+  "within 1 s": 0.628,
+  "within 5 s": 0.9981,
+  "by refresh only": 0.001,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 253.47,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 748.06,
+   "p95": 2426.87,
+   "max": 299513.46,
+   "p99": 3568.71
+  },
+  "requests": 1037,
+  "tokens": 2719200,
+  "most at once": 5,
+  "tokens wasted": 970080,
+  "requests failed": 229,
+  "left to refresh": 2,
+  "requests a write": 0.994,
+  "tokens wasted, share": 0.357
+ },
+ "1.7/s | middle, up | a search carries it": {
+  "before it returned": 0.0,
+  "within 1 s": 0.398,
+  "within 5 s": 0.9663,
+  "by refresh only": 0.002,
+  "writes": 1010,
+  "write": {
+   "n": 1010,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1010,
+   "p50": 1309.3,
+   "p95": 4249.55,
+   "max": 300080.26,
+   "p99": 6533.35
+  },
+  "requests": 419,
+  "tokens": 2000160,
+  "most at once": 4,
+  "tokens wasted": 356160,
+  "requests failed": 5,
+  "left to refresh": 10,
+  "search waited": {
+   "n": 421,
+   "p50": 231.2,
+   "p95": 1047.84,
+   "max": 2000.0,
+   "p99": 2000.0
+  },
+  "requests a write": 0.415,
+  "tokens wasted, share": 0.178
+ },
+ "1.7/s | slow, up | refresh only": {
+  "before it returned": 0.0,
+  "within 1 s": 0.0058,
+  "within 5 s": 0.0211,
+  "by refresh only": 0.7565,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 475923.25,
+   "p95": 851591.58,
+   "max": 898937.69,
+   "p99": 886047.58
+  },
+  "left to refresh": 2617,
+  "requests a write": 0.0,
+  "tokens wasted, share": 0.0
+ },
+ "1.7/s | slow, up | wait, then cancel": {
+  "before it returned": 0.6203,
+  "within 1 s": 0.6203,
+  "within 5 s": 0.6328,
+  "by refresh only": 0.2656,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 352.3,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 350.2,
+   "p95": 781496.22,
+   "max": 898775.74,
+   "p99": 862632.0
+  },
+  "requests": 1043,
+  "tokens": 1834560,
+  "most at once": 5,
+  "tokens wasted": 698880,
+  "requests failed": 388,
+  "left to refresh": 970,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.381
+ },
+ "1.7/s | slow, up | wait, then leave it running": {
+  "before it returned": 0.6203,
+  "within 1 s": 0.8849,
+  "within 5 s": 0.999,
+  "by refresh only": 0.0,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 352.3,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 350.2,
+   "p95": 1572.82,
+   "max": 8332.67,
+   "p99": 2932.14
+  },
+  "requests": 1043,
+  "tokens": 1754400,
+  "most at once": 6,
+  "tokens wasted": 12480,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.007
+ },
+ "1.7/s | slow, up | one task a write": {
+  "before it returned": 0.0,
+  "within 1 s": 0.8849,
+  "within 5 s": 0.999,
+  "by refresh only": 0.0,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 350.2,
+   "p95": 1572.82,
+   "max": 8332.67,
+   "p99": 2932.14
+  },
+  "requests": 1043,
+  "tokens": 1754400,
+  "most at once": 6,
+  "tokens wasted": 12480,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.007
+ },
+ "1.7/s | slow, up | one owner, four lanes": {
+  "before it returned": 0.0,
+  "within 1 s": 0.8821,
+  "within 5 s": 0.999,
+  "by refresh only": 0.0,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 351.38,
+   "p95": 1593.25,
+   "max": 8332.67,
+   "p99": 2975.26
+  },
+  "requests": 1040,
+  "tokens": 1749600,
+  "most at once": 4,
+  "tokens wasted": 10080,
+  "requests a write": 0.997,
+  "tokens wasted, share": 0.006,
+  "most waiting": 2,
+  "dropped": 0
+ },
+ "1.7/s | slow, up | the next write carries it": {
+  "before it returned": 0.1189,
+  "within 1 s": 0.5743,
+  "within 5 s": 0.9904,
+  "by refresh only": 0.0038,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 351.38,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 843.22,
+   "p95": 3310.35,
+   "max": 301170.36,
+   "p99": 4831.37
+  },
+  "requests": 1039,
+  "tokens": 3304320,
+  "most at once": 5,
+  "tokens wasted": 1560960,
+  "requests failed": 387,
+  "left to refresh": 15,
+  "requests a write": 0.996,
+  "tokens wasted, share": 0.472
+ },
+ "1.7/s | slow, up | a search carries it": {
+  "before it returned": 0.0,
+  "within 1 s": 0.3535,
+  "within 5 s": 0.9653,
+  "by refresh only": 0.002,
+  "writes": 1010,
+  "write": {
+   "n": 1010,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1010,
+   "p50": 1454.46,
+   "p95": 4349.36,
+   "max": 300080.26,
+   "p99": 6582.63
+  },
+  "requests": 419,
+  "tokens": 2086560,
+  "most at once": 4,
+  "tokens wasted": 443040,
+  "requests failed": 12,
+  "left to refresh": 10,
+  "search waited": {
+   "n": 421,
+   "p50": 336.8,
+   "p95": 1561.76,
+   "max": 2000.0,
+   "p99": 2000.0
+  },
+  "requests a write": 0.415,
+  "tokens wasted, share": 0.212
+ },
+ "1.7/s | middle, outage | refresh only": {
+  "before it returned": 0.0,
+  "within 1 s": 0.0058,
+  "within 5 s": 0.0211,
+  "by refresh only": 0.7565,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 475923.25,
+   "p95": 851591.58,
+   "max": 898937.69,
+   "p99": 886047.58
+  },
+  "left to refresh": 2617,
+  "requests a write": 0.0,
+  "tokens wasted, share": 0.0
+ },
+ "1.7/s | middle, outage | wait, then cancel": {
+  "before it returned": 0.4036,
+  "within 1 s": 0.4036,
+  "within 5 s": 0.4123,
+  "by refresh only": 0.4391,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 450.0,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 38093.19,
+   "p95": 808332.26,
+   "max": 898775.74,
+   "p99": 858995.11
+  },
+  "requests": 1043,
+  "tokens": 1884000,
+  "most at once": 5,
+  "tokens wasted": 214080,
+  "requests failed": 619,
+  "left to refresh": 1518,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.114
+ },
+ "1.7/s | middle, outage | wait, then leave it running": {
+  "before it returned": 0.4036,
+  "within 1 s": 0.4976,
+  "within 5 s": 0.5302,
+  "by refresh only": 0.3576,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 450.0,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 1068.55,
+   "p95": 793030.45,
+   "max": 839896.76,
+   "p99": 832800.6
+  },
+  "requests": 1043,
+  "tokens": 1859040,
+  "most at once": 26,
+  "tokens wasted": 45600,
+  "requests failed": 501,
+  "left to refresh": 1224,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.025
+ },
+ "1.7/s | middle, outage | one task a write": {
+  "before it returned": 0.0,
+  "within 1 s": 0.4976,
+  "within 5 s": 0.5302,
+  "by refresh only": 0.3576,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 1068.55,
+   "p95": 793030.45,
+   "max": 839896.76,
+   "p99": 832800.6
+  },
+  "requests": 1043,
+  "tokens": 1859040,
+  "most at once": 26,
+  "tokens wasted": 45600,
+  "requests failed": 501,
+  "left to refresh": 1224,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.025
+ },
+ "1.7/s | middle, outage | one owner, four lanes": {
+  "before it returned": 0.0,
+  "within 1 s": 0.466,
+  "within 5 s": 0.5091,
+  "by refresh only": 0.0,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 2652.62,
+   "p95": 273173.49,
+   "max": 319743.51,
+   "p99": 312647.34
+  },
+  "requests": 536,
+  "tokens": 2308320,
+  "most at once": 4,
+  "tokens wasted": 68160,
+  "requests failed": 16,
+  "requests a write": 0.514,
+  "tokens wasted, share": 0.03,
+  "most waiting": 358,
+  "dropped": 0
+ },
+ "1.7/s | middle, outage | the next write carries it": {
+  "before it returned": 0.0642,
+  "within 1 s": 0.3327,
+  "within 5 s": 0.5206,
+  "by refresh only": 0.001,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 450.0,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 2593.2,
+   "p95": 257738.63,
+   "max": 300813.68,
+   "p99": 293836.65
+  },
+  "requests": 1040,
+  "tokens": 36278880,
+  "most at once": 5,
+  "tokens wasted": 1211040,
+  "requests failed": 618,
+  "left to refresh": 2,
+  "requests a write": 0.997,
+  "tokens wasted, share": 0.033
+ },
+ "1.7/s | middle, outage | a search carries it": {
+  "before it returned": 0.0,
+  "within 1 s": 0.1851,
+  "within 5 s": 0.4465,
+  "by refresh only": 0.002,
+  "writes": 1010,
+  "write": {
+   "n": 1010,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1010,
+   "p50": 18674.23,
+   "p95": 265521.36,
+   "max": 303107.63,
+   "p99": 297504.93
+  },
+  "requests": 419,
+  "tokens": 13631520,
+  "most at once": 6,
+  "tokens wasted": 492480,
+  "requests failed": 218,
+  "left to refresh": 10,
+  "search waited": {
+   "n": 421,
+   "p50": 2000.0,
+   "p95": 2000.0,
+   "max": 2000.0,
+   "p99": 2000.0
+  },
+  "requests a write": 0.415,
+  "tokens wasted, share": 0.036
+ },
+ "1.7/s | middle, refused for a minute | refresh only": {
+  "before it returned": 0.0,
+  "within 1 s": 0.0058,
+  "within 5 s": 0.0211,
+  "by refresh only": 0.7565,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 475923.25,
+   "p95": 851591.58,
+   "max": 898937.69,
+   "p99": 886047.58
+  },
+  "left to refresh": 2617,
+  "requests a write": 0.0,
+  "tokens wasted, share": 0.0
+ },
+ "1.7/s | middle, refused for a minute | wait, then cancel": {
+  "before it returned": 0.6961,
+  "within 1 s": 0.697,
+  "within 5 s": 0.7066,
+  "by refresh only": 0.2013,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 253.89,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 274.55,
+   "p95": 808332.26,
+   "max": 898775.74,
+   "p99": 858995.11
+  },
+  "requests": 1043,
+  "tokens": 1824960,
+  "most at once": 4,
+  "tokens wasted": 374880,
+  "requests failed": 309,
+  "left to refresh": 746,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.205
+ },
+ "1.7/s | middle, refused for a minute | wait, then leave it running": {
+  "before it returned": 0.6961,
+  "within 1 s": 0.8543,
+  "within 5 s": 0.9041,
+  "by refresh only": 0.0662,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 253.89,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 274.55,
+   "p95": 795390.5,
+   "max": 841314.51,
+   "p99": 832919.74
+  },
+  "requests": 1043,
+  "tokens": 1769760,
+  "most at once": 5,
+  "tokens wasted": 8640,
+  "requests failed": 104,
+  "left to refresh": 254,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.005
+ },
+ "1.7/s | middle, refused for a minute | one task a write": {
+  "before it returned": 0.0,
+  "within 1 s": 0.8543,
+  "within 5 s": 0.9041,
+  "by refresh only": 0.0662,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 274.55,
+   "p95": 795390.5,
+   "max": 841314.51,
+   "p99": 832919.74
+  },
+  "requests": 1043,
+  "tokens": 1769760,
+  "most at once": 5,
+  "tokens wasted": 8640,
+  "requests failed": 104,
+  "left to refresh": 254,
+  "requests a write": 1.0,
+  "tokens wasted, share": 0.005
+ },
+ "1.7/s | middle, refused for a minute | one owner, four lanes": {
+  "before it returned": 0.0,
+  "within 1 s": 0.8543,
+  "within 5 s": 0.9128,
+  "by refresh only": 0.0,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 279.46,
+   "p95": 23208.93,
+   "max": 62236.97,
+   "p99": 53842.2
+  },
+  "requests": 947,
+  "tokens": 1901760,
+  "most at once": 4,
+  "tokens wasted": 1920,
+  "requests failed": 7,
+  "requests a write": 0.908,
+  "tokens wasted, share": 0.001,
+  "most waiting": 81,
+  "dropped": 0
+ },
+ "1.7/s | middle, refused for a minute | the next write carries it": {
+  "before it returned": 0.1093,
+  "within 1 s": 0.5839,
+  "within 5 s": 0.9099,
+  "by refresh only": 0.001,
+  "writes": 1043,
+  "write": {
+   "n": 1043,
+   "p50": 253.47,
+   "p95": 450.0,
+   "max": 450.0,
+   "p99": 450.0
+  },
+  "served": {
+   "n": 1043,
+   "p50": 797.39,
+   "p95": 24016.35,
+   "max": 299513.46,
+   "p99": 54116.84
+  },
+  "requests": 1039,
+  "tokens": 7809120,
+  "most at once": 5,
+  "tokens wasted": 911040,
+  "requests failed": 308,
+  "left to refresh": 2,
+  "requests a write": 0.996,
+  "tokens wasted, share": 0.117
+ },
+ "1.7/s | middle, refused for a minute | a search carries it": {
+  "before it returned": 0.0,
+  "within 1 s": 0.3614,
+  "within 5 s": 0.8802,
+  "by refresh only": 0.002,
+  "writes": 1010,
+  "write": {
+   "n": 1010,
+   "p50": 40.0,
+   "p95": 40.0,
+   "max": 40.0,
+   "p99": 40.0
+  },
+  "served": {
+   "n": 1010,
+   "p50": 1456.01,
+   "p95": 29589.12,
+   "max": 300080.26,
+   "p99": 54987.44
+  },
+  "requests": 419,
+  "tokens": 3595200,
+  "most at once": 4,
+  "tokens wasted": 382560,
+  "requests failed": 39,
+  "left to refresh": 10,
+  "search waited": {
+   "n": 421,
+   "p50": 231.2,
+   "p95": 1047.84,
+   "max": 2000.0,
+   "p99": 2000.0
+  },
+  "requests a write": 0.415,
+  "tokens wasted, share": 0.106
+ }
+}

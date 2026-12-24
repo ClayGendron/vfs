@@ -1,0 +1,32 @@
+{
+ "rewrites": {
+  "left": {
+   "rewrites": 1000,
+   "block_rows_before": 680216,
+   "block_rows_after": 1030823,
+   "query_rows_before": 3056,
+   "query_rows_after": 5163,
+   "wal_bytes_per_rewrite": 5028888,
+   "ms_per_rewrite_median": 14.07
+  },
+  "deleted": {
+   "rewrites": 1000,
+   "block_rows_before": 680216,
+   "block_rows_after": 695353,
+   "query_rows_before": 3056,
+   "query_rows_after": 3106,
+   "wal_bytes_per_rewrite": 5092797,
+   "ms_per_rewrite_median": 19.85
+  }
+ },
+ "resolve": {
+  "docs": {
+   "rows": 1000,
+   "ms_median": 12.6
+  },
+  "chunks": {
+   "rows": 1000,
+   "ms_median": 10.9
+  }
+ }
+}

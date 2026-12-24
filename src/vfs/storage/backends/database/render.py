@@ -48,11 +48,13 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 from sqlalchemy import bindparam, case, delete, func, or_, select, update
 
 from vfs.batching import byte_chunked
+from vfs.models.fresh import FreshText
 from vfs.models.media import RENDERED_STATUSES, SETTLED_STATUSES
 from vfs.rendering.seam import UNSUPPORTED_GENERATION, Rendering, RenderSource, units_from_json, units_to_json
 from vfs.results import ErrorKind, Maintenance, RenderingReport, ResultError, Severity, classified
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, chunked
+from vfs.storage.backends.database.fresh import store_fresh
 from vfs.storage.backends.database.membership import membership, rare
 
 if TYPE_CHECKING:
@@ -65,6 +67,7 @@ if TYPE_CHECKING:
     from vfs.rendering.registry import RendererRegistry
     from vfs.rendering.seam import RenderLimits
     from vfs.storage.backends.database.dialects import DialectProfile
+    from vfs.storage.backends.database.fresh import Derived
 
 RENDER_PAGE_ROWS: Final = 256
 """Dirty bytes rows one short read selects — bounds the loop's residency, never the corpus."""
@@ -315,6 +318,12 @@ def render_rows(
     return out
 
 
+def fresh_text(item: Rendered) -> FreshText | None:
+    """The text *item* leaves its entry holding, named by its bytes and the renderer; ``None`` where it made none."""
+    text = item.rendering.text
+    return None if text is None else FreshText(item.content_hash, item.generation, text)
+
+
 def row_size(row: RenderRow) -> int:
     """The page cutter's metering: the bytes a row's render will hold in flight."""
     return row.size_bytes
@@ -332,6 +341,7 @@ async def land_renderings(
     membership_budget: int,
     rendered: Sequence[Rendered],
     report: RenderReport,
+    derived: Derived | None = None,
 ) -> Maintenance:
     """Stamp each rendering where its bytes still stand, then write the text for the rows stamped.
 
@@ -341,7 +351,10 @@ async def land_renderings(
     exact stamp — a rival's identical landing — misses too and is left
     whole, text included. The rows reached have their old content rows
     dropped and their renderings inserted in bytes-bounded pages; their
-    chunk stamp is reset so the chunk pass splits the new text.
+    chunk stamp is reset so the chunk pass splits the new text. Each
+    rendering's fresh row lands with it, from *derived* where the stage
+    made it before the landing, and a row with no text loses its own. It
+    holds no words: the pass that lands a text splits and indexes it next.
 
     Cost profile, honestly: a round trip per row, the shape the vector
     landing uses too; at 256 rows a page it is milliseconds beside the
@@ -395,6 +408,8 @@ async def land_renderings(
     ]
     for page in byte_chunked(texts, _text_row_size, BLOB_PAGE_BYTES):
         await bulk_insert(session, content, page)
+    held = {item.entry_id: fresh_text(item) for item in landed}
+    await store_fresh(session, tables, profile, membership_budget, held, derived, words=False)
     for item in landed:
         report.record(item)
     return Maintenance(ops=("rebuild",))

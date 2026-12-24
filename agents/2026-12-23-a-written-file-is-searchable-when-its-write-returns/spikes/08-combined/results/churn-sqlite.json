@@ -1,0 +1,532 @@
+{
+ "none": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 0.9,
+   "ms_p95": 1.507,
+   "wal_per_edit": 406722,
+   "wal_images_per_edit": 0,
+   "rows_before_after": [
+    [],
+    []
+   ],
+   "size_before_after": [
+    [],
+    []
+   ],
+   "search_ms_before_after": [
+    null,
+    null
+   ],
+   "search_rows_before_after": [
+    null,
+    null
+   ]
+  }
+ },
+ "text": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 0.871,
+   "ms_p95": 1.43,
+   "wal_per_edit": 406722,
+   "wal_images_per_edit": 0,
+   "rows_before_after": [
+    [],
+    []
+   ],
+   "size_before_after": [
+    [],
+    []
+   ],
+   "search_ms_before_after": [
+    191.1,
+    194.61
+   ],
+   "search_rows_before_after": [
+    14941.0,
+    14955.0
+   ]
+  },
+  "reclaim": {
+   "ms": 38.1,
+   "hold_max_ms": 1.31,
+   "hold_p50_ms": 1.19,
+   "wal_with_the_writer": 5349008,
+   "writer_quiet": {
+    "n": 153,
+    "p50": 1.3,
+    "max": 3.78
+   },
+   "writer_during": {
+    "n": 36,
+    "p50": 1.26,
+    "max": 2.79
+   }
+  }
+ },
+ "B": {
+  "rewrite, left": {
+   "edits": 1000,
+   "ms_p50": 7.021,
+   "ms_p95": 17.975,
+   "wal_per_edit": 5474496,
+   "wal_images_per_edit": 0,
+   "rows_before_after": [
+    [
+     848806
+    ],
+    [
+     1195031
+    ]
+   ],
+   "size_before_after": [
+    [
+     27820032
+    ],
+    [
+     39010304
+    ]
+   ],
+   "search_ms_before_after": [
+    13.26,
+    15.31
+   ],
+   "search_rows_before_after": [
+    3623.5,
+    5089.0
+   ]
+  },
+  "rewrite, by terms": {
+   "edits": 1000,
+   "ms_p50": 9.262,
+   "ms_p95": 24.866,
+   "wal_per_edit": 5343265,
+   "wal_images_per_edit": 0,
+   "rows_before_after": [
+    [
+     848806
+    ],
+    [
+     859376
+    ]
+   ],
+   "size_before_after": [
+    [
+     27820032
+    ],
+    [
+     28278784
+    ]
+   ],
+   "search_ms_before_after": [
+    10.93,
+    13.31
+   ],
+   "search_rows_before_after": [
+    3623.5,
+    3644.0
+   ]
+  },
+  "reclaim": {
+   "ms": 500.2,
+   "hold_max_ms": 225.01,
+   "hold_p50_ms": 1.39,
+   "wal_with_the_writer": 121353568,
+   "writer_quiet": {
+    "n": 74,
+    "p50": 6.15,
+    "max": 28.52
+   },
+   "writer_during": {
+    "n": 39,
+    "p50": 4.44,
+    "max": 233.13
+   }
+  }
+ },
+ "B+ix": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 7.738,
+   "ms_p95": 20.559,
+   "wal_per_edit": 5432492,
+   "wal_images_per_edit": 0,
+   "rows_before_after": [
+    [
+     848806
+    ],
+    [
+     859376
+    ]
+   ],
+   "size_before_after": [
+    [
+     42631168
+    ],
+    [
+     43335680
+    ]
+   ],
+   "search_ms_before_after": [
+    11.19,
+    13.71
+   ],
+   "search_rows_before_after": [
+    3623.5,
+    3644.0
+   ]
+  },
+  "reclaim": {
+   "ms": 1684.1,
+   "hold_max_ms": 249.73,
+   "hold_p50_ms": 161.29,
+   "wal_with_the_writer": 213418856,
+   "writer_quiet": {
+    "n": 68,
+    "p50": 6.72,
+    "max": 47.32
+   },
+   "writer_during": {
+    "n": 16,
+    "p50": 4.51,
+    "max": 1738.08
+   }
+  }
+ },
+ "Bk16": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 1.727,
+   "ms_p95": 2.56,
+   "wal_per_edit": 1014310,
+   "wal_images_per_edit": 0,
+   "rows_before_after": [
+    [
+     39520
+    ],
+    [
+     39488
+    ]
+   ],
+   "size_before_after": [
+    [
+     17661952
+    ],
+    [
+     17874944
+    ]
+   ],
+   "search_ms_before_after": [
+    32.93,
+    36.68
+   ],
+   "search_rows_before_after": [
+    7404.5,
+    7400.0
+   ]
+  },
+  "reclaim": {
+   "ms": 91.8,
+   "hold_max_ms": 8.3,
+   "hold_p50_ms": 6.51,
+   "wal_with_the_writer": 24415104,
+   "writer_quiet": {
+    "n": 138,
+    "p50": 1.84,
+    "max": 6.43
+   },
+   "writer_during": {
+    "n": 27,
+    "p50": 1.73,
+    "max": 107.08
+   }
+  }
+ },
+ "C-col": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 0.866,
+   "ms_p95": 1.363,
+   "wal_per_edit": 412235,
+   "wal_images_per_edit": 0,
+   "rows_before_after": [
+    [],
+    []
+   ],
+   "size_before_after": [
+    [],
+    []
+   ],
+   "search_ms_before_after": [
+    74.0,
+    95.5
+   ],
+   "search_rows_before_after": [
+    14941.0,
+    14955.0
+   ]
+  },
+  "reclaim": {
+   "ms": 106.7,
+   "hold_max_ms": 9.56,
+   "hold_p50_ms": 8.31,
+   "wal_with_the_writer": 45548608,
+   "writer_quiet": {
+    "n": 149,
+    "p50": 1.36,
+    "max": 12.73
+   },
+   "writer_during": {
+    "n": 34,
+    "p50": 1.2,
+    "max": 80.7
+   }
+  }
+ },
+ "C-tab": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 0.942,
+   "ms_p95": 1.566,
+   "wal_per_edit": 443180,
+   "wal_images_per_edit": 0,
+   "rows_before_after": [
+    [
+     14941
+    ],
+    [
+     14955
+    ]
+   ],
+   "size_before_after": [
+    [
+     16744448
+    ],
+    [
+     16941056
+    ]
+   ],
+   "search_ms_before_after": [
+    68.9,
+    68.0
+   ],
+   "search_rows_before_after": [
+    14941.0,
+    14955.0
+   ]
+  },
+  "reclaim": {
+   "ms": 69.8,
+   "hold_max_ms": 3.95,
+   "hold_p50_ms": 3.44,
+   "wal_with_the_writer": 25958440,
+   "writer_quiet": {
+    "n": 158,
+    "p50": 1.12,
+    "max": 3.16
+   },
+   "writer_during": {
+    "n": 41,
+    "p50": 1.27,
+    "max": 4.57
+   }
+  }
+ },
+ "C+": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 0.75,
+   "ms_p95": 1.295,
+   "wal_per_edit": 446035,
+   "wal_images_per_edit": 0,
+   "rows_before_after": [
+    [
+     14941
+    ],
+    [
+     14955
+    ]
+   ],
+   "size_before_after": [
+    [
+     17842176
+    ],
+    [
+     18022400
+    ]
+   ],
+   "search_ms_before_after": [
+    60.43,
+    62.23
+   ],
+   "search_rows_before_after": [
+    12275.5,
+    12307.5
+   ]
+  },
+  "reclaim": {
+   "ms": 69.4,
+   "hold_max_ms": 4.42,
+   "hold_p50_ms": 3.91,
+   "wal_with_the_writer": 25662112,
+   "writer_quiet": {
+    "n": 157,
+    "p50": 1.18,
+    "max": 3.42
+   },
+   "writer_during": {
+    "n": 41,
+    "p50": 1.26,
+    "max": 4.95
+   }
+  }
+ },
+ "C-file": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 0.874,
+   "ms_p95": 1.431,
+   "wal_per_edit": 437815,
+   "wal_images_per_edit": 0,
+   "rows_before_after": [
+    [
+     2500
+    ],
+    [
+     2500
+    ]
+   ],
+   "size_before_after": [
+    [
+     16203776
+    ],
+    [
+     16384000
+    ]
+   ],
+   "search_ms_before_after": [
+    46.72,
+    46.63
+   ],
+   "search_rows_before_after": [
+    2500.0,
+    2500.0
+   ]
+  },
+  "reclaim": {
+   "ms": 59.4,
+   "hold_max_ms": 2.67,
+   "hold_p50_ms": 2.13,
+   "wal_with_the_writer": 11862984,
+   "writer_quiet": {
+    "n": 159,
+    "p50": 1.11,
+    "max": 2.99
+   },
+   "writer_during": {
+    "n": 40,
+    "p50": 1.08,
+    "max": 5.74
+   }
+  }
+ },
+ "C-file+": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 0.874,
+   "ms_p95": 1.451,
+   "wal_per_edit": 439324,
+   "wal_images_per_edit": 0,
+   "rows_before_after": [
+    [
+     2500
+    ],
+    [
+     2500
+    ]
+   ],
+   "size_before_after": [
+    [
+     16613376
+    ],
+    [
+     16777216
+    ]
+   ],
+   "search_ms_before_after": [
+    49.84,
+    52.72
+   ],
+   "search_rows_before_after": [
+    4715.0,
+    4717.5
+   ]
+  },
+  "reclaim": {
+   "ms": 57.9,
+   "hold_max_ms": 2.61,
+   "hold_p50_ms": 2.15,
+   "wal_with_the_writer": 10517528,
+   "writer_quiet": {
+    "n": 154,
+    "p50": 1.28,
+    "max": 3.77
+   },
+   "writer_during": {
+    "n": 38,
+    "p50": 1.33,
+    "max": 4.92
+   }
+  }
+ },
+ "merged": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 0.757,
+   "ms_p95": 1.262,
+   "wal_per_edit": 423622,
+   "wal_images_per_edit": 0,
+   "rows_before_after": [
+    [
+     2500
+    ],
+    [
+     2500
+    ]
+   ],
+   "size_before_after": [
+    [
+     19185664
+    ],
+    [
+     19365888
+    ]
+   ],
+   "search_ms_before_after": [
+    51.51,
+    51.8
+   ],
+   "search_rows_before_after": [
+    4715.0,
+    4717.5
+   ]
+  },
+  "reclaim": {
+   "ms": 45.1,
+   "hold_max_ms": 2.42,
+   "hold_p50_ms": 1.62,
+   "wal_with_the_writer": 8417304,
+   "writer_quiet": {
+    "n": 158,
+    "p50": 1.13,
+    "max": 2.95
+   },
+   "writer_during": {
+    "n": 38,
+    "p50": 1.16,
+    "max": 4.67
+   }
+  }
+ }
+}
