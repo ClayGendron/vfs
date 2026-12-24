@@ -1,6 +1,6 @@
 # A grep reads a pending file only when its signature admits the pattern, and a search ranks a pending file by its chunks
 
-A draft, written on 2026-12-24 and revised the same day after [its review](reviews/2026-12-24-spec-review.md), whose twenty findings, fifteen at first and five on its re-read, are each answered in the decisions below. Its build is under way. It was checked against `dev` at `58652417`. It serves no roadmap story; it is the first landing of [a written file is searchable when its write returns](../2026-12-23-a-written-file-is-searchable-when-its-write-returns/research.md), whose studies 03, 04, 08, 09 and 10 measured what it decides. Study 10 built the signature half through the tree in a worktree and left [a patch](../2026-12-23-a-written-file-is-searchable-when-its-write-returns/spikes/10-slice/slice.patch), which is a map and not a source: it was cut at `ca00b3a6`, its tests were written after its code, and section 8 of the study names two faults left in it.
+A draft, written on 2026-12-24 and revised the same day after [its review](reviews/2026-12-24-spec-review.md), whose twenty findings, fifteen at first and five on its re-read, are each answered in the decisions below. The row, the signature, the write, `grep`'s reader and the reclaim are built, in `19cb4763` and `058df312`; the section "As built" names where the build departed from the text. The words are being built. It was checked against `dev` at `58652417`. It serves no roadmap story; it is the first landing of [a written file is searchable when its write returns](../2026-12-23-a-written-file-is-searchable-when-its-write-returns/research.md), whose studies 03, 04, 08, 09 and 10 measured what it decides. Study 10 built the signature half through the tree in a worktree and left [a patch](../2026-12-23-a-written-file-is-searchable-when-its-write-returns/spikes/10-slice/slice.patch), which is a map and not a source: it was cut at `ca00b3a6`, its tests were written after its code, and section 8 of the study names two faults left in it.
 
 ## The outcome wanted
 
@@ -98,6 +98,20 @@ Every reader pays for every pending file. The multiplier is per verb call, about
 
 33. A pending body altered in the table without the store's knowledge is judged by the signature of the text its entry names, as an indexed body is judged by its postings. A `grep` for text only the altered body holds does not find it until the entry is written again. Reason: keeping today's behaviour means reading every pending body, which is the cost removed. The integrity contract's test that `grep` hashes no body keeps that claim and its count; its hit is taken from text both bodies hold.
 34. Pinned statement counts rise by one for a write that stores text, and by one for a write that replaces a stored text with a binary, for the delete of its row; a created binary adds none. In `tests/storage/database/test_search.py` the overlay's counts change: the surrogate read goes and one read of fresh rows a batch comes; the tests of the body path keep their claims by deleting the fresh rows first. Each pin is changed with the reason beside it.
+
+## As built
+
+Where the first half's build departed from the decisions, with its reason. The decisions above are left as they were written.
+
+- Decision 8: `sig_tag` digests the fold table's own digest and not the trigram options digest. The options digest holds limits that move no bit, and the models layer may not import it.
+- Decision 6: the profile field is a boolean, `bit_test`.
+- Decision 22a: a page holds one row more than the budget, so a scope of exactly the budget is one statement.
+- Decision 17: any overwrite that leaves no signature costs one delete: a binary over a binary, or a text under three folded bytes.
+- Decision 30: a refresh also deletes the rows of the `/tmp` files it marks encoded.
+- Decision 31: the walk takes its slice with `SKIP LOCKED` where the engine has it and proves each row again in its delete.
+- Decision 24: ten patterns add nothing to SQLAlchemy's compiled cache. asyncpg's own prepared-statement cache, which is bounded and evicts the oldest, still takes one entry a pattern.
+- Decision 19, site by site: a write, a batch, a write of tools, `accept_body` and a rendering derive before the transaction; an edit, an append and both copies derive inside it. All run off the event loop.
+- The fixed corpus of 200 files: a word admits no false candidate, and a pattern of one trigram admits 36. Over 300 one-trigram patterns the mean is 13.6 and the range 0 to 104.
 
 ## Cost
 
