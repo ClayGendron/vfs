@@ -1007,10 +1007,7 @@ async def _execute_copy(call: _Transfer, plan: _CopyPlan, dest: Path, postures: 
         for row in subtree
     ]
     await insert_fs_rows(session, tables.edges, mirror)
-    exts = {row["entry_id"]: dest.ext if row["entry_id"] == root_id else row["ext"] for row in subtree}
-    text_lines, body_hashes = await _copy_bodies(
-        session, tables, profile, call.membership_budget, subtree, id_map, exts, now
-    )
+    text_lines, body_hashes = await _copy_bodies(session, tables, profile, call.membership_budget, subtree, id_map, now)
     await mint_copied_versions(
         session,
         tables,
@@ -1032,7 +1029,6 @@ async def _copy_bodies(
     membership_budget: int,
     subtree: list[RowMapping],
     id_map: dict[str, str],
-    exts: Mapping[str, str | None],
     now: datetime,
 ) -> tuple[dict[str, int], dict[str, str]]:
     """Copy the subtree's bodies under the fresh ids, one bytes-bounded page in flight at a time.
@@ -1043,8 +1039,7 @@ async def _copy_bodies(
     metadata read — a rival wrote the source between the two reads, and
     the copy redrives whole rather than stamping a torn pair. Each cut
     ends with its texts' fresh rows, whose values are derived here
-    because the texts are read here; *exts* is each copy's extension, by
-    its source's id. A copy of more than one page holds more bytes than
+    because the texts are read here. A copy of more than one page holds more bytes than
     any call may have words counted for, so only a single page is judged.
     """
     entry, content, blobs = tables.entry, tables.content, tables.blobs
@@ -1079,8 +1074,7 @@ async def _copy_bodies(
                 if row.content is not None:
                     texts.append({"entry_id": dest_id, "created_at": now, "content": row.content})
                     if row.content_hash is not None:
-                        named = (row.content_hash, row.render_generation, exts[row.entry_id])
-                        held[dest_id] = FreshText(*named, row.content)
+                        held[dest_id] = FreshText(row.content_hash, row.render_generation, row.content)
                     if row.data is None:
                         text_lines[dest_id] = diff_line_count(row.content)
                         if row.content_hash is None:
@@ -1240,6 +1234,6 @@ async def _execute_replace_copy(
         await bulk_insert(session, blobs, [{"entry_id": occ_id, "created_at": now, "data": src_data}])
     copied: FreshText | None = None
     if src_content is not None and src_full["content_hash"] is not None:
-        copied = FreshText(src_full["content_hash"], src_full["render_generation"], dest.ext, src_content)
+        copied = FreshText(src_full["content_hash"], src_full["render_generation"], src_content)
     await store_fresh(session, tables, profile, call.membership_budget, {occ_id: copied})
     return "updated", pair_warnings

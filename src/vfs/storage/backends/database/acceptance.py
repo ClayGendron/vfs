@@ -200,7 +200,7 @@ async def _prepare_acceptance(
         confirmed = await check.confirm([finding])
         return Rows[Change](ops=("accept_body",), errors=confirmed)
 
-    text = _accepted_text(path, source, measured.text, measured.metrics.content_hash)
+    text = _accepted_text(source, measured.text, measured.metrics.content_hash)
     return _Candidate(
         entry_id=entry_id,
         path=path,
@@ -218,9 +218,9 @@ async def _prepare_acceptance(
     )
 
 
-def _accepted_text(path: Path, source: Source, text: str | None, body_hash: str) -> FreshText | None:
+def _accepted_text(source: Source, text: str | None, body_hash: str) -> FreshText | None:
     """The text an accepted body leaves its entry holding, or ``None`` for bytes, whose rendering it drops."""
-    return None if source == "bytes" or text is None else FreshText(body_hash, None, path.ext, text)
+    return None if source == "bytes" or text is None else FreshText(body_hash, None, text)
 
 
 async def _fetch_entry(session: AsyncSession, tables: VFSTables, path: Path) -> RowMapping | None:
@@ -291,7 +291,7 @@ async def _commit_acceptance(
     await _update_entry(session, tables, candidate, new_version=new_version, now=now)
     if candidate.source == "bytes":
         await session.execute(delete(tables.content).where(tables.content.c.entry_id == candidate.entry_id))
-    accepted = _accepted_text(candidate.path, candidate.source, candidate.text, candidate.metrics.content_hash)
+    accepted = _accepted_text(candidate.source, candidate.text, candidate.metrics.content_hash)
     held = {candidate.entry_id: accepted}
     await store_fresh(session, tables, profile, host.membership_budget, held, candidate.derived)
 

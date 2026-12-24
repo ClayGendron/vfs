@@ -286,14 +286,13 @@ class TestBuildVFSTables:
             "sig_tag",
             "bits",
             "words_tag",
-            "words_ext",
             "chunk_lengths",
             "words",
         ]
         assert [column.name for column in fresh.primary_key.columns] == ["entry_id"]
         assert type(fresh.c.entry_id.type) is type(tables.content.c.entry_id.type) is ULIDKey
         nullable = {column.name for column in fresh.columns if column.nullable}
-        assert nullable == {"render_generation", "words_tag", "words_ext", "chunk_lengths", "words"}
+        assert nullable == {"render_generation", "words_tag", "chunk_lengths", "words"}
         assert not fresh.indexes and not fresh.foreign_keys
 
     def test_postgres_alone_keeps_a_signature_on_its_rows_page(self) -> None:

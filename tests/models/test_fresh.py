@@ -1,15 +1,14 @@
-"""What a write derives from a text: when words are made of it, that they are the chunk pass's, and what names them."""
+"""What a write derives from a text: when words are made of it, which chunks they count, and what names them."""
 
 from __future__ import annotations
 
-import json
 from collections import Counter
 
 import pytest
 
 from tests.support.oracles.words import read_words
-from vfs.models import Chunk, chunking
 from vfs.models import fresh as fresh_module
+from vfs.models.chunking import split_with_line_ranges
 from vfs.models.fresh import (
     WORDS_CALL_BYTES,
     WORDS_FILE_BYTES,
@@ -24,16 +23,16 @@ from vfs.models.fresh import (
     words_tag,
 )
 from vfs.models.lexical import overlay_postings, tokenize
-from vfs.paths import Path
 
 LONG = "".join(f"def handler_{n}(request):\n    return dispatch(request, {n})\n\n\n" for n in range(200))
-NOTEBOOK = json.dumps(
-    {"cells": [{"cell_type": "markdown", "source": "# Zebra"}, {"cell_type": "code", "source": "quagga = 1"}]}
-)
 
 
-def _text(text: str | bytes, ext: str | None = "md", name: str = "a") -> FreshText:
-    return FreshText(name * 64, None, ext, text)
+def _text(text: str | bytes) -> FreshText:
+    return FreshText("a" * 64, None, text)
+
+
+def _chunks(text: str) -> list[str]:
+    return [chunk for chunk, _start, _end in split_with_line_ranges(text)]
 
 
 class TestWhenACallsTextsHaveWords:
@@ -60,25 +59,18 @@ class TestWhenACallsTextsHaveWords:
 
 
 class TestTheValuesOfAText:
-    @pytest.mark.parametrize("ext", ["py", "md", "txt", None])
-    def test_the_words_are_the_counts_of_the_chunks_a_pass_would_make(self, ext: str | None) -> None:
-        """Guards: another splitter, another tokenizer, or a grammar the extension does not name."""
-        (values,) = fresh_values([_text(LONG, ext)], words=True)
+    def test_the_words_are_the_counts_of_the_plain_splitters_chunks(self) -> None:
+        """Guards: another splitter, or another tokenizer than the index's."""
+        (values,) = fresh_values([_text(LONG)], words=True)
         assert values is not None and values.chunk_lengths is not None and values.words is not None
-        assert (values.words_tag, values.words_ext) == (words_tag(), ext)
-        chunks = Chunk.split(file=Path("/a"), content=LONG, ext=ext)
+        assert values.words_tag == words_tag()
         lengths, held = read_words(values.chunk_lengths, values.words)
-        counts = [Counter(tokenize(chunk.content)) for chunk in chunks]
-        assert len(chunks) > 3 and lengths == [sum(count.values()) for count in counts]
+        counts = [Counter(tokenize(chunk)) for chunk in _chunks(LONG)]
+        assert len(counts) > 3 and lengths == [sum(count.values()) for count in counts]
         assert held == {
             term: {at: count[term] for at, count in enumerate(counts) if term in count}
             for term in {term for count in counts for term in count}
         }
-
-    def test_a_notebooks_words_are_its_cells(self) -> None:
-        (values,) = fresh_values([_text(NOTEBOOK, "ipynb")], words=True)
-        assert values is not None and values.chunk_lengths is not None and values.words is not None
-        assert set(read_words(values.chunk_lengths, values.words)[1]) == {"zebra", "quagga"}
 
     def test_a_text_beside_others_keeps_its_own_values(self) -> None:
         """Guards: the words of one text given to another when a text between them has none."""
@@ -86,34 +78,21 @@ class TestTheValuesOfAText:
         first, none, torn, last = fresh_values(texts, words=True)
         assert none is None
         assert torn is not None and torn.sig_tag == signature_tag() and any(torn.bits)
-        assert torn[2:] == (None, None, None, None)
+        assert torn[2:] == (None, None, None)
         assert first is not None and first.words is not None and b"alpha" in first.words
         assert last is not None and last.words is not None and b"delta" in last.words
 
     def test_no_words_are_made_where_none_were_asked_for(self) -> None:
         (values,) = fresh_values([_text("alpha beta")], words=False)
-        assert values is not None and any(values.bits) and values[2:] == (None, None, None, None)
+        assert values is not None and any(values.bits) and values[2:] == (None, None, None)
 
     def test_bytes_give_the_values_of_the_text_they_spell(self) -> None:
         assert fresh_values([_text(LONG.encode())], words=True) == fresh_values([_text(LONG)], words=True)
 
     def test_a_nul_a_plant_left_in_a_body_is_split_and_not_refused(self) -> None:
         """Guards: a copy that fails because the body beneath it was altered where no gate stands."""
-        (values,) = fresh_values([_text("alpha\x00beta", "txt")], words=True)
+        (values,) = fresh_values([_text("alpha\x00beta")], words=True)
         assert values is not None and values.chunk_lengths == bytes([1, 2])
-
-    def test_each_file_crosses_to_the_splitter_alone(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Guards: a batch handed to the parallel splitter, which never returns to a write in a forked child."""
-        sizes: list[int] = []
-        inner = chunking.chunk_spans
-
-        def counted(bodies: list[tuple[bytes, str]], *, chunk_size: int) -> list[list[tuple] | None]:
-            sizes.append(len(bodies))
-            return inner(bodies, chunk_size=chunk_size)
-
-        monkeypatch.setattr(chunking, "chunk_spans", counted)
-        fresh_values([_text(LONG, "py"), _text(LONG + "\n", "py"), _text(LONG, "md")], words=True)
-        assert sizes == [1, 1, 1]
 
 
 class TestWhatNamesTheWords:
@@ -137,10 +116,10 @@ class TestWhatNamesTheWords:
 
 class TestCountingFromWords:
     def test_a_chunk_is_a_document(self) -> None:
-        (values,) = fresh_values([_text(LONG, "py")], words=True)
+        (values,) = fresh_values([_text(LONG)], words=True)
         assert values is not None and values.chunk_lengths is not None and values.words is not None
         held = FileWords(values.chunk_lengths, values.words)
-        chunks = [chunk.content for chunk in Chunk.split(file=Path("/a"), content=LONG, ext="py")]
+        chunks = _chunks(LONG)
         assert held.chunks == len(chunks)
         counted = overlay_words([WordsRow(5, *held)], ["dispatch", "handler_7"], budget=None)
         assert counted == overlay_postings(list(enumerate(chunks, 5)), ["dispatch", "handler_7"], budget=None)

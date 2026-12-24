@@ -3,18 +3,18 @@
 A write leaves one row of ``vfs_fresh`` beside a file's text, holding what :mod:`vfs.models.fresh` makes of that text.
 Until a pass indexes the file, a reader judges it by that row in place of its body.
 
-    derived = await derive(profile, texts)                          # before the transaction, off the loop
+    derived = await derive(profile, texts)                          # before the transaction
     await store_fresh(session, tables, profile, budget, {entry_id: text}, derived)   # with the text, in its own
 
 The row names the text it was made from, and :func:`valid` is the one rule that says it speaks for what an entry holds
 now. A row that is missing, or not valid, costs a body read and leaves no file out of an answer, so a site that fails to
-write one is slow and never wrong. The one duty no comparison can stand in for is an entry left with no text at all: its
-hash may still be the text's, so every site that takes a text away removes the row with it.
+write one is slow and never wrong. A site that writes one makes it from the very text it stores, and never from another
+entry's of the same hash. The one duty no comparison can stand in for is an entry left with no text at all: its hash may
+still be the text's, so every site that takes a text away removes the row with it.
 
 A row also holds the text's words, its terms counted a chunk at a time, when the call that wrote it was small enough
 for its files to be split while the caller waits. ``search`` ranks a file by them and reads no body
-(:func:`words_for_entries`). They depend on the file's extension as well as its text, so a move that changes the
-extension leaves the signature standing and the words absent.
+(:func:`words_for_entries`). They depend on the text alone, so a move keeps them.
 
 The signature's test runs inside the statement that reads the pending rows. Postgres reads the bits with ``get_bit``;
 SQLite, which has no bit test, calls a function each connection registers. Either way the pattern's hashes stand in the
@@ -43,7 +43,7 @@ from vfs.models.fresh import (
     words_fit,
     words_tag,
 )
-from vfs.offload import call_offloaded, offload_pool
+from vfs.offload import MEASURE_OFFLOAD_ITEMS, call_offloaded, offload_pool
 from vfs.storage.backends.database.dialects import chunked, upsert_constructor
 from vfs.storage.backends.database.membership import membership
 
@@ -70,6 +70,11 @@ FRESH_BATCH_BYTES: Final = 4 * 1024 * 1024
 FRESH_WALK_ROWS: Final = 1_000
 """The rows one slice of a rebuild's walk judges, in a transaction of its own."""
 
+DERIVE_OFFLOAD_BYTES: Final = 16 * 1024
+"""The length of a call's texts from which making their values leaves the event loop. Measured at about 60
+microseconds a kilobyte of code, words included, a call under this holds the loop for about a millisecond, and for two
+at worst. A call of :data:`~vfs.offload.MEASURE_OFFLOAD_ITEMS` texts or more leaves it whatever their length."""
+
 # The bytes of text one call of the engine is handed, so a batch's bodies are never encoded all at once.
 _DERIVE_BATCH_BYTES: Final = 8 * 1024 * 1024
 
@@ -79,8 +84,8 @@ SIGNED_PAGE_BINDS: Final = 2
 # The function a SQLite connection registers: a signature's bits and a pattern's packed tests in, 1 or 0 out.
 _REGISTERED_TEST: Final = "vfs_signature_admits"
 
-Derived = dict[tuple[str, "str | None", "str | None"], "FreshValues | None"]
-"""Values already made, by :attr:`FreshText.key`; ``None`` for a text that gives no row."""
+Derived = dict["str | bytes", "FreshValues | None"]
+"""Values already made, by the text they were made of and never by its recorded hash; ``None`` for one with no row."""
 
 
 # ---------------------------------------------------------------------------
@@ -89,29 +94,34 @@ Derived = dict[tuple[str, "str | None", "str | None"], "FreshValues | None"]
 
 
 async def derive(profile: DialectProfile, texts: Sequence[FreshText], *, words: bool = True) -> Derived:
-    """The values of each of *texts*, made on the offload pool; nothing where the profile keeps no rows.
+    """The values of each of *texts*, by the text; nothing where the profile keeps no rows.
+
+    A small call's are made where it stands, and any other's in one hop to the offload pool
+    (:data:`DERIVE_OFFLOAD_BYTES`).
 
     *texts* are all the texts of one call, which together decide whether any has its words counted. A caller that
     holds a part of them, or whose texts are about to be indexed, passes *words* false.
     """
     if not profile.bit_test or not texts:
         return {}
-    distinct = list({text.key: text for text in texts}.values())
+    distinct = list({item.text: item for item in texts}.values())
 
     def work() -> Derived:
         made: Derived = {}
         counted = words and words_fit(texts)
         for batch in byte_chunked(distinct, lambda item: len(item.text), _DERIVE_BATCH_BYTES):
-            made.update(zip((item.key for item in batch), fresh_values(batch, words=counted), strict=True))
+            made.update(zip((item.text for item in batch), fresh_values(batch, words=counted), strict=True))
         return made
 
+    if len(texts) < MEASURE_OFFLOAD_ITEMS and sum(len(item.text) for item in texts) < DERIVE_OFFLOAD_BYTES:
+        return work()
     return await call_offloaded(offload_pool(), work)
 
 
 async def derive_entries(profile: DialectProfile, entries: Sequence[Entry]) -> Derived:
     """The values of the texts a write call carries, for the call to make before its transaction opens."""
     texts = [
-        FreshText(entry.content_hash, None, entry.path.ext, entry.content)
+        FreshText(entry.content_hash, None, entry.content)
         for entry in entries
         if entry.data is None and entry.content is not None and entry.content_hash is not None
     ]
@@ -131,22 +141,21 @@ async def store_fresh(
 ) -> None:
     """Bring the fresh row of each entry of *held* to the text it now holds, ``None`` where it holds no text.
 
-    Called in the transaction that stores the texts. A text *derived* does not cover is derived here, off the loop,
-    under the rule for *words* that :func:`derive` states.
-    One upsert of a single row, compiled once, is run by the driver over the rows in ``entry_id`` order, a bounded
-    batch a call. An entry whose text gives no row, or that holds none, loses the row it had; one of *minted* never
-    had one, so nothing is asked of the table for it.
+    Called in the transaction that stores the texts. A text *derived* does not cover is derived here, under the rule for
+    *words* that :func:`derive` states. One upsert of a single row, compiled once, is run by the driver over the rows in
+    ``entry_id`` order, a bounded batch a call. An entry whose text gives no row, or that holds none, loses the row it
+    had; one of *minted* never had one, so nothing is asked of the table for it.
     """
     if not profile.bit_test or not held:
         return
     known = {} if derived is None else derived
-    unmade = [text for text in held.values() if text is not None and text.key not in known]
+    unmade = [text for text in held.values() if text is not None and text.text not in known]
     made = known | await derive(profile, unmade, words=words)
     rows: list[dict[str, object]] = []
     gone: list[str] = []
     for entry_id in sorted(held):
         text = held[entry_id]
-        values = None if text is None else made[text.key]
+        values = None if text is None else made[text.text]
         if text is not None and values is not None:
             named = {"entry_id": entry_id, "body_hash": text.body_hash, "render_generation": text.generation}
             rows.append(named | values._asdict())
@@ -198,24 +207,22 @@ async def words_for_entries(
 ) -> dict[str, FileWords]:
     """The words that speak for the text each of *held* names, by entry; an entry that has none is left out.
 
-    They do when the row is valid, their tag is the running one, and they were counted under the extension the entry
-    has now, two absent ones equal. *held* are entry rows already read, so the row that names each text is compared
-    here and no join is sent. It carries ``entry_id``, ``content_hash``, ``render_generation`` and ``ext``.
+    They do when the row is valid and their tag is the running one. *held* are entry rows already read, so what each
+    fresh row names is compared here and no join is sent. They carry ``entry_id``, ``content_hash`` and
+    ``render_generation``.
     """
     if not profile.bit_test:
         return {}
     fresh = tables.fresh
-    columns = [
-        fresh.c[name] for name in ("entry_id", "body_hash", "render_generation", "words_ext", "chunk_lengths", "words")
-    ]
-    named = {row["entry_id"]: (row["content_hash"], row["render_generation"], row["ext"]) for row in held}
+    columns = [fresh.c[name] for name in ("entry_id", "body_hash", "render_generation", "chunk_lengths", "words")]
+    named = {row["entry_id"]: (row["content_hash"], row["render_generation"]) for row in held}
     found: dict[str, FileWords] = {}
     for chunk in chunked(sorted(named), membership_budget):
         stmt = select(*columns).where(
             membership(fresh.c.entry_id, chunk, profile), _running(fresh.c), fresh.c.words_tag == words_tag()
         )
         for row in await session.execute(stmt):
-            if (row.body_hash, row.render_generation, row.words_ext) == named[row.entry_id]:
+            if (row.body_hash, row.render_generation) == named[row.entry_id]:
                 found[row.entry_id] = FileWords(row.chunk_lengths, row.words)
     return found
 

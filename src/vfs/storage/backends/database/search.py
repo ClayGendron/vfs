@@ -36,8 +36,7 @@ nothing to index, is always ``encoded``); the ``NOT encoded`` rows the
 gates admit are the overlay — nominated in path order up to the scan
 tier's shared count and counted in byte batches under the call's wall.
 A pending file has a fresh row, and the row of a file written in a small
-enough call holds the file's words: its terms counted a chunk at a time,
-over the chunks the next pass will index
+enough call holds the file's words: its terms counted a chunk at a time
 (:func:`~vfs.storage.backends.database.fresh.words_for_entries`). Such a
 file is counted from them, a document a chunk, and none of its text is
 read; any other's live body is fetched and counted as one document
@@ -450,7 +449,7 @@ async def search_rows(
             (*gated.gates.admissions, *channels.prefilter),
             gated.gates.wanted,
             everything=False,
-            fetched=fetched | {"render_status", "content_hash", "render_generation", "ext"},
+            fetched=fetched | {"render_status", "content_hash", "render_generation"},
             limit=SCAN_TIER_BUDGET,
             deadline=deadline,
             trashed=gated.trashed,
@@ -812,11 +811,7 @@ async def _overlay(
         if not outcome.completed:
             completed = False
             break
-    blocks, idfs, avg_dl = await call_offloaded(executor, partial(_overlay_blocks, counted, terms, stats))
-    hits: dict[EntryId, _Hit] = {}
-    for doc_id, score in score_blocks(blocks, idfs, avg_dl, len(owners)):  # best first
-        hits.setdefault(owners[doc_id - 1], _Hit(score, [(-1, score)]))
-    return hits, completed
+    return await call_offloaded(executor, partial(_overlay_hits, counted, owners, terms, stats)), completed
 
 
 def _count_words(rows: Sequence[WordsRow], terms: Sequence[str], deadline: Deadline) -> OverlayPostings | None:
@@ -880,11 +875,22 @@ def _text(body: Body) -> str:
     return body if isinstance(body, str) else body.decode("utf-8", "surrogatepass")
 
 
+def _overlay_hits(
+    counted: _OverlayCount, owners: Sequence[EntryId], terms: Sequence[str], stats: TermStatistics
+) -> dict[EntryId, _Hit]:
+    """Each entry that matched, by its best document's score — the offloaded CPU. *owners* names each document's."""
+    blocks, idfs, avg_dl = _overlay_blocks(counted, terms, stats)
+    hits: dict[EntryId, _Hit] = {}
+    for doc_id, score in score_blocks(blocks, idfs, avg_dl, len(owners)):  # best first
+        hits.setdefault(owners[doc_id - 1], _Hit(score, [(-1, score)]))
+    return hits
+
+
 def _overlay_blocks(
     counted: _OverlayCount, terms: Sequence[str], stats: TermStatistics
 ) -> tuple[list[ScoreBlock], list[float], float]:
     """Every query term's counted postings as blocks, with the idfs and mean
-    length they score under — the offloaded CPU.
+    length they score under.
 
     The codec needs increasing ids within a block, so each term's postings
     are sorted by doc id once before paging. The statistics count the

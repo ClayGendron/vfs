@@ -1224,7 +1224,7 @@ def _fresh_text(staged: StagedEntry) -> FreshText | None:
     """The text *staged* leaves its entry holding, or ``None`` for bytes, whose text a later pass renders."""
     if staged.data is not None or staged.content is None or staged.content_hash is None:
         return None
-    return FreshText(staged.content_hash, None, staged.ext, staged.content)
+    return FreshText(staged.content_hash, None, staged.content)
 
 
 class _BlobPage(NamedTuple):

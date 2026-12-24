@@ -660,7 +660,6 @@ def build_vfs_tables(
         Column("sig_tag", BigInteger, nullable=False),
         Column("bits", _body_bytes(), nullable=False),
         Column("words_tag", BigInteger),
-        Column("words_ext", String(32)),
         Column("chunk_lengths", _body_bytes()),
         Column("words", _body_bytes()),
         schema=schema,

@@ -321,7 +321,7 @@ def render_rows(
 def fresh_text(item: Rendered) -> FreshText | None:
     """The text *item* leaves its entry holding, named by its bytes and the renderer; ``None`` where it made none."""
     text = item.rendering.text
-    return None if text is None else FreshText(item.content_hash, item.generation, None, text)
+    return None if text is None else FreshText(item.content_hash, item.generation, text)
 
 
 def row_size(row: RenderRow) -> int:
