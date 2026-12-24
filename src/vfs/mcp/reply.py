@@ -32,6 +32,13 @@ after the rows, one ``more: <path> after=<key>`` line for each file with
 older versions, the keys a structured answer carries as ``next_versions``,
 so a client that reads the text alone can page a history.
 
+A search answer that does not fit loses regions before it loses a file. The
+regions leave lowest score first and every file keeps its best, and the answer
+is fitted again until every file is in the reply or each has one region; only
+then do files leave from the end. The header of each shortened hit counts them
+(``regions=5/12``), and ``vfs.elided`` carries ``regions``, the number that left
+the rows the reply holds. A reply that fits is fitted once.
+
 Whenever the wire projection omits output, items, pipeline statuses, extras,
 or media blocks, one ``vfs.budget_exhausted.truncated`` warning carrying
 ``data["vfs.elided"]`` is appended last to ``structuredContent["errors"]`` with
@@ -76,7 +83,7 @@ from vfs.mcp.budgets import (
     model_to_dict,
     warning_reserve,
 )
-from vfs.models import Change, EntryRow, Node, Row
+from vfs.models import Change, EntryRow, Node, Row, SearchHit
 from vfs.ops import LISTING_OPS
 from vfs.paths import Path, is_face_trash_path, is_trash_path
 from vfs.results.cut import Block, Body, cut_body
@@ -94,6 +101,8 @@ from vfs.results.projection import ACTION_FUNCTIONS, resolve_projection, validat
 from vfs.results.ranking import Ranking
 from vfs.results.render import (
     FileKeys,
+    FittedAnswer,
+    draws_search_lines,
     fit_grants,
     fit_graph,
     fit_result,
@@ -104,6 +113,7 @@ from vfs.results.render import (
     render_write_errors,
 )
 from vfs.results.versions import Versions
+from vfs.storage.ranking import regions_within
 from vfs.vid import format_version_key
 
 if TYPE_CHECKING:
@@ -393,12 +403,13 @@ def _project_rows(
     errors_text = clip_errors_text(raw_errors, budgets.text)
 
     def _fit(
+        shown: Rows[_R],
         *,
         accept: Callable[[Block], bool] | None = None,
         fallback_lines: Callable[[Block], Sequence[str]] | None = None,
-    ) -> Any:
+    ) -> FittedAnswer:
         return fit_result(
-            answer,
+            shown,
             projection=projection,
             budget=budgets.text,
             pageable=pageable,
@@ -409,9 +420,20 @@ def _project_rows(
             file_keys=_file_keys(answer) if isinstance(answer, Versions) else None,
         )
 
+    given = answer
+    text_frees = _regions_free_text(answer, projection, structured=structured)
+
     if not structured:
+
+        def _fit_text(fallback: Callable[[Block], Sequence[str]] | None = None) -> tuple[Rows[_R], FittedAnswer]:
+            """The answer with the regions the text has room for, and its fit."""
+            shown, fitted = given, _fit(given, fallback_lines=fallback)
+            while (shorter := _shortened(shown, fitted, budgets.text, text_frees=text_frees)) is not None:
+                shown, fitted = shorter, _fit(shorter, fallback_lines=fallback)
+            return shown, fitted
+
         if _arrangement_prints_placeholders(answer, projection):
-            fitted = _fit()
+            answer, fitted = _fit_text()
             kept_rows = [answer.rows[idx] for idx in fitted.kept_indices]
             media = _build_media_blocks(kept_rows, structured=False, budgets=budgets)
             return _reply(fitted.text, None, failed=not answer.success, extra_blocks=media.blocks)
@@ -424,13 +446,13 @@ def _project_rows(
                 if idx in suppressed and isinstance((row := answer.rows[idx]), EntryRow)
             )
 
-        fitted = _fit(fallback_lines=_fallback if suppressed else None)
+        answer, fitted = _fit_text(_fallback if suppressed else None)
         kept_rows = [answer.rows[idx] for idx in fitted.kept_indices]
         media = _build_media_blocks(kept_rows, structured=False, budgets=budgets)
         actual_suppressed = {fitted.kept_indices[pos] for pos in media.suppressed_positions}
         if not actual_suppressed.issubset(suppressed):
             suppressed |= actual_suppressed
-            fitted = _fit(fallback_lines=_fallback)
+            answer, fitted = _fit_text(_fallback)
             kept_rows = [answer.rows[idx] for idx in fitted.kept_indices]
             forced = {pos for pos, idx in enumerate(fitted.kept_indices) if idx in suppressed}
             media = _build_media_blocks(kept_rows, structured=False, budgets=budgets, forced_suppressed=forced)
@@ -452,6 +474,7 @@ def _project_rows(
             "first": longest_path or "/x",
             "extras": len(answer.model_extra or {}) + 3,
             "media": len(answer.rows) + 1,
+            **({"regions": sum(_regions_held(answer)) + 1} if isinstance(answer, Ranking) else {}),
         },
         _verb_hint(answer.op),
     )
@@ -459,11 +482,19 @@ def _project_rows(
     ledger = ByteLedger(budgets.payload_bytes - compact_bytes(payload) - next_reserve - warning_room)
     append_bounded_errors(payload, bounded, ledger)
 
+    room = ledger.available
     acceptor = BlockAcceptor(ledger, answer.rows, _serialize_row)
-    fitted = _fit(accept=acceptor)
+    fitted = _fit(answer, accept=acceptor)
+    while (shorter := _shortened(answer, fitted, budgets.text, text_frees=text_frees)) is not None:
+        answer, acceptor = shorter, BlockAcceptor(ByteLedger(room), shorter.rows, _serialize_row)
+        fitted = _fit(answer, accept=acceptor)
     payload["rows"] = [acceptor.primary[idx] for idx in fitted.kept_indices]
 
     elided: dict[str, Any] = {}
+    if isinstance(answer, Ranking) and isinstance(given, Ranking):
+        was, now = _regions_held(given), _regions_held(answer)
+        if gone := sum(was[idx] - now[idx] for idx in fitted.kept_indices):
+            elided["regions"] = gone
     if len(fitted.kept_indices) < len(answer.rows):
         kept_set = set(fitted.kept_indices)
         first_omitted = next(i for i in range(len(answer.rows)) if i not in kept_set)
@@ -497,6 +528,52 @@ def _project_rows(
         elided["media"] = media.elided
     append_elided_warning(payload, elided, detail=fitted.hint if fitted.truncated else None)
     return _reply(fitted.text, payload, failed=not answer.success, extra_blocks=media.blocks)
+
+
+def _regions_free_text(answer: Rows[_R], projection: tuple[str, ...] | list[str] | None, *, structured: bool) -> bool:
+    """Whether a ranked answer's text is shorter with fewer regions, and the reply can say that some left.
+
+    The lines of ``search`` count them on a hit's header. The table does
+    not, so on a revision that carries text alone its regions stay.
+    """
+    if not isinstance(answer, Ranking):
+        return False
+    resolved = resolve_projection(validate_projection(projection), answer.op, answer.rows)
+    return "regions" in resolved and (structured or (answer.op == "search" and draws_search_lines(resolved)))
+
+
+def _regions_held(answer: Ranking) -> list[int]:
+    """How many regions each row of *answer* carries."""
+    return [len(row.regions) for row in answer.rows]
+
+
+def _shortened(answer: Rows[_R], fitted: FittedAnswer, text_budget: int, *, text_frees: bool) -> Rows[_R] | None:
+    """*answer* with fewer regions, where *fitted* left a row of it out and regions can make room, else ``None``.
+
+    Every file keeps its best region and the others leave lowest score
+    first (:func:`~vfs.storage.ranking.regions_within`). Text past its
+    budget sets the new total by how far past it is. Text within it means
+    the bytes were short, and half the regions stay. Each answer holds at
+    least one region fewer than the last, so the caller's loop ends.
+    """
+    if not isinstance(answer, Ranking) or len(fitted.kept_indices) == len(answer.rows):
+        return None
+    counts = _regions_held(answer)
+    held, least = sum(counts), sum(1 for count in counts if count)
+    text_over = fitted.drawn > text_budget
+    if held <= least or (text_over and not text_frees):
+        return None
+    aim = held * text_budget // fitted.drawn if text_over else held // 2
+    cut = regions_within(answer.rows, max(least, min(aim, held - 1)))
+    rows = [row if len(row.regions) == count else _counted(row, count) for row, count in zip(cut, counts, strict=True)]
+    return answer.model_copy(update={"rows": rows})
+
+
+def _counted(hit: SearchHit, held: int) -> SearchHit:
+    """A shortened *hit* that says how many regions were ranked: the *held* of the one it was cut from if unsaid."""
+    if hit.region_count is not None:
+        return hit
+    return hit.model_copy(update={"region_count": held, "populated": hit.populated | {"region_count"}})
 
 
 def _project_graph(

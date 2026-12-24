@@ -1569,6 +1569,21 @@ class TestRenderBudget:
             assert len(answer.errors) == len(warnings) + (0 if answer.success else 1)
 
 
+def test_a_fit_reports_the_length_it_was_measured_by() -> None:
+    """Guards: a length of the text as cut, or one that leaves out the errors the budget also pays for."""
+    region = SearchRegion(start=1, end=1, score=1.0, preview="w" * 400, preview_start=1, preview_end=1)
+    result = Ranking(ops=("search",), rows=[_search_hit(f"/{n}.md", 1.0, region) for n in range(20)])
+    whole = f"{result}\n\nWARNING: one"
+    fitted = fit_result(result, errors_text="WARNING: one")
+    assert (fitted.text, fitted.drawn, fitted.truncated) == (whole, len(whole), False)
+    cut = fit_result(result, budget=2_000, errors_text="WARNING: one")
+    assert cut.truncated and len(cut.text) <= 2_000 and cut.drawn == len(whole)
+    bare = fit_result(result, budget=5, errors_text="WARNING: one", clip_errors=lambda text, room: text[:room])
+    assert (bare.text, bare.drawn) == ("WARNI", len(whole))
+    refused_rows = fit_result(result, errors_text="WARNING: one", accept=lambda _block: False)
+    assert refused_rows.truncated and refused_rows.drawn == len(whole)
+
+
 def test_fit_result_reports_exact_kept_indices_across_arrangements() -> None:
     # 1. Path list & Markdown table with unsorted & duplicate paths keep distinct indices.
     rows = [

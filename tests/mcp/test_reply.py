@@ -44,7 +44,18 @@ from vfs.mcp.reply import (
     revision_of,
     to_call_tool_result,
 )
-from vfs.models import Change, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, SearchHit, VersionRow
+from vfs.models import (
+    Change,
+    EdgeChange,
+    EdgeRow,
+    EntryRow,
+    GrepHit,
+    GrepLine,
+    Node,
+    SearchHit,
+    SearchRegion,
+    VersionRow,
+)
 from vfs.paths import Path
 from vfs.results import (
     ErrorKind,
@@ -1161,6 +1172,174 @@ def test_batch_change_summary_reports_elided_rows(op: str, paths: tuple[str, str
     structured = _structured(to_call_tool_result(batch, revision=MODERN))
     assert structured["rows"] == []
     assert _elided(structured)[0]["data"][_ELIDED] == {"rows": 2, "first": paths[0]}
+
+
+# ---------------------------------------------------------------------------
+# A search answer loses regions before it loses a file
+# ---------------------------------------------------------------------------
+
+
+def _ranked(
+    files: int, held: int, *, preview: int = 700, content: int = 0, count: int | None = None, errors: int = 0
+) -> Ranking:
+    """*files* hits of *held* regions each, best first, the scores of one file running between those of others."""
+    rows: list[SearchHit] = []
+    for file in range(files):
+        top = 1.0 - file * 0.01
+        regions = tuple(
+            SearchRegion(
+                start=10 * place + 1,
+                end=10 * place + 9,
+                score=round(top - place * (0.1 + 0.013 * (file % 3)), 6),
+                content="c" * content or None,
+                preview=f"r{file}.{place} ".ljust(preview, "w"),
+                preview_start=10 * place + 1,
+                preview_end=10 * place + 1,
+            )
+            for place in range(held)
+        )
+        rows.append(SearchHit(path=Path(f"/f{file:03}.md"), score=top, regions=regions, region_count=count))
+    return Ranking(
+        ops=("search",), rows=rows, errors=[classified(ErrorKind.truncated, detail=f"n{at}") for at in range(errors)]
+    )
+
+
+@pytest.fixture
+def fits(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The regions held by the answer of every fit a reply makes."""
+    seen: list[int] = []
+    real = vfs.mcp.reply.fit_result
+
+    def counted(answer: Any, **kwargs: Any) -> Any:
+        seen.append(sum(len(row.regions) for row in answer.rows))
+        return real(answer, **kwargs)
+
+    monkeypatch.setattr(vfs.mcp.reply, "fit_result", counted)
+    return seen
+
+
+def _locators(text: str) -> list[str]:
+    return re.findall(r"^/f\d+\.md:\d+-\d+$", text, flags=re.MULTILINE)
+
+
+def _spans(structured: dict[str, Any]) -> list[str]:
+    return [
+        f"{row['path']}:{region['start']}-{region['end']}" for row in structured["rows"] for region in row["regions"]
+    ]
+
+
+def test_a_search_reply_loses_regions_before_a_file(fits: list[int]) -> None:
+    """Guards: a file left out of a reply that could have left out regions, and a loss the reply does not say."""
+    answer = _ranked(10, 6, count=6)
+    reply = to_call_tool_result(answer, revision=MODERN)
+    text, structured = _text(reply), _structured(reply)
+    assert len(text) <= RENDER_CHARACTER_BUDGET and _MARKER.search(text) is None
+    assert [row["path"] for row in structured["rows"]] == [str(row.path) for row in answer.rows]
+    held = [[region["score"] for region in row["regions"]] for row in structured["rows"]]
+    whole = [[region.score for region in row.regions] for row in answer.rows]
+    assert 10 < sum(map(len, held)) < 60 and all(
+        all_of[: len(kept)] == kept for all_of, kept in zip(whole, held, strict=True)
+    )
+    lost = [score for all_of, kept in zip(whole, held, strict=True) for score in all_of[len(kept) :]]
+    assert max(lost) <= min(score for kept in held for score in kept[1:])
+    assert _locators(text) == _spans(structured)
+    headers = [line for line in text.split("\n") if "#" in line]
+    assert headers == [
+        f"{row.path}  #{at}" + (f"  regions={len(kept)}/6" if len(kept) < 6 else "")
+        for at, (row, kept) in enumerate(zip(answer.rows, held, strict=True), start=1)
+    ]
+    [warning] = _elided(structured)
+    assert warning["data"][_ELIDED] == {"regions": 60 - sum(map(len, held))}
+    assert "limit" not in warning["message"]
+    assert 1 < len(fits) <= 4 and fits == sorted(fits, reverse=True)
+    assert sum(len(row.regions) for row in answer.rows) == 60
+
+
+def test_files_leave_from_the_end_only_when_one_region_each_does_not_fit() -> None:
+    answer = _ranked(100, 3, count=3)
+    reply = to_call_tool_result(answer, revision=MODERN)
+    text, structured = _text(reply), _structured(reply)
+    kept = [row["path"] for row in structured["rows"]]
+    assert 0 < len(kept) < 100 and kept == [str(row.path) for row in answer.rows[: len(kept)]]
+    assert all(len(row["regions"]) == 1 for row in structured["rows"])
+    assert _marker_counts(text)[1] == 100 - len(kept)
+    [warning] = _elided(structured)
+    assert warning["data"][_ELIDED] == {
+        "rows": 100 - len(kept),
+        "first": f"/f{len(kept):03}.md",
+        "regions": 2 * len(kept),
+    }
+
+
+@pytest.mark.parametrize("revision", ["2025-11-25", "2024-11-05"])
+def test_a_search_reply_that_fits_is_fitted_once(fits: list[int], revision: Revision) -> None:
+    answer = _ranked(10, 3, count=3)
+    reply = to_call_tool_result(answer, revision=revision)
+    assert fits == [30] and _text(reply) == str(answer)
+
+
+def test_the_byte_budget_shortens_a_reply_whose_text_draws_no_regions() -> None:
+    """Guards: a file left out for the bytes of regions the text never showed, or a loss nothing says."""
+    answer = _ranked(10, 6, preview=100, content=600, count=6)
+    budgets = WireBudgets(payload_bytes=20_000)
+    reply = to_call_tool_result(answer, revision=MODERN, projection=("path", "score"), budgets=budgets)
+    structured = _structured(reply)
+    held = sum(len(row["regions"]) for row in structured["rows"])
+    assert len(structured["rows"]) == 10 and 10 <= held < 60
+    assert _compact_size(structured) <= 20_000
+    assert _text(reply) == answer.to_str(projection=("path", "score"))
+    [warning] = _elided(structured)
+    assert warning["data"][_ELIDED] == {"regions": 60 - held}
+
+
+def test_a_shortened_hit_with_no_count_is_given_the_number_it_held() -> None:
+    reply = to_call_tool_result(_ranked(10, 6), revision=MODERN)
+    rows = _structured(reply)["rows"]
+    cut = [row for row in rows if len(row["regions"]) < 6]
+    assert cut and all(row["region_count"] == 6 and "region_count" in row["populated"] for row in cut)
+    assert all(row.get("region_count") is None for row in rows if len(row["regions"]) == 6)
+    assert _text(reply).count("/6\n") == len(cut)
+
+
+def test_a_text_only_reply_is_shortened_the_same_way(fits: list[int]) -> None:
+    answer = _ranked(10, 6, count=6)
+    modern, fitted = to_call_tool_result(answer, revision=MODERN), len(fits)
+    older = to_call_tool_result(answer, revision="2024-11-05")
+    assert older.structured_content is None
+    assert _text(older) == _text(modern) and len(fits) == 2 * fitted
+
+
+@pytest.mark.parametrize("revision", ["2025-11-25", "2024-11-05"])
+def test_a_text_that_draws_no_regions_is_fitted_once(fits: list[int], revision: Revision) -> None:
+    """Guards: regions taken from an answer whose text is as long without them."""
+    answer = _ranked(1_500, 2, preview=10)
+    reply = to_call_tool_result(answer, revision=revision, projection=("path", "score"))
+    assert len(fits) == 1 and _marker_counts(_text(reply))[1] > 0
+    if (structured := reply.structured_content) is not None:
+        assert all(len(row["regions"]) == 2 for row in structured["rows"])
+        assert "regions" not in _elided(structured)[0]["data"][_ELIDED]
+
+
+def test_a_table_on_a_text_only_revision_is_not_shortened(fits: list[int]) -> None:
+    """Guards: regions gone from a table, which has no header to count them on and no record beside it."""
+    answer = _ranked(200, 40, preview=10)
+    projection = ("path", "size_bytes", "regions")
+    older = to_call_tool_result(answer, revision="2024-11-05", projection=projection)
+    assert len(fits) == 1 and _marker_counts(_text(older))[1] > 0
+    assert "391-399" in _text(older)
+    modern = _structured(to_call_tool_result(answer, revision=MODERN, projection=projection))
+    assert len(fits) > 2 and len(modern["rows"]) == 200
+    assert _elided(modern)[0]["data"][_ELIDED].keys() == {"regions"}
+
+
+def test_a_shortened_search_reply_keeps_both_budgets_beside_its_errors() -> None:
+    """Guards: a later fit given the bytes the errors already took, or the text's room for them."""
+    answer = _ranked(10, 30, content=2_000, count=30, errors=30)
+    for payload_bytes in (40_000, 120_000):
+        reply = to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(payload_bytes=payload_bytes))
+        text, structured = _text(reply), _structured(reply)
+        assert len(text) <= RENDER_CHARACTER_BUDGET and _compact_size(structured) <= payload_bytes
+        assert len(structured["rows"]) == 10 and _locators(text) == _spans(structured)
 
 
 # ---------------------------------------------------------------------------

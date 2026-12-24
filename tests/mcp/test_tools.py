@@ -17,6 +17,7 @@ from sqlalchemy import event
 from tests.mcp.conftest import SYSTEM, mcp_http_client
 from tests.support.base_doubles import NO_TOOLS, ReadFamilyStorage, RecorderStorage
 from tests.support.integrity_contract import plant_rewrite
+from tests.support.lantern_files import one_large_file
 from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import (
     AsyncToolContext,
@@ -121,6 +122,27 @@ async def shared_workers(tmp_path: FilePath) -> AsyncIterator[tuple[Any, Any]]:
     finally:
         await fs_a.close()
         await fs_b.close()
+
+
+async def test_the_search_tool_keeps_every_file_beside_one_large_one() -> None:
+    """Guards: files left out of a reply that one large file's regions filled."""
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    try:
+        assert (await fs.set_posture("/", "read", authority=SYSTEM)).success
+        for path, body in one_large_file().items():
+            assert (await fs.write(path=path, content=body, authority=SYSTEM)).success
+        assert (await storage.rebuild()).success
+        app = await http_app(fs, HttpTransport(token_verifier=verifier()))
+        async with app.lifespan(), _verbs_session(app, _service_token()) as session:
+            found = await session.call_tool("search", {"query": "lantern", "limit": 10, "globs": ["*.md"]})
+    finally:
+        await fs.close()
+    assert found.is_error is False and found.structured_content is not None
+    held = {row["path"]: len(row["regions"]) for row in found.structured_content["rows"]}
+    assert len(held) == 10 and 3 < held.pop("/big.md") <= 51 and set(held.values()) == {1}
+    [block] = found.content
+    assert isinstance(block, mcp_types.TextContent) and "output truncated" not in block.text
 
 
 @pytest.mark.parametrize("op", ("ls", "tree", "glob"))
