@@ -235,3 +235,48 @@ Written on 2026-12-24, after the amendment of [the spec](../spec.md). Nothing he
 - **L8, accepted.** Decision 4, with what two passes at once cost, and the production page.
 - **L9, accepted.** "Cost", "A mixed fleet", and the production page.
 - **L10, accepted.** Decision 5, below the table of bounds.
+
+## Re-read
+
+2026-12-24, re-read on `5cfd8ece`: **Fit to build.** M1 to M7 and L1 to L10 are closed. Seven Lows are new, each with its fix text, and none needs a round. EXECUTED below means run on Linux on this checkout; nothing was run on macOS or Windows.
+
+### The state of each finding
+
+- **M1, closed.** EXECUTED, `mark.py 60`: with the stored mark, 0 rows stand on the scanned side before the publish and no dead chunk id after it. Clearing `encoded` puts all 60 there, and the pass as it stands leaves 180 dead chunk ids.
+- **M2, closed by places.** EXECUTED: 14,820 answers over damaged ordinary text in 57 grammars at two chunk sizes, and 20,000 generated Markdown bodies. No sound answer was refused and none faulted.
+- **M3, closed by places.** READ: every stored field is derived by the host from checked places, so no row reaches the database that it could refuse. What a lying worker can still cost is R2.
+- **M4, M5, M7, closed.** EXECUTED, `endings.py`: each of the six endings gave its named fault between two equal ordinary answers, in 0.02 to 0.06 seconds with the cheap bounds, with 2 starts, or 1 for `reads`. The overflow case runs on the shipped stack with the shipped body, so it proves the shipped thing. On Windows the same ending is INFERRED.
+- **M6, closed.** READ: the cursor rule holds. The rows carried are read first in the next slice, the place taken past them is the last carried id, and a completed entry beyond the cut is no longer awaiting, so it is not read twice. The first entry with a request always completes, and a file that stalls is stamped, so a pass ends. EXECUTED, `turns.py` with slices of 1 second: a write waited 10.0 seconds with no pause and 0.9 with 0.15.
+- **L1 to L10, closed**, READ in the places the dispositions name.
+
+### What was asked and found sound
+
+- **The widening rule makes no large chunk.** EXECUTED: a 2 MiB YAML file whose tree ends early came back as one span of the whole file, and `_assemble_spans` cut it into 1,029 chunks, the largest 2,037 bytes, equal to the text when joined. It holds because the host computes "over one chunk" after the widening. The embedding and BM25 paths therefore meet only chunks of ordinary size.
+- **Text between spans.** READ: `atomic_spans` gives each gap a span, so only the two ends can be uncovered. EXECUTED: no gap in the 14,820 answers.
+- **The generation raise.** EXECUTED: after the raise `refresh` answered `unavailable` and `grep` and `search` found the old files and a new one; after a rebuild all three worked. Two existing tests pin `search` during a raise.
+- **`WRITER_TURN` is worth keeping.** It is one constant and one sleep, and without it the bound on a slice shortens no wait. A test that counts the waits can fail. On a SQLite built with whole-second sleeps it gives nothing and costs 0.15 seconds a cut slice.
+
+### New findings
+
+- **R1, Low. The imports row is not laid out.** READ: the spec gives "the places of each path's identifiers". It does not say how a plain `import` is told from a `from`, or how `*`, `__future__` and an empty module are sent, though EXECUTED `python_imports` returns all of these. The parity tests fix the rows, so a wrong layout fails a test. The cap holds for the layout below at 12 bytes for `,b` and 29 for `import a`, INFERRED by arithmetic. Fix text for decision 3: "An imports row is the statement's start and end, one byte that is 1 for a plain `import`, the count of dots, the count of paths, and for each path a count of places and the places. Every number but the byte is four bytes. In a `from` import the first path is the module, with no places where it names only dots, and the rest are names. `*` and `__future__` are sent as places like an identifier. The shortest form, `,b`, takes 12 bytes."
+- **R2, Low. A lying worker can make the host build millions of rows.** EXECUTED: for a 2 MiB body, 2,097,150 spans of one byte were accepted, then as many references, and the host's peak was 835 MB. On SQLite the insert of those chunk rows would hold the writer, INFERRED. No sound answer held two neighbouring spans that fit one chunk together: 0 of 14,820. Fix text for "The worker is not believed": "Two neighbouring spans together are longer than one chunk, since the splitter would have joined them. So a body has at most about two spans for each chunk's length of text." Add one stand-in for it to `test_an_answer_that_does_not_cut_the_body_is_garbled`.
+- **R3, Low. Some references change their stored line.** EXECUTED: 31 of 20,000 generated Markdown bodies gave the same destinations with another folded line. The smallest is a code span that opens at a line's end with its path on the next: today the line is the one with the backtick, and after the change the one with the path. The ordinary corpus showed none. Fix text for decision 9: "The line stored with a reference is the one its destination starts on. It differs from today only for a code span whose path is on a later line than its backtick, and an empty destination is left out. Neither is worth a raise, so `LINK_GENERATION` stays 2, and such a file is mended when its text changes."
+- **R4, Low. "`grep` answers in full" has a limit.** EXECUTED, with the 25,000-row budget lowered to 3 and 8 files written after the raise: `grep` answered 3 of 9 rows and `search` 4, each with its truncation record. At the reference deployment's 50,000 writes in eight hours the budget fills in about four, the length of the parses alone, and a nightly batch fills it in minutes. A rebuild holds the lease against `refresh` today too; the raise makes it longer. Fix text for decision 9 and the production page: "Both answer in full while no more than 25,000 written files await the index. Past that they answer in part and say so. The rebuild is therefore run when few files are written, and no large batch is started until it publishes."
+- **R5, Low. The suite would run with a one-second wall.** READ: `tests/conftest.py` leaves every shipped budget of seconds unbounded, because one fires on a slow machine in a test that names none, and `test_indexing.py` asserts exact slices. The spec does not add `SLICE_SECONDS` to that fixture. Fix text for "Tests": "`_unbounded_budgets` sets `SLICE_SECONDS` and the pool's deadline to infinity for the session, and a test of either names its own."
+- **R6, Low. No test shows that the shipped heap and read bounds reach a worker.** READ: both cases give their own. EXECUTED: 32 KB of `a<` as Java met the shipped heap in 0.22 seconds, and 255 KB of prose as Lua met the shipped read count in 3.84. Fix text: "The `memory` case uses 32 KB and the shipped heap. One more case reads the command line of a default pool and finds the three shipped bounds in it."
+- **R7, Low. One load is stated two ways.** READ: decision 5 says one ordinary file in 41,329 is split plainly "under five" processes a core, and "Accepted limits" says "four busy processes a core". Both describe 16 others on four cores. Fix text: "with 16 other busy processes on four cores" in both.
+
+### The premortem, again
+
+- **The upgrade is run on a working day and greps come back in part.** R4's text.
+- **A container's memory limit ends workers and many files are cut plainly.** The record and the production page name it.
+- **A loaded host cuts an ordinary file plainly and nobody notices.** Accepted and stated; the pass's record is the only sign.
+- **A grammar upgrade changes what a parser skips and sound answers are refused.** The two hand-run scripts are the guard, and `garbled` still gives plain chunks and no crash.
+
+### Simplicity, once more
+
+The mechanism is not over-built for the outcome. The text can be cut, without a change of outcome: the account of the superseded design in the opening, the refinements of the study's own spike in decision 2, and those "Not chosen" lines that restate a study. The largest single cut is the imports operation, which has no caller: the extension may drop `python_imports` and the imports spec may add the operation when it is built. That removes R1, `cut_imports` and one row kind, and leaves no parse in the host. It is a choice and not a condition.
+
+### Checks run
+
+`fuzz.py` and probes of its kind in the scratch directory; `endings.py`; `mark.py 60`; `turns.py 1` and `turns.py 1 0.15`. `places.py`, `hostile_places.py` and the 11-second turns were read and not rerun. The multi-part request, the imports places and the cut slice exist in no spike, so they were read alone. No engine leg and no whole suite was run.
