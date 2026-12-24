@@ -17,9 +17,18 @@ any content fetch, verify every candidate through the shared matcher (batched pe
 content batch on the process's offload pool, the absolute wall
 deadline crossing the hop), and union the flag-partitioned scan side
 (``NOT encoded``) so index staleness can never lose a match.
+The scan side reads the body of a file awaiting the index only when the
+file's signature admits the pattern: a write leaves that small filter over
+the text's trigrams beside the text, and the statement that nominates the
+files tests it, so the candidate budget counts bodies to read and not files
+awaiting the index. A file with no valid signature is read as before. A body
+altered in the table without the store's knowledge is judged by the
+signature of the text its entry names, as an indexed body is judged by its
+postings, so text only the altered body holds is not found while the file
+awaits the index.
 ``invert_match`` is scan-shaped by construction — no occurrence index
-narrows non-matches — and runs the scan tier without ``allow_scan``;
-the refusal gate is pattern-shaped.
+narrows non-matches, and no signature does — and runs the scan tier
+without ``allow_scan``; the refusal gate is pattern-shaped.
 
 Epoch coherence is detected, never assumed: engines without a
 repeatable-read pin read each statement at its own snapshot, so after
@@ -98,6 +107,7 @@ from vfs.pattern_matching import (
 from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused
 from vfs.storage.backends.database.descent import reported_rows
 from vfs.storage.backends.database.dialects import StaleSnapshot, arm_budget, chunked
+from vfs.storage.backends.database.fresh import signed_scan
 from vfs.storage.backends.database.indexing import (
     GRAM_DRIFT,
     INDEX_FORMAT_VERSION,
@@ -392,6 +402,7 @@ async def grep_rows(
                     scope_roots=channels.roots,
                     scope_facts=scope_facts(tables.entry, profile, parameter_budget, membership_budget, channels.arms),
                     view=view,
+                    signed=None if scan_all else signed_scan(tables, profile, verifier.gram_plan()),
                 )
                 scanned = len(nominated)
                 if overflow and "candidate budget" not in truncations:

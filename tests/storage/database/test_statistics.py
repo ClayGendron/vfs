@@ -272,7 +272,8 @@ def _recorded_selects(engine: AsyncEngine) -> list[tuple[str, Any]]:
 
     @event.listens_for(engine.sync_engine, "before_cursor_execute")
     def record(conn, cursor, statement, parameters, context, executemany) -> None:
-        if statement.lstrip().startswith("SELECT") and "vfs_entries" in statement:
+        # The overlay's statement opens with the page of rows whose signatures it tests.
+        if statement.lstrip().startswith(("SELECT", "WITH page")) and "vfs_entries" in statement:
             recorded.append((statement, parameters))
 
     return recorded

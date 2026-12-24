@@ -402,6 +402,12 @@ class DialectProfile:
     join, which SQLite cannot spell, and on Postgres the scalar form at
     32,000 targets reads the table by a sequential scan.
 
+    ``bit_test`` says a statement can test one bit of a stored blob: by
+    ``get_bit`` on Postgres, and on SQLite, which has no such function, by
+    one each connection is given when it opens. It is the switch for the
+    rows that hold signatures: the generic floor has no test, so it writes
+    no such row and reads none.
+
     ``bytewise_keys``: the path keys order byte by byte (``BINARY``, the pinned
     ``COLLATE "C"``), so a subtree is the range from ``root/`` to ``root0``, which
     a plan cached without its values still seeks; the unpinned floor keeps ``LIKE``.
@@ -452,6 +458,7 @@ class DialectProfile:
     attempts_out_of_reach: bool = False
     creates_schema: bool = False
     target_seek: TargetSeek = "scalar_join"
+    bit_test: bool = False
     bytewise_keys: bool = False
     oldest_server: tuple[int, ...] | None = None
     claim_lock_wait_ms: int | None = None
@@ -530,6 +537,7 @@ SQLITE: Final = DialectProfile(
     # Plan-pinned: a live listing page reads its partial index on statistics that predate a mass delete.
     live_index_hint="INDEXED BY {index}",
     attempts_out_of_reach=True,
+    bit_test=True,
     bytewise_keys=True,
 )
 
@@ -582,6 +590,7 @@ POSTGRESQL: Final = DialectProfile(
     creates_schema=True,
     # Measured: the lateral join seeks once a target at a full chunk, where the scalar form scans the table.
     target_seek="lateral",
+    bit_test=True,
     bytewise_keys=True,
     oldest_server=(15,),
     claim_lock_wait_ms=1_000,

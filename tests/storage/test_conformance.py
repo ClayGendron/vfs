@@ -1250,7 +1250,11 @@ class TestPostgresNameGlobPlan:
             captured: list[Captured] = []
 
             def capture(conn, cursor, statement, parameters, context, executemany) -> None:
-                if statement.startswith("SELECT") and "vfs_entries.name" in statement and "LIMIT" in statement:
+                if (
+                    statement.startswith(("SELECT", "WITH page"))
+                    and "vfs_entries.name" in statement
+                    and "LIMIT" in statement
+                ):
                     captured.append((statement, parameters, ()))
 
             engine = storage._host.engine
@@ -1270,8 +1274,10 @@ class TestPostgresNameGlobPlan:
                     grepped = await storage.grep(pattern="needle", globs=(f"**/{name}",), allow_scan=True)
                     assert grepped.success is True and [str(r.path) for r in grepped.rows] == expected, name
                     assert len(captured) == 1, (name, captured)
+                    # The signatures joined to the page are a table of their own; the bound is on the entries read.
                     nodes = _nodes(await _explain(storage, captured[0]))
-                    assert {node["Index Name"] for node in nodes if "Index Name" in node} == {LIVE_NAME_INDEX}, nodes
+                    used = {node["Index Name"] for node in nodes if "Index Name" in node}
+                    assert {name for name in used if "vfs_fresh" not in name} == {LIVE_NAME_INDEX}, nodes
                     assert _rows_read(nodes) == 100, nodes
             finally:
                 event.remove(engine.sync_engine, "before_cursor_execute", capture)

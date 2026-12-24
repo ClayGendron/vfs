@@ -174,7 +174,7 @@ async def test_a_command_on_a_fresh_database_writes_the_tools_entries_once(
     own_cold = _own(cold)
     own_warm = _own(warm)
     assert sum(statement.startswith("INSERT") for statement in own_cold) > 0
-    assert len(own_cold) == 20
+    assert len(own_cold) == 21  # the last insert is the upsert of the tools' signatures, one call for them all
     assert not any(statement.startswith(("INSERT", "UPDATE", "DELETE")) for statement in own_warm)
 
 

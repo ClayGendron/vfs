@@ -604,7 +604,8 @@ class TestRebuild:
         measured: list[int] = []
 
         def counting_length(value: Any) -> int | None:
-            measured.append(1)
+            if not isinstance(value, bytes):  # a rebuild's walk measures each fresh row's bits, which are no rendering
+                measured.append(1)
             return None if value is None else len(value)
 
         @event.listens_for(storage._host.engine.sync_engine, "connect")

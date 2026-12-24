@@ -40,6 +40,7 @@ from vfs.authority import Authority, owner_for
 from vfs.batching import byte_chunked
 from vfs.deadline import current_stored_path_budget
 from vfs.models import Change, content_digest, encoded_at_creation
+from vfs.models.fresh import FreshText
 from vfs.models.rows import vid_at
 from vfs.models.versioning import diff_line_count
 from vfs.ops import VERB_RUNGS
@@ -74,6 +75,7 @@ from vfs.storage.backends.database.dialects import (
     rows_per_statement,
 )
 from vfs.storage.backends.database.edges import insert_fs_rows, repoint_fs_row
+from vfs.storage.backends.database.fresh import store_fresh
 from vfs.storage.backends.database.labels import label_of
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.seams import seam
@@ -1005,7 +1007,10 @@ async def _execute_copy(call: _Transfer, plan: _CopyPlan, dest: Path, postures: 
         for row in subtree
     ]
     await insert_fs_rows(session, tables.edges, mirror)
-    text_lines, body_hashes = await _copy_bodies(session, tables, profile, call.membership_budget, subtree, id_map, now)
+    exts = {row["entry_id"]: dest.ext if row["entry_id"] == root_id else row["ext"] for row in subtree}
+    text_lines, body_hashes = await _copy_bodies(
+        session, tables, profile, call.membership_budget, subtree, id_map, exts, now
+    )
     await mint_copied_versions(
         session,
         tables,
@@ -1027,6 +1032,7 @@ async def _copy_bodies(
     membership_budget: int,
     subtree: list[RowMapping],
     id_map: dict[str, str],
+    exts: Mapping[str, str | None],
     now: datetime,
 ) -> tuple[dict[str, int], dict[str, str]]:
     """Copy the subtree's bodies under the fresh ids, one bytes-bounded page in flight at a time.
@@ -1035,7 +1041,10 @@ async def _copy_bodies(
     blob page; each cut's bodies are read with the row's current
     version and hash and refused as stale when either differs from the
     metadata read — a rival wrote the source between the two reads, and
-    the copy redrives whole rather than stamping a torn pair.
+    the copy redrives whole rather than stamping a torn pair. Each cut
+    ends with its texts' fresh rows, whose values are derived here
+    because the texts are read here; *exts* is each copy's extension, by
+    its source's id.
     """
     entry, content, blobs = tables.entry, tables.content, tables.blobs
     bearing = [row for row in subtree if row["kind"] != "directory"]
@@ -1047,9 +1056,17 @@ async def _copy_bodies(
     for cut in byte_chunked(bearing, lambda row: cast("int", row["size_bytes"]), BLOB_PAGE_BYTES):
         texts: list[dict[str, object]] = []
         binaries: list[dict[str, object]] = []
+        held: dict[str, FreshText | None] = {}
         for ids in chunked([row["entry_id"] for row in cut], membership_budget):
             stmt = (
-                select(entry.c.entry_id, entry.c.version, entry.c.content_hash, content_col, blobs.c.data)
+                select(
+                    entry.c.entry_id,
+                    entry.c.version,
+                    entry.c.content_hash,
+                    entry.c.render_generation,
+                    content_col,
+                    blobs.c.data,
+                )
                 .select_from(joined)
                 .where(membership(entry.c.entry_id, ids, profile))
             )
@@ -1059,6 +1076,9 @@ async def _copy_bodies(
                 dest_id = id_map[row.entry_id]
                 if row.content is not None:
                     texts.append({"entry_id": dest_id, "created_at": now, "content": row.content})
+                    if row.content_hash is not None:
+                        named = (row.content_hash, row.render_generation, exts[row.entry_id])
+                        held[dest_id] = FreshText(*named, row.content)
                     if row.data is None:
                         text_lines[dest_id] = diff_line_count(row.content)
                         if row.content_hash is None:
@@ -1078,6 +1098,7 @@ async def _copy_bodies(
         else:
             await bulk_insert(session, content, texts)
         await bulk_insert(session, blobs, binaries)
+        await store_fresh(session, tables, profile, membership_budget, held, minted=frozenset(held))
     return text_lines, body_hashes
 
 
@@ -1214,4 +1235,8 @@ async def _execute_replace_copy(
             await bulk_insert(session, content, [{"entry_id": occ_id, "created_at": now, "content": src_content}])
     if src_data is not None:
         await bulk_insert(session, blobs, [{"entry_id": occ_id, "created_at": now, "data": src_data}])
+    copied: FreshText | None = None
+    if src_content is not None and src_full["content_hash"] is not None:
+        copied = FreshText(src_full["content_hash"], src_full["render_generation"], dest.ext, src_content)
+    await store_fresh(session, tables, profile, call.membership_budget, {occ_id: copied})
     return "updated", pair_warnings

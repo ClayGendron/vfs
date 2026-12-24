@@ -47,6 +47,7 @@ from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import reads as reads_module
 from vfs.storage.backends.database.dialects import GENERIC, SQLITE, StaleSnapshot, arm_budget, membership_budget
 from vfs.storage.backends.database.engine import EngineHost
+from vfs.storage.backends.database.fresh import SIGNED_PAGE_BINDS
 from vfs.storage.backends.database.likes import folded_like, glob_like
 from vfs.storage.backends.database.pathterms import compile_channel
 from vfs.storage.backends.database.point_reads import render_notes
@@ -1995,8 +1996,10 @@ async def test_trashed_scan_arms_are_charged_the_newest_row_binds(tmp_path, monk
         assert len(grepped.rows) == 60
 
         # Each arm carries one LIKE bind ending in its pattern's tail; the chunk is set by the arm charge alone here.
-        charged = arm_budget(SQLITE, budget, ARM_FIXED_BINDS + len(CONTENT_KINDS) + TRASH_NEWEST_BINDS)
-        scans = [params for sql, params in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
+        # The signature's test wraps the arms, and its own binds are reserved first.
+        room = budget - SIGNED_PAGE_BINDS
+        charged = arm_budget(SQLITE, room, ARM_FIXED_BINDS + len(CONTENT_KINDS) + TRASH_NEWEST_BINDS)
+        scans = [params for sql, params in recorded if sql.startswith(("SELECT", "WITH page")) and "vfs_entries" in sql]
         arms = [sum(1 for p in params if isinstance(p, str) and p.endswith("/%.e0")) for params in scans]
         assert max(arms) == charged, (arms, charged)
         assert max(len(params) for params in scans) <= budget

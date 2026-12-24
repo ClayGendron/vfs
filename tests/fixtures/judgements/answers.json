@@ -141,6 +141,7 @@
       "INSERT",
       "DELETE",
       "INSERT",
+      "INSERT",
       "SELECT"
     ]
   },
@@ -187,6 +188,7 @@
       "INSERT",
       "INSERT",
       "DELETE",
+      "INSERT",
       "INSERT",
       "SELECT"
     ]
@@ -552,6 +554,7 @@
       "SELECT",
       "SELECT",
       "SELECT",
+      "DELETE",
       "DELETE",
       "DELETE",
       "DELETE",
@@ -1035,6 +1038,7 @@
       "INSERT",
       "INSERT",
       "INSERT",
+      "INSERT",
       "UPDATE",
       "SELECT",
       "SELECT",
@@ -1104,6 +1108,7 @@
       "INSERT",
       "INSERT",
       "SELECT",
+      "INSERT",
       "INSERT",
       "INSERT",
       "INSERT",
@@ -1955,6 +1960,7 @@
       "SELECT",
       "SELECT",
       "SELECT",
+      "DELETE",
       "DELETE",
       "DELETE",
       "DELETE",
