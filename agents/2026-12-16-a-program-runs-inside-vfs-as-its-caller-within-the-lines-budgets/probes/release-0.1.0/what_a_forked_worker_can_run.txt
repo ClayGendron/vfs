@@ -1,0 +1,5 @@
+the parent imported wasiverse: the child ran, exit 0
+the parent read one manual: the child RuntimeError: this process was forked after its WebAssembly engine started, and a forked copy cannot run programs: make the
+the parent read the catalogue: the child RuntimeError: this process was forked after its WebAssembly engine started, and a forked copy cannot run programs: make the
+the parent ran a program: the child RuntimeError: this process was forked after its WebAssembly engine started, and a forked copy cannot run programs: make the
+the parent read the catalogue in a child process of its own: the child ran, exit 0

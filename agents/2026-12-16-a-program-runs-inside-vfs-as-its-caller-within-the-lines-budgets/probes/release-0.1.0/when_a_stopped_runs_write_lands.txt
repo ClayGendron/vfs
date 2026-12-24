@@ -1,0 +1,6 @@
+never awaited, a deadline          : deadline 0.4 s after the commit began; the file is there False, then True: LANDED AFTER THE ANSWER
+never awaited, a cancel            : cancelled 0.2 s after the commit began; the file is there False, then True: LANDED AFTER THE ANSWER
+awaited once charged, a deadline   : deadline 1.0 s after the commit began; the file is there True, then True: the answer was the last word
+awaited once charged, a cancel     : cancelled 1.0 s after the commit began; the file is there True, then True: the answer was the last word
+awaited once charged, two cancels  : cancelled 1.0 s after the commit began; the file is there True, then True: the answer was the last word
+file calls before wasiverse's start returned: 0 over 5 runs

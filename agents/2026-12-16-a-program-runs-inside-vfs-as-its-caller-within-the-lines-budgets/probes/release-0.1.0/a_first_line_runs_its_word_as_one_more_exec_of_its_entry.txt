@@ -1,0 +1,69 @@
+== how it is run
+   [mounts of the call: ['/']]
+exec of a line that names env: exit 0 success True '1' ''
+    handed [('perl', ('/work/env.pl',), None, '/')]
+   [mounts of the call: ['/']]
+exec: exit 3 success True '/work/s.pl|a b *|in' ''
+    handed [('perl', ('-w', '/work/s.pl', 'a b', '*'), b'in', '/work')]
+   [mounts of the call: ['/']]
+$ ./s.pl 'a b' c: exit 3 success True '/work/s.pl|a b c|' ''
+    handed [('perl', ('-w', '/work/s.pl', 'a b', 'c'), None, '/work')]
+   [mounts of the call: ['/']]
+$ PATH=/work:$PATH; s.pl: exit 3 success True '/work/s.pl||' ''
+    handed [('perl', ('-w', '/work/s.pl'), None, '/work')]
+   [mounts of the call: ['/']]
+$ printf x | ./s.pl | cat: exit 0 success True '/work/s.pl||x' ''
+    handed [('perl', ('-w', '/work/s.pl'), b'x', '/work')]
+   [mounts of the call: ['/']]
+$ ./count.awk three.txt: exit 0 success True '3\n' ''
+    handed [('awk', ('-f', '/work/count.awk', 'three.txt'), None, '/work')]
+   [mounts of the call: ['/']]
+$ ./outer.sh: exit 3 success True '/work/s.pl|from-a-script|x' ''
+    handed [('perl', ('-w', '/work/s.pl', 'from-a-script'), b'x', '/work')]
+a word that is not served: exit 126 success False '' ''
+    ('vfs.wrong_kind', '/work/s.py', 'Wrong kind: python3: bad interpreter: No such file or directory')
+   [mounts of the call: ['/']]
+--help on the line: exit 0 success True 'NAME\n    jq, jaq - filter JSON, YAML, TOML, XML, CSV and CBO' ''
+depth of exec at which the word's own check is made: [0, 1] in calls by exec and by a line
+== who may run the word
+   [mounts of the call: ['/']]
+ann, perl closed: exit 126 success False '' ''
+    ('vfs.wrong_kind', '/work/env.pl', 'Wrong kind: perl: bad interpreter: No such file or directory')
+   [mounts of the call: ['/']]
+ann, awk at list: exit 126 success False '' ''
+    ('vfs.permission_denied', '/bin/awk', 'Permission denied: requires read')
+   [mounts of the call: ['/']]
+bob, perl closed: exit 0 success True '1' ''
+    handed [('perl', ('/work/env.pl',), None, '/')]
+   [mounts of the call: ['/']]
+bob, awk at list: exit 126 success False '' ''
+    ('vfs.permission_denied', '/bin/awk', 'Permission denied: requires read')
+   [mounts of the call: ['/']]
+no name, perl closed: exit 126 success False '' ''
+    ('vfs.unauthenticated', '/bin/perl', 'Unauthenticated')
+   [mounts of the call: ['/']]
+no name, awk at list: exit 126 success False '' ''
+    ('vfs.unauthenticated', '/bin/awk', 'Unauthenticated: requires read')
+   [mounts of the call: ['/']]
+ann in a line, perl closed: exit 0 success True '126\n' 'bash: line 1: ./env.pl: perl: bad interpreter: No such file or directory\n'
+    ('vfs.wrong_kind', '/work/env.pl', 'Wrong kind: perl: bad interpreter: No such file or directory')
+   [mounts of the call: ['/']]
+ann in a line, awk at list: exit 0 success True '126\n' 'bash: line 1: ./count.awk: Permission denied\n'
+    ('vfs.permission_denied', '/bin/awk', 'Permission denied: requires read')
+== what a policy is asked
+   [ExecStep /work/env.pl ('x',)]
+   [ReadStep /work/env.pl ]
+   [ExecStep /bin/perl ('/work/env.pl', 'x')]
+   [mounts of the call: ['/']]
+bob, perl denied by a policy: exit 126 success False '' ''
+    ('vfs.permission_denied.policy', '/bin/perl', 'Refused by a policy: no perl today (policy every_exec_and_read)')
+   [ExecStep /work/env.pl ('x',)]
+   [ReadStep /work/env.pl ]
+   [ExecStep /bin/perl ('/work/env.pl', 'x')]
+   [mounts of the call: ['/']]
+bob in a line: exit 0 success True '126\n' 'bash: line 1: ./env.pl: Permission denied\n'
+    ('vfs.permission_denied.policy', '/bin/perl', 'Refused by a policy: no perl today (policy every_exec_and_read)')
+== an entry of the word's name that is a stored file and not the word
+deleted and written again by the system at /bin/awk: True True
+the word looked for its own entry 40 times, still going: True
+     CancelledError  []

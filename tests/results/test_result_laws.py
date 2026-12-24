@@ -184,6 +184,15 @@ class TestKindContracts:
         assert KIND_CONTRACTS[ErrorKind.integrity].retry_class is RetryClass.never
         assert exception_for_kind(ErrorKind.integrity) is VFSError
 
+    def test_a_missing_program_degrades_to_unavailable_and_is_never_retried(self) -> None:
+        """Guards the parent's word on a missing program: a retry cannot succeed until its host restores the files."""
+        assert ErrorKind.program_unavailable == "vfs.unavailable.program"
+        assert kind_family("vfs.unavailable.program") is ErrorKind.program_unavailable
+        assert kind_family("vfs.unavailable.programme") is ErrorKind.unavailable
+        contract = KIND_CONTRACTS[ErrorKind.program_unavailable]
+        assert (contract.phrase, contract.retry_class) == ("Program unavailable", RetryClass.never)
+        assert exception_for_kind(ErrorKind.program_unavailable) is VFSError
+
     def test_unknown_namespace_degrades_to_none_no_assumption(self) -> None:
         assert kind_family("x.acme.flaky") is None
         assert err(kind="x.acme.flaky").retry_class is None

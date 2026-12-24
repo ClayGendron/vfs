@@ -18,7 +18,7 @@ from vfs.models.chunking import split_code
 
 HERE = Path(__file__).parent
 CHUNK_SIZE = 256
-FIXTURES = {"sample.py": "python", "sample.c": "c", "sample.md": "markdown"}
+FIXTURES = {"sample.py": "python", "sample.c": "c", "sample.md": "markdown", "sample.scss": "scss"}
 
 
 def expectations() -> dict[str, list[list[object]]]:

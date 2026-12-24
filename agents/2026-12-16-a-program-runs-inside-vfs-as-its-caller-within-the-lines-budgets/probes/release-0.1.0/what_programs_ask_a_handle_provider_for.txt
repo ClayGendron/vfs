@@ -1,0 +1,117 @@
+the mount's kind: handles | writable: False | Errno members: 23
+## what each program asks for
+--- jq reads a file: exit 0 stopped None
+    | 41
+    8 calls, wasiverse counted 8, 2 kinds of read_at
+      open /work/d.json ro follow_symlinks x2; stat_handle x2; read_at 0,32; read_at 10,32; close commit=True x2
+    each call on the caller's loop, on its thread, in the caller's context: {(True, True, 'ann')}
+--- jq by a relative name: exit 0 stopped None
+    | 41
+    9 calls, wasiverse counted 9, 2 kinds of read_at
+      stat_path /work follow; open /work/d.json ro follow_symlinks x2; stat_handle x2; read_at 0,32; read_at 10,32; close commit=True x2
+--- awk reads a file: exit 0 stopped None
+    | hello
+    4 calls, wasiverse counted 4, 2 kinds of read_at
+      open /work/a.txt ro follow_symlinks; read_at 0,1024; read_at 13,1024; close commit=True
+--- awk reads 3 MiB: exit 0 stopped None
+    | 1
+    3075 calls, wasiverse counted 3075, 3073 kinds of read_at
+      open /work/big.txt ro follow_symlinks; read_at 0,1024; read_at 1024,1024; read_at 2048,1024; read_at 3072,1024; close commit=True
+--- rev reads a file: exit 0 stopped None
+    | !dlrow olleh
+    5 calls, wasiverse counted 5, 2 kinds of read_at
+      open /work/a.txt ro follow_symlinks; stat_handle; read_at 0,32; read_at 13,32; close commit=True
+--- sha256sum reads 3 MiB: exit 0 stopped None
+    | 3bea8a9a07c1e8dcaa4c1b816815c35a29b4fb585ba6ecc70ea44840a794cfb3  /work/big.txt
+    52 calls, wasiverse counted 52, 49 kinds of read_at
+      open /work/big.txt ro follow_symlinks; stat_handle; read_at 0,65536; read_at 65536,65536; read_at 131072,65536; read_at 196608,65536; close commit=True
+--- realpath: exit 0 stopped None
+    | /work/a.txt
+    3 calls, wasiverse counted 3, 0 kinds of read_at
+      readlink 'work'; readlink 'work/a.txt'; stat_path /work/a.txt nofollow
+--- readlink of a file: exit 1 stopped None
+    1 calls, wasiverse counted 1, 0 kinds of read_at
+      readlink 'work/a.txt'
+--- rg over a folder: exit 0 stopped None
+    | /work/sub/deep.txt:deep
+    125 calls, wasiverse counted 125, 58 kinds of read_at
+      stat_path /work follow x4; open /etc/gitconfig ro follow_symlinks; readlink 'work'; stat_path /.git follow; stat_path /.jj follow; stat_path /.rgignore follow; stat_path /.ignore follow; stat_path /.gitignore follow; stat_path /.git/info/exclude follow; stat_path /work nofollow; open /work ro folder_only+follow_symlinks; readdir_page None 256 x2; stat_path /work/.git follow; stat_path /work/.jj follow; stat_path /work/.rgignore follow; stat_path /work/.ignore follow; stat_path /work/.gitignore follow; stat_path /work/.git/info/exclude follow; open /work/a.txt ro follow_symlinks; read_at 0,3 x9; read_at 3,65533 x2; read_at 13,65536; close commit=True x11; open /work/big.txt ro follow_symlinks; read_at 65536,65536; open /work/d.json ro follow_symlinks ... 13 more kinds
+--- du of 600 names: exit 0 stopped None
+    | 604	/many
+    1206 calls, wasiverse counted 1206, 0 kinds of read_at
+      stat_path /many nofollow; open /many ro folder_only+follow_symlinks; readdir_page None 256; stat_path /many/f000 nofollow x2; stat_path /many/f001 nofollow x2; stat_path /many/f002 nofollow x2; stat_path /many/f003 nofollow x2; stat_path /many/f004 nofollow x2; stat_path /many/f005 nofollow x2; stat_path /many/f006 nofollow x2; stat_path /many/f007 nofollow x2; stat_path /many/f008 nofollow x2; stat_path /many/f009 nofollow x2; stat_path /many/f010 nofollow x2; stat_path /many/f011 nofollow x2; stat_path /many/f012 nofollow x2; stat_path /many/f013 nofollow x2; stat_path /many/f014 nofollow x2; stat_path /many/f015 nofollow x2; stat_path /many/f016 nofollow x2; stat_path /many/f017 nofollow x2; stat_path /many/f018 nofollow x2; stat_path /many/f019 nofollow x2; stat_path /many/f020 nofollow x2; stat_path /many/f021 nofollow x2; stat_path /many/f022 nofollow x2 ... 580 more kinds
+--- node imports a sibling: exit 0 stopped None
+    | 41
+    11 calls, wasiverse counted 11, 3 kinds of read_at
+      stat_path /work follow; stat_path /work/s.mjs follow; open /work/s.mjs ro follow_symlinks; read_at 0,4096 x2; read_at 43,4053; close commit=True x2; stat_path /work/m.mjs follow; open /work/m.mjs ro follow_symlinks; read_at 21,4075
+--- sqlite3 reads a script: exit 0 stopped None
+    | 1
+    err b'-- warning: cannot find home directory; cannot read ~/.sqliterc\n'
+    6 calls, wasiverse counted 10, 2 kinds of read_at
+      stat_path /work/t.db.sql follow; open /work/t.db.sql ro follow_symlinks; read_at 0,1024; open /dev/urandom ro follow_symlinks; read_at 10,1024; close commit=True
+--- perl reads and lists: exit 0 stopped None
+    | hello world!
+    | ...deep.txt
+    10 calls, wasiverse counted 10, 2 kinds of read_at
+      stat_path /work/a.txt follow; open /work/a.txt ro follow_symlinks; stat_handle; read_at 0,65536; read_at 13,65536; stat_path /work/sub follow; open /work/sub ro folder_only+follow_symlinks; readdir_page None 256; close commit=True x2
+--- python reads one file and compares inodes: exit 0 stopped None
+    | 13
+    | True
+    7 calls, wasiverse counted 7, 2 kinds of read_at
+      open /work/a.txt ro follow_symlinks; stat_handle x2; read_at 0,14; read_at 13,1; stat_path /work/a.txt follow; close commit=True
+--- python lists 600, reads 3 MiB, seeks, climbs, and tries to write: exit 0 stopped None
+    | 600 False 3bea
+    | 100
+    | hel hel
+    | os.symlink("/a","/b") PermissionError 63
+    | os.link("/work/a.txt","/b") PermissionError 63
+    | os.mkdir("/b") PermissionError 63
+    | open("/work/a.txt","w") PermissionError 63
+    | os.utime("/work/a.txt") PermissionError 63
+    | open("/work/a.txt","r+") PermissionError 63
+    73 calls, wasiverse counted 73, 52 kinds of read_at
+      open /many ro folder_only+follow_symlinks; readdir_page None 256; readdir_page f255 256; readdir_page f511 256; close commit=True x5; stat_path /none follow; open /work/big.txt ro follow_symlinks x2; stat_handle x4; read_at 0,65536; read_at 65536,65536; read_at 131072,65536; read_at 196608,65536; stat_path /work/sub nofollow; open /work/a.txt ro follow_symlinks x2
+    refused [('symlink', ('/b',), 'EPERM', 'call', 'read-only'), ('link', ('/work/a.txt', '/b'), 'EPERM', 'call', 'read-only'), ('mkdir', ('/b',), 'EPERM', 'call', 'read-only'), ('open', ('/work/a.txt',), 'EPERM', 'call', 'read-only'), ('set_times', ('/work/a.txt',), 'EPERM', 'call', 'read-only'), ('open', ('/work/a.txt',), 'EPERM', 'call', 'read-only')]
+--- python3 r.py imports helpers beside it: exit 0 stopped None
+    | 41
+    36 calls, wasiverse counted 36, 6 kinds of read_at
+      stat_path /work follow x3; stat_path /work/r.py follow x3; open /work/r.py ro follow_symlinks x4; stat_handle x7; read_at 0,65536 x3; read_at 33,65536 x2; close commit=True x6; read_at 0,34; read_at 33,1; open /work ro folder_only+follow_symlinks; readdir_page None 256; stat_path /work/helpers.py follow; open /work/helpers.py ro follow_symlinks
+## names the release refuses before the provider
+--- python opens names a host would misread: exit 0 stopped None
+    | /work/2026-12-22T10:00.log OSError 28 Invalid argument
+    | /work/aux.py OSError 28 Invalid argument
+    | /work/con OSError 28 Invalid argument
+    | /work/end. OSError 28 Invalid argument
+    | /work/end  OSError 28 Invalid argument
+    | /work/a\b OSError 28 Invalid argument
+    | /work/nnnnnnnnnnnnnnnnnnnnnnnn OSError 37 Filename too long
+    | /work/x/x/x/x/x/x/x/x/x/x/x/x/ FileNotFoundError 44 No such file or directory
+    1 calls, wasiverse counted 6, 0 kinds of read_at
+      open /work/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x
+## what an answer of `open` becomes in the program
+--- python opens each: exit 0 stopped None
+    | /bare FileNotFoundError 44 No such file or directory
+    | /denied PermissionError 2 Permission denied
+    | /oserror5 OSError 29 I/O error
+    | /oserror OSError 29 I/O error
+    | /runtime OSError 29 I/O error
+    | /none OSError 29 I/O error
+    | /negative OSError 29 I/O error
+    | /enoent FileNotFoundError 44 No such file or directory
+    | /estale OSError 72 Stale file handle
+    | /edquot OSError 19 Quota exceeded
+    | /ecanceled OSError 11 Operation canceled
+    | /etimedout TimeoutError 73 Operation timed out
+    | /enotsup OSError 58 Not supported
+    | /enosys OSError 52 Function not implemented
+    | /eio OSError 29 I/O error
+    15 calls, wasiverse counted 15, 0 kinds of read_at
+      open /bare ro follow_symlinks; open /denied ro follow_symlinks; open /oserror5 ro follow_symlinks; open /oserror ro follow_symlinks; open /runtime ro follow_symlinks; open /none ro follow_symlinks; open /negative ro follow_symlinks; open /enoent ro follow_symlinks; open /estale ro follow_symlinks; open /edquot ro follow_symlinks; open /ecanceled ro follow_symlinks; open /etimedout ro follow_symlinks; open /enotsup ro follow_symlinks; open /enosys ro follow_symlinks; open /eio ro follow_symlinks
+    faults [('open', '/oserror', 'OSError: no number'), ('open', '/runtime', 'RuntimeError: boom'), ('open', '/none', 'bad answer: NoneType'), ('open', '/negative', 'bad answer: Stat')]
+## a run cancelled while a read waits
+    close answered by a coroutine: ['open /work/a.txt ro follow_symlinks', 'read_at 0,1024', 'read_at cancelled']
+    close answered by a plain function: ['read_at 0,1024', 'read_at cancelled', 'close commit=False']
+## max_file_calls=5, and the calls a program makes past it
+--- sha256sum under five calls: exit None stopped out of file calls
+    6 calls, wasiverse counted 5, 3 kinds of read_at
+      open /work/big.txt ro follow_symlinks; stat_handle; read_at 0,65536; read_at 65536,65536; read_at 131072,65536; close commit=False

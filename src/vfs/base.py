@@ -48,6 +48,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import threading
 from collections import Counter
 from collections.abc import Iterable, Mapping
@@ -228,6 +229,9 @@ from vfs.permissions import (
     reaches_beneath,
 )
 from vfs.preconditions import Site, required_by_mount, routed_vids, single_or_batch, vids_unissued
+from vfs.programs.image import image_path
+from vfs.programs.store import downloaded_programs
+from vfs.programs.words import run_program, served_words
 from vfs.rerank import BM25Rerank, Reranker, fanout_depth, merge_ranked
 from vfs.results import (
     ANSWERS,
@@ -299,6 +303,7 @@ from vfs.shell.host import (
     run_script_streams,
     run_session_cli,
     run_stored_script_streams,
+    start_environment,
 )
 from vfs.steps import STEPS, Mutation
 from vfs.storage import (
@@ -343,6 +348,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Generator, Sequence
     from collections.abc import Set as AbstractSet
     from datetime import timedelta
+    from os import PathLike
 
     from vfs.call_ids import SessionLabel
     from vfs.credentials import Credential, CredentialStore
@@ -352,6 +358,7 @@ if TYPE_CHECKING:
     from vfs.ops import Op, Rung
     from vfs.paths import ObjectKind
     from vfs.session_records import Rewind, SessionScope
+    from vfs.shell.scripts import FirstLine
     from vfs.storage import FolderLeft
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.tools import Tool
@@ -567,7 +574,11 @@ class AsyncVirtualFileSystem(Kernel):
     on ``vfs.authority``. ``policies`` are the ordered host policies (each marked with :func:`~vfs.policy`) asked
     before each matching verb runs. ``shell_budgets`` sets by name, above or below its default, each budget of every
     line ``cli`` runs here, and ``lines``, how many run at once (``vfs.shell.host.HOST_BUDGETS``); a ``cli`` call may
-    only lower a budget. ``log`` turns the call log on or off. With ``log=False`` no call row is written and no kernel
+    only lower a budget. They bound each program run here too, and a run inside a line is handed the line's ceilings
+    afresh. ``program_memory_bytes`` is the memory one run may hold, and ``program_runs`` how many run at once. The
+    memory to plan for is ``program_runs`` times the sum of ``program_memory_bytes`` and about 330 MiB, the most vfs
+    holds beside one run at the default budgets, and 237 MiB once a process for the image of Python: about 3.5 GiB at
+    the defaults. ``log`` turns the call log on or off. With ``log=False`` no call row is written and no kernel
     store is opened on the log's account, while every call still receives a ``call_id`` stamped on versions, trash
     history, and rights history. ``log_text`` keeps bounded arguments, shell lines, stream outputs, and error messages
     in the call log when true, and leaves all five text columns null when false. When ``log=False``, ``log_text`` is
@@ -606,10 +617,18 @@ class AsyncVirtualFileSystem(Kernel):
     ``/mcp`` (by default using the root storage's embedder when ``tool_vectors`` is true); manuals under ``/bin``
     are stored files of the root storage and are embedded by the storage's own index pass.
 
+    ``python_image`` is the file every run of Python starts from, with each bundled package already loaded. Its host
+    makes it with the command ``vfs python-image <path>`` as the application is built, by the user the application
+    runs as. The path is made absolute now, and the file is read once, by the first run of Python in the process.
+    With ``None``, or where the file is refused, that first run makes an image in memory, which takes about ten
+    seconds, and a warning on the logger ``vfs.programs.image`` says so.
+
     A ``storage`` that cannot be read or is a kernel, a reranker with no ``rerank`` method, a ``log`` or ``log_text``
-    that is not a ``bool``, or a ``log_lifetime`` that is neither a ``timedelta`` nor ``None`` raises ``TypeError``. A
+    that is not a ``bool``, a ``log_lifetime`` that is neither a ``timedelta`` nor ``None``, or a ``python_image``
+    that is neither a path nor ``None`` raises ``TypeError``. A
     ``deny_ops`` that masks a read operation, a ``shell_budgets`` that names no budget or no count, a ``tool_places``
-    that is no whole number from 1, or a ``log_lifetime`` not above zero raises ``ValueError``. A router serves one
+    that is no whole number from 1, an empty ``python_image`` or a ``log_lifetime`` not above zero raises
+    ``ValueError``. A router serves one
     event loop: from a second, a line that waits its turn raises ``RuntimeError``.
 
     Every verb takes ``authority``, which names the caller. With none, the caller is
@@ -669,7 +688,9 @@ class AsyncVirtualFileSystem(Kernel):
         homes: bool = True,
         tool_embedder: EmbeddingProvider | None = None,
         tool_vectors: bool = True,
+        python_image: str | PathLike[str] | None = None,
     ) -> None:
+        self._python_image = image_path(python_image)
         self._session_lifetime = checked_lifetime(session_lifetime)
         validated_log, validated_text, validated_lifetime = validate_log_options(
             log=log,
@@ -711,6 +732,11 @@ class AsyncVirtualFileSystem(Kernel):
         # The start a call has waited on for the whole bound: no later call waits on that one again.
         self._tools_overrun: asyncio.Task[None] | None = None
         self._tools_clock: Callable[[], int] = clock_millis
+        # The programs on this machine, read once at the first start: never here, before a server forks its workers.
+        self._downloaded_programs: frozenset[str] | None = None
+        # The process that read them, the only one that can run them, and whether another was told so in the log.
+        self._programs_pid: int | None = None
+        self._programs_elsewhere_logged = False
         self._shadowed_attempts = 0
         self._posture_writes: set[int] = set()
         self._removals = Removals()
@@ -1021,6 +1047,9 @@ class AsyncVirtualFileSystem(Kernel):
         not closed because the call was cancelled is kept, and ``SupportsClose`` promises that closing
         twice is safe. So a second ``close()`` after a cancelled one finishes the job.
 
+        The threads the programs ran on are ended without a wait. A program still running keeps them until
+        it ends.
+
         The connections of each :term:`connected server` are ended beside the storages, within the same
         ``close_timeout``, a caller's connection that was closed earlier and is still ending included.
         One that has not ended by then raises ``TimeoutError``, and a second ``close()`` waits for it
@@ -1049,6 +1078,7 @@ class AsyncVirtualFileSystem(Kernel):
             # owned storage reachable for a retry close() instead of leaking engines.
             self._stranded_disposals = targets
         self._left_tool_tasks.cancel_all()
+        self._lines.run_threads.close()
         for running in tuple(self._tools_running):
             running.cancel()
         if self._tool_vectors is not None:
@@ -1712,9 +1742,9 @@ class AsyncVirtualFileSystem(Kernel):
         """Register *tool* on this kernel so its :term:`manual` is served at ``/bin/<name>``.
 
         *tool* must be a :class:`~vfs.Tool` created by :func:`~vfs.tool`. Hints are resolved,
-        the name is checked against existing tools and the shell's own command tables, and the
-        Pydantic schema and manual are compiled before the catalogue snapshot is swapped, so a
-        failed call leaves the catalogue unchanged.
+        the name is checked against existing tools, the shell's own command tables and every
+        :term:`wasiverse word`, downloaded or not, and the Pydantic schema and manual are compiled
+        before the catalogue snapshot is swapped, so a failed call leaves the catalogue unchanged.
 
         ``bytes`` are base64 in a tool's schemas. A Pydantic model runs under its own config, whose
         default is text, so a model with a ``bytes`` field, wherever it stands in a parameter's type
@@ -1748,8 +1778,9 @@ class AsyncVirtualFileSystem(Kernel):
         A delete that fails leaves the catalogue as it was: ``ConnectionError`` where the storage failed
         (unavailable, a timeout, a cancel or an internal failure), since a retry may succeed, and
         ``ValueError`` with the storage's words for a refusal. Raises ``TypeError`` for a name that is not
-        a ``str``, and ``ValueError`` when the kernel is closed, the name is shipped with vfs, or no tool
-        with *name* is registered, before anything is sent. A removed name may be registered again.
+        a ``str``, and ``ValueError`` when the kernel is closed, the name is shipped with vfs, as a shell's
+        word and a program's are, or no tool with *name* is registered, before anything is sent. A removed
+        name may be registered again.
         The removal first waits, with no bound, for every start of this process still running, so it waits
         as long as such a start waits on the storage: behind a writer's lock, the length of that writer.
         """
@@ -1923,7 +1954,7 @@ class AsyncVirtualFileSystem(Kernel):
         if [(mount.path, id(mount.storage)) for mount in self.mounts()] != mounts_before:
             msg = "mount topology changed while inspecting open postures"
             raise RuntimeError(msg)
-        if self._catalogue is not catalogue:
+        if self._catalogue.descriptors() != catalogue.descriptors():
             msg = "tool catalogue changed while inspecting open postures"
             raise RuntimeError(msg)
         return found
@@ -3876,8 +3907,16 @@ class AsyncVirtualFileSystem(Kernel):
         ``exec`` depth are held as for a stored file. The run counts one in the depth of ``exec``,
         and through a session its verbs pass the session's guard.
 
+        A :term:`wasiverse word` (``/bin/jq``, ``/bin/awk``) is run by the same rules where the host downloaded
+        its program before the file system's first call. The program runs in place of a shell, over the caller's
+        files alone, each file call a verb of the caller's, and within the budgets of a line. One that ended by
+        itself is ``success`` whatever its status; a budget that ended it is ``budget_exhausted`` (137) and its
+        deadline ``timeout`` (124). Each save, rename and delete refused to it is a warning, since a program
+        may lose a save and exit 0; a file it could not open to write is told to the program alone.
+
         On any other mount that serves ``read`` and does not mask ``exec``, the kernel runs a stored
-        file in a new shell as the caller. Proofs run in order: the system actor is refused
+        file as the caller: in a new shell, or by the word of a program that its ``#!`` line names, such as
+        ``#!/usr/bin/env python3`` or ``#!/usr/bin/awk -f``. Proofs run in order: the system actor is refused
         ``invalid`` (2); ``arguments`` is refused ``invalid`` (2); words and an environment whose
         names and values together pass the 64 MiB a tool's input may hold, counted in UTF-8 bytes,
         are refused ``budget_exhausted`` (137) before they are copied; nested ``exec`` depth past
@@ -3885,7 +3924,10 @@ class AsyncVirtualFileSystem(Kernel):
         ``ExecStep``; the kernel reads the file as the caller with a bounded range (and a second read
         for ``bytes``-sourced bodies); the executable bit is required (``permission_denied``, 126);
         the body must fit ``source_bytes`` (``budget_exhausted``, 137); binaries and unsupported
-        ``#!`` interpreters are refused ``wrong_kind`` (126). A missing path or one below ``list``
+        ``#!`` interpreters are refused ``wrong_kind`` (126). A word that the ``#!`` line names is then
+        judged and run as ``exec`` of its own entry in ``/bin``, so the caller needs ``read`` there and its
+        policies are asked. It is handed the line's one option, the script's full path, then ``args``. A word hidden
+        from a named caller answers as an unsupported interpreter does. A missing path or one below ``list``
         answers ``not_found`` (127), a path at ``list`` answers ``permission_denied`` (126), an
         unnamed caller below ``read`` answers ``unauthenticated`` (126), and a directory answers
         ``wrong_kind`` (126). Where neither the catalogue nor a storage serves the path and the
@@ -4088,8 +4130,13 @@ class AsyncVirtualFileSystem(Kernel):
         env: Mapping[str, str] | None,
         authority: Authority | None,
         guard: SessionGuard | None,
+        interpreter_absent: ResultError | None = None,
     ) -> ExecStreams:
-        """Shared dispatch below the call-log wrapper for :meth:`exec` and :meth:`exec_streams`."""
+        """Shared dispatch below the call-log wrapper for :meth:`exec` and :meth:`exec_streams`.
+
+        *interpreter_absent* is given where the path is the entry of a word that a script's first line named: it is
+        the answer where that entry is not there for the caller, or is a stored file, which no first line runs.
+        """
         # The words and the environment are read once, so the storage is handed exactly what the gate judged.
         words = tuple(args) if isinstance(args, (tuple, list)) else args
         environment = dict(env) if isinstance(env, Mapping) else env
@@ -4124,6 +4171,12 @@ class AsyncVirtualFileSystem(Kernel):
                     (), run_of(refused("exec", classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL)))
                 )
             found = await self._bin_entry(root_mount, full, authority)
+            # The path of the refusal is not compared: beneath a hidden folder it names the folder.
+            if interpreter_absent is not None and (
+                found is None
+                or (isinstance(found, Run) and any(error.kind == ErrorKind.not_found for error in found.failures))
+            ):
+                return ExecStreams((), run_of(refused("exec", interpreter_absent)))
             if isinstance(found, Run):
                 return ExecStreams(writes_from_run(found), found)
             selected = found
@@ -4197,9 +4250,27 @@ class AsyncVirtualFileSystem(Kernel):
                     detail = f"exec depth exceeded the budget of {self._hop_budget_default}"
                     depth_error = classified(ErrorKind.budget_exhausted, word.face, detail=detail)
                     return ExecStreams((), run_of(refused("exec", depth_error)))
+                router = self if guard is None else guard
                 with exec_depth():
+                    if word.program is not None:
+                        if os.getpid() != self._programs_pid:
+                            elsewhere = self._programs_elsewhere(word.face)
+                            return ExecStreams(writes_from_run(elsewhere), elsewhere)
+                        return await run_program(
+                            word,
+                            word_args,
+                            router=router,
+                            windows=None if guard is None else self,
+                            who=who,
+                            lines=self._lines,
+                            left=self._left_tool_tasks,
+                            stdin=word_stdin,
+                            cwd=word_cwd,
+                            env=start_environment(router, who, word_env),
+                            python_image=self._python_image,
+                        )
                     return await run_script_streams(
-                        self if guard is None else guard,
+                        router,
                         _WORD_LINE,
                         who,
                         self._lines,
@@ -4303,6 +4374,19 @@ class AsyncVirtualFileSystem(Kernel):
         found = self._catalogue.entries.get(full[len(BIN_HEAD) + 1 :])
         return _tool_not_here(full, _NOT_IN_THIS_PROCESS) if found is None else found
 
+    def _programs_elsewhere(self, full: Path) -> Run:
+        """The refusal of a program in a process forked after the start, told to the host's log once.
+
+        No run is tried, since wasiverse's engine does not survive a fork.
+        """
+        if not self._programs_elsewhere_logged:
+            self._programs_elsewhere_logged = True
+            _log.error(
+                "programs cannot run in this process, which was forked after the file system's first call; "
+                "make that call in the worker"
+            )
+        return _tool_not_here(full, _NOT_IN_THIS_PROCESS)
+
     def _closed_run(self) -> Run | None:
         """The refusal an ``exec`` answers once ``close()`` has emptied the mount table, or ``None`` before that."""
         return None if self._mounts else run_of(refused("exec", closed_error()))
@@ -4321,7 +4405,10 @@ class AsyncVirtualFileSystem(Kernel):
         authority: Authority | None,
         guard: SessionGuard | None,
     ) -> ExecStreams:
-        """Run a stored script at *full* in a new shell as the caller, guarded by *guard* when set."""
+        """Run a stored script at *full* as the caller, guarded by *guard* when set.
+
+        It runs in a new shell, or by the word of a program that its first line names (:meth:`_exec_first_line`).
+        """
         who = caller_for(authority, self._default_authority, op="exec")
         if (refusal := line_refusal(who, self._lines, None)) is not None:
             return ExecStreams((), refusal.model_copy(update={"ops": ("exec",)}))
@@ -4340,7 +4427,7 @@ class AsyncVirtualFileSystem(Kernel):
         if admitted.answer is not None:
             return ExecStreams((), run_of(admitted.answer))
         with exec_depth():
-            return await run_stored_script_streams(
+            ran = await run_stored_script_streams(
                 self if guard is None else guard,
                 full,
                 authority=who,
@@ -4350,6 +4437,54 @@ class AsyncVirtualFileSystem(Kernel):
                 stdin=stdin,
                 env=environment,
             )
+        if isinstance(ran, ExecStreams):
+            return ran
+        return await self._exec_first_line(
+            ran,
+            full,
+            words=words,
+            stdin=stdin,
+            cwd=cwd,
+            environment=environment,
+            authority=authority,
+            guard=guard,
+        )
+
+    async def _exec_first_line(
+        self,
+        line: FirstLine,
+        script: Path,
+        *,
+        words: tuple[str, ...],
+        stdin: bytes | None,
+        cwd: Path,
+        environment: dict[str, str] | None,
+        authority: Authority | None,
+        guard: SessionGuard | None,
+    ) -> ExecStreams:
+        """Run *script* by the word *line* names, as one more ``exec`` of that word's entry, or refuse the line.
+
+        The entry's own right, policies, bounds and budgets then hold as they do where the caller names it. The word
+        is handed the line's option, the script's path and *words*, and reads the script itself.
+        """
+        await self._tools_ready()
+        word = self._catalogue.entries.get(line.word)
+        if not isinstance(word, ShippedWord) or word.program is None:
+            return ExecStreams((), run_of(refused("exec", line.absent)))
+        if line.misuse is not None:
+            return ExecStreams((), run_of(refused("exec", line.misuse)))
+        option = () if line.option is None else (line.option,)
+        return await self._exec_core(
+            str(word.face),
+            (*option, str(script), *words),
+            arguments=None,
+            stdin=stdin,
+            cwd=str(cwd),
+            env=environment,
+            authority=authority,
+            guard=guard,
+            interpreter_absent=line.absent,
+        )
 
     # -------------------------------------------------------------------
     # public methods — grants
@@ -6588,10 +6723,18 @@ class AsyncVirtualFileSystem(Kernel):
         still running returns at once, and the next start is waited on afresh.
         A start that failed is tried again for a new catalogue or after ``TOOLS_RETRY_SECONDS``.
         A root that keeps no tool entries, and a closed file system, start nothing.
+
+        The first start also reads which programs are downloaded, adds their words to the catalogue, and keeps
+        the answer for the file system's life. It is one short look at the program store on the event loop,
+        outside the wait above, so the store belongs on a local disk. The read starts wasiverse's engine, which
+        no process forked after it can use.
         """
         root = self._mounts.get(ROOT)
+        if root is None or not isinstance(root.storage, SupportsToolEntries):
+            return
+        self._programs_ready()
         catalogue = self._catalogue
-        if root is None or not isinstance(root.storage, SupportsToolEntries) or catalogue is self._tools_stored:
+        if catalogue is self._tools_stored:
             return
         failed = self._tools_failed
         if (
@@ -6613,6 +6756,19 @@ class AsyncVirtualFileSystem(Kernel):
         # A call cancelled in its wait never gets here, so only a wait that ran its length is recorded.
         if running:
             self._tools_overrun = start[1]
+
+    def _programs_ready(self) -> None:
+        """Read which programs are downloaded, once, and add the words they serve to the catalogue.
+
+        Nothing is awaited, so two first calls add the words once.
+        """
+        if self._downloaded_programs is not None:
+            return
+        self._downloaded_programs = downloaded_programs()
+        self._programs_pid = os.getpid()
+        words = served_words(self._downloaded_programs)
+        with self._tool_lock:
+            self._catalogue = self._catalogue.with_programs(words)
 
     async def _store_tools(self, root: Mount, storage: SupportsToolEntries, catalogue: Catalogue) -> None:
         """Write, as the system, the entries of *catalogue* that differ from what the root storage holds.

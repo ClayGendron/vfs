@@ -1,0 +1,11 @@
+wasiverse 0.1.0
+first shell line: 1476 ms, exit 0
+jq: first 31 ms, later median 20.7 ms (19.4 to 24.6), exit 0, out '1\n', errors 0
+awk: first 17 ms, later median 18.1 ms (17.3 to 19.8), exit 0, out '1\n', errors 0
+perl: first 65 ms, later median 55.4 ms (54.6 to 59.0), exit 0, out '1', errors 0
+node: first 31 ms, later median 30.8 ms (28.0 to 32.0), exit 0, out '1\n', errors 0
+sqlite3: first 57 ms, later median 54.3 ms (49.8 to 60.6), exit 0, out '1\n', errors 0
+python3 print(1): first 2017 ms, later median 592.1 ms (548.3 to 597.5), exit 0, out '1\n', errors 0
+python3 import pandas: first 575 ms, later median 580.3 ms (540.9 to 593.8), exit 0, out '1\n', errors 0
+four python3 at once: 1015 ms, exits [0, 0, 0, 0], longest gap of the event loop 130 ms
+a line of two words: 81 ms, '2\n'

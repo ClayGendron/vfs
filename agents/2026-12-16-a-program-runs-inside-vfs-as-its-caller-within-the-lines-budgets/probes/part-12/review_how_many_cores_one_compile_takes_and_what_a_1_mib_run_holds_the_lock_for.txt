@@ -1,0 +1,10 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+cores 4
+module size 596,809 bytes (0.57 MiB), 55,000 functions
+== A. one compile alone
+  wall 1.45 s, CPU 4.76 s, CPU/wall 3.28; longest gap of a ticking thread 6.3 ms
+== B. the same bytes again, cached
+  longest gap of a ticking thread 5.2 ms
+== C. four distinct compiles at once, one thread each
+  wall of all 5.24 s, CPU 19.63 s; each compile's wall 5.07, 5.20, 5.20, 5.23 s
+stats {'compiled': 5, 'loaded': 0, 'written': 0, 'snapshots_made': 0, 'snapshots_restored': 0, 'sessions_open': 0, 'tool_threads_running': 0}

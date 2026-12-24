@@ -1,0 +1,104 @@
+== a closed word, with the word `utils` served
+posture none at rev True
+posture none at rg True
+posture none at jq True
+$ rev /w/a.txt
+bash: line 1: rev: command not found; not a program in this shell
+[exit 127 ((127,),) ['vfs.unrecognized']]
+$ utils rev /w/a.txt
+cba
+[exit 0 ((0,),) []]
+$ sha256sum /w/a.txt
+bash: line 1: sha256sum: Permission denied
+[exit 126 ((126,),) ['vfs.permission_denied.policy']]
+$ utils sha256sum /w/a.txt
+edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18cb  /w/a.txt
+[exit 0 ((0,),) []]
+== the same with `utils` withheld
+before any call, posture none at rev: True
+$ rev /w/a.txt; utils rev /w/a.txt
+bash: line 1: rev: command not found; not a program in this shell
+bash: line 1: utils: command not found
+[exit 127 ((127,), (127,)) ['vfs.unrecognized']]
+$ rg -l abc /w; ripgrep -l abc /w
+/w/a.txt
+bash: line 1: rg: command not found; use grep -r, which searches a tree through the index
+[exit 0 ((127,), (0,)) ['vfs.unrecognized']]
+$ jq -n 1; jaq -n 1
+1
+bash: line 1: jq: command not found
+[exit 0 ((127,), (0,)) []]
+$ rg -l abc /w; ripgrep -l abc /w; jq -n 1; jaq -n 1
+bash: line 1: rg: command not found; use grep -r, which searches a tree through the index
+bash: line 1: ripgrep: command not found
+bash: line 1: jq: command not found
+bash: line 1: jaq: command not found
+[exit 127 ((127,), (127,), (127,), (127,)) ['vfs.unrecognized']]
+== rg and a pipe
+$ cd /w; echo zzz-piped | rg zz
+log:zzz
+[exit 0 ((0,), (0, 0)) []]
+$ cd /w; echo zzz-piped | rg zz -
+zzz-piped
+[exit 0 ((0,), (0, 0)) []]
+$ cd /w; echo zzz-piped | grep zz
+zzz-piped
+[exit 0 ((0,), (0, 0)) []]
+== a file beside the script
+$ cd /; perl /w/s.pl
+from M
+[exit 0 ((0,), (0,)) []]
+$ cd /; jq -n -f /w/m.jq
+"from h"
+[exit 0 ((0,), (0,)) []]
+== a working directory whose name wasiverse refuses
+/d:1 rev 125 True 'wasiverse: cannot enter working directory /d:1: Invalid argument\n' | cat 0
+/back\s rev 125 True 'wasiverse: cannot enter working directory /back\\s: Invalid argument\n' | cat 0
+/end. rev 125 True 'wasiverse: cannot enter working directory /end.: Invalid argument\n' | cat 0
+/aux rev 125 True 'wasiverse: cannot enter working directory /aux: Invalid argument\n' | cat 0
+== HOME of a caller with no home
+$ cd /; jq -n 'import "h" as h; h::go'
+"from /.jq"
+[exit 0 ((0,), (0,)) []]
+$ cd /; jq -n 'import "h" as h; h::go'
+Error: could not load file h: file not found
+  ╭─[<inline>]
+  │
+1 │ import "h" as h; h::go
+  ┆         ┬             
+  ┆         │             
+  ┆         ╰────────────── file not found
+──╯
+[exit 3 ((0,), (3,)) []]
+== the reads and listings refused in a run whose caller did nothing wrong
+ann rg [('read', '/etc/gitconfig', 'vfs.not_found')]
+ann ripgrep [('read', '/etc/gitconfig', 'vfs.not_found')]
+ann sqlite3 [('read', '/dev/urandom', 'vfs.not_found'), ('read', '/w/t.db', 'vfs.not_found'), ('read', '/w/t.db-journal', 'vfs.not_found')]
+no name rg [('read', '/etc/gitconfig', 'vfs.not_found')]
+no name ripgrep [('read', '/etc/gitconfig', 'vfs.not_found')]
+no name sqlite3 [('read', '/dev/urandom', 'vfs.not_found'), ('read', '/w/t.db-journal', 'vfs.not_found')]
+== what exec's own gate refuses
+a word with a NUL 2 ['vfs.invalid'] runs begun: 0
+a value with a NUL 2 ['vfs.invalid'] runs begun: 0
+an empty name 2 ['vfs.invalid'] runs begun: 0
+a name with = 2 ['vfs.invalid'] runs begun: 0
+a name with a NUL 2 ['vfs.invalid'] runs begun: 0
+== a root the system may not write, or that masks exec
+{'permissions': 'read'} entries of /bin: 0
+$ echo abc | tr a b; echo abc | rev
+bbc
+bash: line 1: rev: command not found; not a program in this shell
+[exit 127 ((0, 0), (0, 127)) ['vfs.unrecognized']]
+{'deny_ops': ('write',)} entries of /bin: 0
+$ echo abc | tr a b; echo abc | rev
+bbc
+bash: line 1: rev: command not found; not a program in this shell
+[exit 127 ((0, 0), (0, 127)) ['vfs.unrecognized']]
+{'deny_ops': ('exec',)} entries of /bin: 135
+$ echo abc | tr a b; echo abc | rev
+bbc
+bash: line 1: rev: Operation not supported
+[exit 126 ((0, 0), (0, 126)) ['vfs.unsupported']]
+== one line at a time, and a line behind one that runs a program
+   [stopped 'out of fuel', exit_code None, truncated ()]
+ended in this order: ["another caller's read", "the program's line", "another caller's line of cat"]

@@ -151,7 +151,8 @@ class Run(Outcome):
     ``exec`` of a tool or a storage that reports none."""
     fuel_used: int = 0
     """The instructions a ``cli`` line or a stored script run through ``exec`` executed inside the machine's
-    module, a function of the source and its replies. 0 for ``exec`` of a tool or a storage that reports none."""
+    module, a function of the source and its replies, and those of a program that ``exec`` ran and that ended by
+    itself. A line does not count its programs'. 0 for ``exec`` of a tool or a storage that reports none."""
 
     @field_validator("exit_code", "fuel_used", mode="before")
     @classmethod

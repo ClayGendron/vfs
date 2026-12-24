@@ -30,6 +30,13 @@ jobs:
           - { name: macos-x86_64, runner: macos-15-intel, target: x86_64, manylinux: "" }
           - { name: windows-x64, runner: windows-latest, target: x64, manylinux: "" }
     steps:
+      # Windows refuses a path over 260 characters unless git is told to use long ones,
+      # and a wheel built there holds the same bytes of each file as every other wheel.
+      - name: Keep line endings as they are stored, and allow a long path
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+
       - uses: actions/checkout@v6
 
       # --no-project keeps uv from syncing (and so building) the project before the check; the
@@ -118,7 +125,8 @@ jobs:
           path: dist/
 
       # Half of PyPI's 100 MB file cap; scripts/ci.sh runs the same gate at
-      # commit time. Every platform wheel must clear the budget before upload.
+      # commit time. Every platform wheel must clear the budget before upload,
+      # and none may hold a program's file, which a host downloads for itself.
       - name: Wheel size gate
         run: |
           budget=$((50 * 1024 * 1024))
@@ -128,6 +136,12 @@ jobs:
             echo "$(basename "$f"): $((size / 1024 / 1024)) MB"
             if [ "$size" -gt "$budget" ]; then
               echo "::error::$(basename "$f") exceeds the 50 MB wheel budget"
+              status=1
+            fi
+            held=$(uv run --no-project python -c \
+              'import sys, zipfile; print("\n".join(zipfile.ZipFile(sys.argv[1]).namelist()))' "$f")
+            if grep -E '\.c?wasm$' <<< "$held"; then
+              echo "::error::$(basename "$f") holds a program's file"
               status=1
             fi
           done

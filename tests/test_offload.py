@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 import threading
+import weakref
 from concurrent.futures import Executor, ThreadPoolExecutor
 from time import monotonic
 from typing import TYPE_CHECKING, Any
@@ -23,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from tests.support.base_doubles import DictStorageFS
+from tests.support.cancelled_callers import collect_what_a_closed_loop_left
 from tests.support.database_helpers import _url
 from tests.support.loop_ticks import LoopTicker
 from vfs import deadline as deadline_module
@@ -32,6 +34,7 @@ from vfs.deadline import Deadline
 from vfs.models import MEASURE_OFFLOAD_BYTES, Entry
 from vfs.offload import (
     OFFLOAD_WORKERS,
+    ToolPlaces,
     VerifyOffload,
     at_the_wall,
     judge_rows,
@@ -933,10 +936,14 @@ parent_pool = offload.offload_pool()
 assert parent_pool.submit(thread_name).result(timeout=30).startswith("vfs-offload")
 parent_shell = offload.shell_pool()
 assert parent_shell.submit(thread_name).result(timeout=30).startswith("vfs-shell")
+programs = offload.ProgramThreads(1)
+lent = programs.lent()
+parent_programs = lent.__enter__()
+assert parent_programs.submit(thread_name).result(timeout=30).startswith("vfs-program")
 held, release = threading.Event(), threading.Event()
 
 def hold():
-    with offload._lock:
+    with offload._lock, programs.lock:
         held.set()
         release.wait(30)
 
@@ -947,30 +954,199 @@ pid = os.fork()
 if pid == 0:
     code = 3
     try:
-        if offload._pool is not None or offload._shell_pool is not None or offload._lock.locked():
+        kept = (offload._pool, offload._shell_pool, programs._pool)
+        if any(pool is not None for pool in kept) or offload._lock.locked() or not programs.lock.acquire(False):
             code = 1
         else:
             child_pool, child_shell = offload.offload_pool(), offload.shell_pool()
             name = child_pool.submit(thread_name).result(timeout=30)
             shell_name = child_shell.submit(thread_name).result(timeout=30)
+            programs.lock.release()
+            lent.__exit__(None, None, None)
+            with programs.lent() as child_programs:
+                program_name = child_programs.submit(thread_name).result(timeout=30)
+            programs.close()
             fresh = child_pool is not parent_pool and child_shell is not parent_shell
-            code = 0 if fresh and name.startswith("vfs-offload") and shell_name.startswith("vfs-shell") else 2
+            fresh = fresh and child_programs is not parent_programs and programs._pool is None
+            names = zip((name, shell_name, program_name), ("vfs-offload", "vfs-shell", "vfs-program"))
+            code = 0 if fresh and all(made.startswith(prefix) for made, prefix in names) else 2
     finally:
         os._exit(code)
 release.set()
 holder.join()
 _, status = os.waitpid(pid, 0)
 kept = offload.offload_pool() is parent_pool and offload.shell_pool() is parent_shell
+kept = kept and programs._pool is parent_programs
 print(json.dumps({"child_exit": os.waitstatus_to_exitcode(status), "parent_kept_its_pool": kept}))
 """
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="the platform has no fork to guard")
 def test_a_forked_child_mints_its_own_pool() -> None:
-    """Guards: the fork hook removed, or one that keeps an inherited executor (the shell's too) or the lock."""
+    """Guards: the fork hook removed, or one that keeps an inherited executor (the shell's and the programs' too),
+    a lock, or a run of the parent's that would hold the child's program threads open past its close."""
     run = subprocess.run([sys.executable, "-c", _FORK_SCRIPT], capture_output=True, text=True, check=False, timeout=120)
     assert run.returncode == 0, run.stderr[-800:]
     assert json.loads(run.stdout) == {"child_exit": 0, "parent_kept_its_pool": True}
+
+
+# ---------------------------------------------------------------------------
+# A place held by a task
+# ---------------------------------------------------------------------------
+
+
+async def _holding(places: ToolPlaces) -> asyncio.Task[Any]:
+    """A place of *places* held by a task that never ends by itself."""
+    assert await places.acquire(Deadline.never()) is places
+    task = asyncio.create_task(asyncio.Event().wait())
+    places.release_when_done(task)
+    await asyncio.sleep(0)
+    return task
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+def test_a_place_held_on_a_closed_loop_is_given_back_at_the_next_acquire() -> None:
+    """Guards a place lost for ever to a task whose loop was closed by hand, whose callback never runs."""
+    places = ToolPlaces(1)
+    loop = asyncio.new_event_loop()
+    task = loop.run_until_complete(_holding(places))
+    loop.close()
+    assert (places.held_count, task.done()) == (1, False)
+
+    async def again() -> int:
+        assert await places.acquire(Deadline(at=-1.0)) is places
+        return places.held_count
+
+    assert asyncio.run(again()) == 1
+    places.release()
+    assert places.held_count == 0
+    left = weakref.ref(task)
+    del task, loop
+    collect_what_a_closed_loop_left()
+    assert left() is None
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+def test_a_place_given_back_as_its_task_ends_is_given_back_once() -> None:
+    """Guards a second place given back where both the sweep and the task's own callback meet one task."""
+    places = ToolPlaces(3)
+
+    async def two_held() -> asyncio.Task[Any]:
+        assert await places.acquire(Deadline.never()) is places
+        return await _holding(places)
+
+    async def ended(task: asyncio.Task[Any]) -> None:
+        task.cancel()
+        await asyncio.wait({task})
+        await asyncio.sleep(0)
+
+    loop = asyncio.new_event_loop()
+    called_back = loop.run_until_complete(two_held())
+    loop.run_until_complete(ended(called_back))
+    loop.close()
+    places._reclaim_stranded()
+    assert places.held_count == 1
+
+    loop = asyncio.new_event_loop()
+    swept = loop.run_until_complete(_holding(places))
+    loop.close()
+    places._reclaim_stranded()
+    places._task_ended(swept)
+    assert places.held_count == 1
+    left = weakref.ref(swept)
+    del swept, called_back, loop
+    collect_what_a_closed_loop_left()
+    assert left() is None
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+def test_a_place_taken_back_from_a_closed_loop_goes_to_the_waiter_in_front() -> None:
+    """Guards a place only counted as free, which a newcomer then takes before the caller already waiting."""
+    places = ToolPlaces(1)
+    loop = asyncio.new_event_loop()
+    held = loop.run_until_complete(_holding(places))
+
+    async def in_turn() -> None:
+        waiting = asyncio.create_task(places.acquire(Deadline.never()))
+        await asyncio.sleep(0)
+        assert places.waiting_count == 1
+        loop.close()
+        assert await places.acquire(Deadline(at=-1.0)) is None
+        assert await waiting is places
+
+    asyncio.run(in_turn())
+    assert (places.held_count, held.done()) == (1, False)
+    left = weakref.ref(held)
+    del held
+    collect_what_a_closed_loop_left()
+    assert left() is None
+
+
+async def _wait_for_of_python_3_11(future: asyncio.Future[Any], timeout: float) -> Any:
+    """``asyncio.wait_for`` as 3.11 has it: a cancel that finds the wait already answered is dropped."""
+    try:
+        await asyncio.wait({future}, timeout=timeout)
+    except asyncio.CancelledError:
+        if not future.done():
+            raise
+    return future.result()
+
+
+@pytest.mark.parametrize("deadline", [Deadline.after(3_600), Deadline.never()], ids=["bounded", "never"])
+async def test_a_cancel_that_lands_as_a_place_is_handed_over_is_raised(
+    deadline: Deadline, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a cancelled caller that is given a place and goes on, whichever turn of the loop its cancel lands in."""
+    monkeypatch.setattr(asyncio, "wait_for", _wait_for_of_python_3_11)
+    for turns in range(8):
+        places = ToolPlaces(1)
+        assert await places.acquire(Deadline.never()) is places
+        waiting = asyncio.create_task(places.acquire(deadline))
+        await asyncio.sleep(0)
+        places.release()
+        for _ in range(turns):
+            await asyncio.sleep(0)
+        asked = waiting.cancel()
+        await asyncio.wait({waiting})
+        assert (waiting.cancelled(), places.held_count) == (asked, 0 if asked else 1), turns
+
+
+# A child forks while a task of its parent holds a place, and exits 1 if it inherited either.
+_FORK_PLACES_SCRIPT = """
+import asyncio, os
+from vfs.deadline import Deadline
+from vfs.offload import ToolPlaces
+
+places = ToolPlaces(2)
+
+async def main():
+    assert await places.acquire(Deadline.never()) is places
+    task = asyncio.create_task(asyncio.Event().wait())
+    places.release_when_done(task)
+    await asyncio.sleep(0)
+    pid = os.fork()
+    if pid == 0:
+        clean = places.held_count == 0 and not places._tasks
+        os._exit(0 if clean else 1)
+    _, status = os.waitpid(pid, 0)
+    assert places.held_count == 1
+    task.cancel()
+    await asyncio.wait({task})
+    await asyncio.sleep(0)
+    assert places.held_count == 0
+    raise SystemExit(os.waitstatus_to_exitcode(status))
+
+asyncio.run(main())
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="the platform has no fork to guard")
+def test_a_forked_child_holds_no_task_of_its_parents() -> None:
+    """Guards a child that gives back, for a task of its parent's, a place it never held."""
+    run = subprocess.run(
+        [sys.executable, "-c", _FORK_PLACES_SCRIPT], capture_output=True, text=True, check=False, timeout=120
+    )
+    assert run.returncode == 0, run.stderr[-800:]
 
 
 class TestOffloadedPerCall:

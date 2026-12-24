@@ -1,0 +1,12 @@
+1 processors, 1 compiles. The small program alone: exit 0 in 0.00 s
+  the small program cancelled at 1.20 s: its task ended at 1.80 s
+  compile 0 ended at 1.80 s
+  the small program with 1 s: exit 0, stopped None, answered at 1.80 s
+2 processors, 1 compiles. The small program alone: exit 0 in 0.00 s
+  the small program with 1 s: exit 0, stopped None, answered at 0.36 s
+  compile 0 ended at 1.94 s
+2 processors, 2 compiles. The small program alone: exit 0 in 0.00 s
+  the small program cancelled at 1.20 s: its task ended at 3.11 s
+  compile 0 ended at 3.11 s
+  the small program with 1 s: exit 0, stopped None, answered at 3.11 s
+  compile 1 ended at 3.12 s

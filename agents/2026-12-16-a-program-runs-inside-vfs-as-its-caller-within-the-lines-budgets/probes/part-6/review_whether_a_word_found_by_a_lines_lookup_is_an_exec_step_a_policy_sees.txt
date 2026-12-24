@@ -1,0 +1,5 @@
+direct exec as alice: 126 ['vfs.permission_denied.policy'] ''
+typed in a line as alice: 126 ['vfs.permission_denied.policy'] ''
+direct exec as bob: 0 [] 'ran\n'
+typed in a line as bob: 0 [] 'ran\n'
+exec steps the policy saw: 4

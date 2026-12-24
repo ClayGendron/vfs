@@ -4,10 +4,15 @@ A stored file is validated in strict order — executable bit, source budget,
 body kind, and ``#!`` line — so an unexecutable file always answers
 ``permission_denied`` (126) regardless of size, and an oversized binary or
 script answers ``budget_exhausted`` (137) before decoding.
+
+A ``#!`` line that names another program than the shell is answered as a
+:class:`FirstLine`: the name, and the refusals the file system gives where no
+word of that name is served, or where the line may not start it so.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from vfs.results import ErrorKind, ResultError, classified
@@ -29,6 +34,9 @@ SCRIPT_TEXT_COLUMNS: Final[frozenset[str]] = frozenset({"content", "executable",
 SCRIPT_BYTES_COLUMNS: Final[frozenset[str]] = frozenset({"data", "executable", "source", "size_bytes"})
 """Columns requested on the second ranged read when a stored file's source is ``bytes``."""
 
+FIRST_LINE_BYTES: Final = 253
+"""Most bytes after ``#!`` in a line that names a program's word: Linux cuts a longer one without saying so."""
+
 _NO_BODY_DETAIL: Final = "cannot execute: the storage returned no body"
 _NO_BIT_DETAIL: Final = "the file does not carry the executable bit"
 _BINARY_DETAIL: Final = "cannot execute binary file: Exec format error"
@@ -38,13 +46,33 @@ _FURTHER_WORD_DETAIL: Final = (
     "bad interpreter: a word after the shell's name on the #! line is not taken; "
     "set the option with set on the next line"
 )
+_LONG_LINE_DETAIL: Final = f"bad interpreter: the #! line is longer than {FIRST_LINE_BYTES} bytes"
+_CARRIAGE_RETURN_DETAIL: Final = (
+    "bad interpreter: the #! line ends in a carriage return; save the script with Unix line ends"
+)
+_OTHER_BLANK_DETAIL: Final = "bad interpreter: the #! line ends in a blank that is no space or tab"
 _SHELL_NAMES: Final[frozenset[str]] = frozenset({"bash", "sh"})
 _INTERPRETER_LIMIT: Final = 127
+_BLANKS: Final = " \t"
 
 
 # ---------------------------------------------------------------------------
 # Reading and checking stored scripts
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class FirstLine:
+    """What a script's ``#!`` line names where that is not the shell, for the file system to look up."""
+
+    word: str
+    """The name to look for, which may be one that no word can have."""
+    option: str | None
+    """The rest of the line after an interpreter's path, as one word, never split."""
+    absent: ResultError
+    """The answer where no word of that name runs a program for the caller."""
+    misuse: ResultError | None
+    """The answer where one does and the line may not start it so."""
 
 
 def script_read_range(source_bytes: int) -> tuple[int, int]:
@@ -60,13 +88,18 @@ async def read_stored_script(
     authority: Authority,
     require_executable: bool = True,
     check_shebang: bool = True,
-) -> str | list[ResultError]:
-    """Fetch and validate a stored script at *path* in one (or two for bytes) bounded ``read`` calls."""
+) -> str | FirstLine | list[ResultError]:
+    """Fetch and validate a stored script at *path* in one (or two for bytes) bounded ``read`` calls.
+
+    The answer is the text the shell runs, a :class:`FirstLine` for a script its first line gives to another
+    program, whose text is dropped, or the errors that stopped the read. ``check_shebang=False`` reads no first
+    line, so it answers no :class:`FirstLine`.
+    """
     byte_range = script_read_range(source_bytes)
     first = await _fetch_script_row(router, path, SCRIPT_TEXT_COLUMNS, byte_range, authority)
     if isinstance(first, list):
         return first
-    checked: str | _NeedBytes | ResultError = _check_first_row(
+    checked: str | FirstLine | _NeedBytes | ResultError = _check_first_row(
         first,
         path=path,
         source_bytes=source_bytes,
@@ -137,7 +170,7 @@ def _check_first_row(
     source_bytes: int,
     require_executable: bool,
     check_shebang: bool,
-) -> str | _NeedBytes | ResultError:
+) -> str | FirstLine | _NeedBytes | ResultError:
     """Validate the first (text-projected) ``EntryRow``; return ``_NEED_BYTES`` for ``bytes``-sourced rows."""
     if (
         refusal := _check_bit_and_size(row, path=path, source_bytes=source_bytes, require_executable=require_executable)
@@ -163,7 +196,7 @@ def _check_bytes_row(
     source_bytes: int,
     require_executable: bool,
     check_shebang: bool,
-) -> str | ResultError:
+) -> str | FirstLine | ResultError:
     """Validate the second (bytes-projected) ``EntryRow`` and decode UTF-8 text."""
     if (
         refusal := _check_bit_and_size(row, path=path, source_bytes=source_bytes, require_executable=require_executable)
@@ -188,11 +221,11 @@ def _check_bytes_row(
     return _finish_script_text(text, path, check_shebang=check_shebang)
 
 
-def _finish_script_text(text: str, path: Path, *, check_shebang: bool) -> str | ResultError:
-    """Drop at most one leading BOM and optionally validate any ``#!`` line."""
+def _finish_script_text(text: str, path: Path, *, check_shebang: bool) -> str | FirstLine | ResultError:
+    """Drop at most one leading BOM and optionally read any ``#!`` line."""
     text = text.removeprefix("\ufeff")
-    if check_shebang and (refusal := _check_shebang(text, path)) is not None:
-        return refusal
+    if check_shebang and (named := _check_shebang(text, path)) is not None:
+        return named
     return text
 
 
@@ -206,8 +239,8 @@ def _too_long(path: Path, source_bytes: int) -> ResultError:
     )
 
 
-def _check_shebang(text: str, path: Path) -> ResultError | None:
-    """Validate an optional leading ``#!`` line; return ``None`` if the shell may run *text*."""
+def _check_shebang(text: str, path: Path) -> FirstLine | ResultError | None:
+    """Read an optional leading ``#!`` line; return ``None`` if the shell may run *text*."""
     if not text.startswith("#!"):
         return None
     after = text[2:]
@@ -237,14 +270,50 @@ def _check_shebang(text: str, path: Path) -> ResultError | None:
             if not passed and len(tail) == 1:
                 return None
             return classified(ErrorKind.wrong_kind, path, detail=_FURTHER_WORD_DETAIL)
-        return _bad_interpreter(path, tail[0])
-    return _bad_interpreter(path, first)
+        misuse = _env_misuse(path, tail[0]) if passed or len(tail) > 1 else None
+        return _first_line(path, first_line, tail[0], word=tail[0], option=None, misuse=misuse)
+    option = first_line.strip(_BLANKS)[len(first) :].strip(_BLANKS)
+    misuse = _blank_misuse(path, option) if option != option.rstrip() else None
+    return _first_line(path, first_line, first, word=last, option=option or None, misuse=misuse)
+
+
+def _first_line(
+    path: Path, line: str, interpreter: str, *, word: str, option: str | None, misuse: ResultError | None
+) -> FirstLine:
+    """The :class:`FirstLine` of *line*, whose length is judged before any other *misuse* of it."""
+    if len(line.encode("utf-8", errors="surrogatepass")) > FIRST_LINE_BYTES:
+        misuse = classified(ErrorKind.wrong_kind, path, detail=_LONG_LINE_DETAIL)
+    return FirstLine(word, option, _bad_interpreter(path, interpreter), misuse)
+
+
+def _blank_misuse(path: Path, option: str) -> ResultError:
+    """The refusal of an *option* that ends in a blank which is no space or tab, a carriage return among them.
+
+    A path drops the blanks at the end of a name, so ``awk -f`` and one of them would open the working directory as
+    its program, read nothing and exit 0.
+    """
+    detail = _CARRIAGE_RETURN_DETAIL if option.endswith("\r") else _OTHER_BLANK_DETAIL
+    return classified(ErrorKind.wrong_kind, path, detail=detail)
+
+
+def _env_misuse(path: Path, word: str) -> ResultError:
+    """The refusal of an ``env`` line that holds more than *word*, naming the line to write instead."""
+    detail = (
+        "bad interpreter: env is taken here with the program's name alone; "
+        f"for an option write #!/usr/bin/{_shown(word)} <option>"
+    )
+    return classified(ErrorKind.wrong_kind, path, detail=detail)
 
 
 def _bad_interpreter(path: Path, interpreter: str) -> ResultError:
-    """Format the ``bad interpreter`` refusal with *interpreter* bounded to 127 UTF-8 bytes and escaped."""
-    shown = shown_text(_cut_utf8_bytes(interpreter, _INTERPRETER_LIMIT))
-    return classified(ErrorKind.wrong_kind, path, detail=f"{shown}: bad interpreter: No such file or directory")
+    """Format the ``bad interpreter`` refusal of *interpreter*."""
+    detail = f"{_shown(interpreter)}: bad interpreter: No such file or directory"
+    return classified(ErrorKind.wrong_kind, path, detail=detail)
+
+
+def _shown(interpreter: str) -> str:
+    """*interpreter* bounded to 127 UTF-8 bytes and escaped."""
+    return shown_text(_cut_utf8_bytes(interpreter, _INTERPRETER_LIMIT))
 
 
 def _cut_utf8_bytes(text: str, limit: int) -> str:

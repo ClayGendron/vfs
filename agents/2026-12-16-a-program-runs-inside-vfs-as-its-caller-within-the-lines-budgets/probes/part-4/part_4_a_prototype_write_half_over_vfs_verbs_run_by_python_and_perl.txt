@@ -1,0 +1,58 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+--- read, then rewrite: no other change
+    exit 0 trapped None stdout ''
+    verb calls {'read': 2, 'write': 1}; on /work: [('read', '/work/a.txt'), ('read', '/work/a.txt'), ('write', '/work/a.txt')]
+    store: /work/a.txt: v2 text 'ALPHA\n'
+--- read, another caller rewrites between the program's write and its close
+    exit 0 trapped None stdout 'close 72\n'
+    verb calls {'read': 2, 'write': 1}; on /work: [('read', '/work/a.txt'), ('read', '/work/a.txt'), ('write', '/work/a.txt')]
+    store: /work/a.txt: v3 text 'bob was here\n'
+--- three files, the third refused at its close
+    exit 1 trapped None stdout '/readonly/three.txt 2\n'
+    verb calls {'read': 3, 'write': 3}; on /work: [('read', '/work/one.txt'), ('write', '/work/one.txt'), ('read', '/work/two.txt'), ('write', '/work/two.txt'), ('write', '/readonly/three.txt')]
+    store: /work/one.txt: v1 text '/work/one.txt'; /work/two.txt: v1 text '/work/two.txt'; /readonly/three.txt: absent
+--- a closed file, then an open one, then out of fuel
+    exit None trapped 'out of fuel' stdout ''
+    verb calls {'read': 2, 'write': 1}; on /work: [('read', '/work/kept.txt'), ('write', '/work/kept.txt'), ('read', '/work/lost.txt')]
+    store: /work/kept.txt: v1 text 'kept'; /work/lost.txt: absent
+--- an open file, then exit 3
+    exit 3 trapped None stdout ''
+    verb calls {'read': 1, 'write': 1}; on /work: [('read', '/work/exit3.txt'), ('write', '/work/exit3.txt')]
+    store: /work/exit3.txt: v1 text 'x'
+--- open to write and close with nothing written
+    exit 0 trapped None stdout ''
+    verb calls {'read': 1, 'write': 1}; on /work: [('read', '/work/empty.txt'), ('write', '/work/empty.txt')]
+    store: /work/empty.txt: v1 text ''
+--- bytes that are not UTF-8, and UTF-8 bytes
+    exit 0 trapped None stdout ''
+    verb calls {'read': 2, 'write': 2}; on /work: [('read', '/work/b.bin'), ('write', '/work/b.bin'), ('read', '/work/u.txt'), ('write', '/work/u.txt')]
+    store: /work/b.bin: v1 bytes b'\xff\x00'; /work/u.txt: v1 text 'héllo'
+--- write, flush, then stat and read back before the close
+    exit 0 trapped None stdout '3 abc\n'
+    verb calls {'read': 1, 'write': 1}; on /work: [('read', '/work/p.txt'), ('write', '/work/p.txt')]
+--- two handles on one path
+    exit 0 trapped None stdout "b'21b was here\\n'\n"
+    verb calls {'read': 2, 'write': 1}; on /work: [('read', '/work/a.txt'), ('write', '/work/a.txt'), ('read', '/work/a.txt')]
+    store: /work/a.txt: v4 text '21b was here\n'
+--- fsync writes once, the close again
+    exit 0 trapped None stdout ''
+    verb calls {'read': 1, 'write': 2}; on /work: [('read', '/work/s.txt'), ('write', '/work/s.txt'), ('write', '/work/s.txt')]
+    store: /work/s.txt: v2 text 'onetwo'
+--- exclusive create of an existing file
+    exit 0 trapped None stdout 'x 20\n'
+    verb calls {'read': 1}; on /work: [('read', '/work/a.txt')]
+--- rmdir of a non-empty directory, rename across mounts is not tried here, rename onto a file
+    exit 0 trapped None stdout 'rmdir 55\n'
+    verb calls {'mkdir': 1, 'read': 1, 'write': 1, 'delete': 1, 'move': 1}; on /work: [('mkdir', '/work/d'), ('read', '/work/d/f'), ('write', '/work/d/f'), ('delete', '/work/d'), ('move', '/work/d/f -> /work/one.txt')]
+    store: /work/one.txt: v2 text 'f'; /work/d/f: absent
+--- utime
+    exit 0 trapped None stdout 'utime ok\n'
+    verb calls {'set_times request': 1}; on /work: [('set_times request', "['atim', 'follow_symlinks', 'handle', 'kind', 'mount_id', 'mtim', 'op', 'path']")]
+--- 1,000 new files
+    exit 0 trapped None stdout ''
+    verb calls {'read': 1000, 'write': 1000}; on /work: [('read', '/work/many0.txt'), ('write', '/work/many0.txt'), ('read', '/work/many1.txt'), ('write', '/work/many1.txt'), ('read', '/work/many2.txt'), ('write', '/work/many2.txt'), ('read', '/work/many3.txt'), ('write', '/work/many3.txt'), ('read', '/work/many4.txt'), ('write', '/work/many4.txt'), ('read', '/work/many5.txt'), ('write', '/work/many5.txt')] ...
+    1,000 new files: 2000 verb calls
+--- perl -pi, in place
+    exit 0 trapped None stdout ''
+    verb calls {'stat': 3, 'read': 2, 'write': 1, 'move': 1}; on /work: [('stat', '/work/one.txt'), ('read', '/work/one.txt'), ('read', '/work/XXxRAUV2'), ('write', '/work/XXxRAUV2'), ('move', '/work/XXxRAUV2 -> /work/one.txt')]
+    store: /work/one.txt: v2 text 'f'

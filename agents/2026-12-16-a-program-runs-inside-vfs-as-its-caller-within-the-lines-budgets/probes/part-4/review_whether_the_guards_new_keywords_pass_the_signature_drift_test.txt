@@ -1,0 +1,3 @@
+write: today passes True; with ('if_vid',): guard == kernel without preconditions False; AsyncSession == guard without authority False
+delete: today passes True; with ('if_vid',): guard == kernel without preconditions False; AsyncSession == guard without authority False
+move: today passes True; with ('if_vid', 'if_dest_vid'): guard == kernel without preconditions False; AsyncSession == guard without authority False

@@ -182,6 +182,7 @@ def test_checked_stdio_options_carry_the_store_and_the_caller() -> None:
         URL,
         (URL, None, None, "read_write"),
         StdioServeOptions(authority=authority, tools=frozenset({"read", "ls"}), allow_open=True),
+        None,
     )
 
 
@@ -189,7 +190,7 @@ def test_checked_http_options_name_the_key_files_and_read_none(tmp_path: FsPath)
     """The key files are named, with their syntax checked; reading one is the serve command's work."""
     missing = str(tmp_path / "missing.pem")
     keyed = ["--issuer", " i ", "--audience", "a", "--public-key", f"k1={missing}"]
-    options = _parsed(*HTTP[1:], *keyed, "--port", "0", "--tools", "cli")
+    options = _parsed(*HTTP[1:], *keyed, "--port", "0", "--tools", "cli", "--python-image", "/srv/python.image")
     assert options == (
         URL,
         (URL, None, None, "read_write"),
@@ -204,6 +205,7 @@ def test_checked_http_options_name_the_key_files_and_read_none(tmp_path: FsPath)
             allow_open=False,
             allow_anonymous=False,
         ),
+        "/srv/python.image",
     )
 
 

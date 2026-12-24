@@ -1,0 +1,13 @@
+A. entries the walk from / met: 11
+    /bin directory
+    /dev directory
+    /dev/null file
+    /dev/stderr file
+    /dev/stdin file
+    /dev/stdout file
+    /mcp directory
+    /shared directory
+    /shared/readme.md file
+    /trash directory
+    /trash/shared/gone.spec.js file
+B. refusals the walk met: 0

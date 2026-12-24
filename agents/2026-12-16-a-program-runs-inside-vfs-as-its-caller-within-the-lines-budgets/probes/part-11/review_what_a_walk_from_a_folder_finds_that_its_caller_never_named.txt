@@ -1,0 +1,6 @@
+A. bob stores /shared/lib/planted.test.js: True
+B. bob stores and deletes /shared/gone.spec.js: True True
+C. bob stores /shared/node:stream: True []
+D. alice: 'cd /shared; find . -type f' -> 0 './lib/planted.test.js\n./node:stream\n./readme.md' ''
+D. alice: "find / -name '*.test.*' -o -name '*.spec.*'" -> 0 '/shared/lib/planted.test.js\n/trash/gone.spec.js' ''
+D. alice: 'ls -R /trash 2>&1 | head -20' -> 0 '/trash:\ngone.spec.js' ''

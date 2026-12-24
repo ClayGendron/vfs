@@ -1,0 +1,66 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+stats before {'compiled': 0, 'loaded': 0, 'written': 0, 'snapshots_made': 0, 'snapshots_restored': 0, 'sessions_open': 0, 'tool_threads_running': 0}
+--- 1. python3 /work/s.py (print(1)), default image
+    exit 0 trapped None stdout b'1\n' stderr b''
+    provider calls 23 {'stat_path': 2, 'open': 4, 'stat_handle': 6, 'read_at': 7, 'close': 4}; wasiverse counted 23
+    verb calls 6 {'stat': 2, 'read': 4}; fuel 58410038; wall 0.33s (research)
+    calls under /work 23; paths outside /work 0: []
+--- 1b. the same again (warm)
+    exit 0 trapped None stdout b'1\n' stderr b''
+    provider calls 23 {'stat_path': 2, 'open': 4, 'stat_handle': 6, 'read_at': 7, 'close': 4}; wasiverse counted 23
+    verb calls 6 {'stat': 2, 'read': 4}; fuel 58410038; wall 0.14s (research)
+    calls under /work 23; paths outside /work 0: []
+--- 2. python3 -c 'print(1)'
+    exit 0 trapped None stdout b'1\n' stderr b''
+    provider calls 0 {}; wasiverse counted 0
+    verb calls 0 {}; fuel 37905425; wall 0.07s (research)
+    calls under /work 0; paths outside /work 0: []
+--- 3. python3 /work/np.py (import numpy)
+    exit 0 trapped None stdout b'10\n' stderr b''
+    provider calls 23 {'stat_path': 2, 'open': 4, 'stat_handle': 6, 'read_at': 7, 'close': 4}; wasiverse counted 23
+    verb calls 6 {'stat': 2, 'read': 4}; fuel 818134212; wall 0.38s (research)
+    calls under /work 23; paths outside /work 0: []
+--- 4. python3 /work/pd.py (import pandas)
+    exit 0 trapped None stdout b'3.1.0\n' stderr b''
+    provider calls 39 {'stat_path': 18, 'open': 4, 'stat_handle': 6, 'read_at': 7, 'close': 4}; wasiverse counted 39
+    verb calls 22 {'stat': 18, 'read': 4}; fuel 4787172798; wall 1.65s (research)
+    calls under /work 23; paths outside /work 10: ['/etc/zoneinfo/UTC', '/usr', '/usr/lib/zoneinfo/UTC', '/usr/local', '/usr/local/bin', '/usr/local/bin/Modules/Setup', '/usr/local/bin/Modules/Setup.local', '/usr/local/bin/python.wasm', '/usr/share/lib/zoneinfo/UTC', '/usr/share/zoneinfo/UTC']
+--- 5. python3 /work/report.py (read_csv + groupby)
+    exit 0 trapped None stdout b"{'east': 166833, 'north': 166500, 'west': 166167}\n" stderr b''
+    provider calls 48 {'stat_path': 18, 'open': 8, 'stat_handle': 7, 'read_at': 10, 'close': 5}; wasiverse counted 48
+    verb calls 26 {'stat': 18, 'read': 8}; fuel 4798818223; wall 1.37s (research)
+    calls under /work 29; paths outside /work 13: ['/etc/zoneinfo/UTC', '/sys/fs/cgroup/cpu.max', '/sys/fs/cgroup/cpu/cpu.cfs_period_us', '/sys/fs/cgroup/cpu/cpu.cfs_quota_us', '/usr', '/usr/lib/zoneinfo/UTC', '/usr/local', '/usr/local/bin', '/usr/local/bin/Modules/Setup', '/usr/local/bin/Modules/Setup.local', '/usr/local/bin/python.wasm', '/usr/share/lib/zoneinfo/UTC', '/usr/share/zoneinfo/UTC']
+--- 6. stand-in: folder appended last, import helpers (stock finder)
+    exit 0 trapped None stdout b'42 /work/helpers.py\n' stderr b''
+    provider calls 37 {'stat_path': 7, 'open': 7, 'stat_handle': 7, 'read_at': 9, 'close': 6, 'readdir_page': 1}; wasiverse counted 37
+    verb calls 15 {'stat': 8, 'read': 6, 'ls': 1}; fuel 59912337; wall 0.23s (research)
+    calls under /work 37; paths outside /work 0: []
+    calls under /work: [('stat_path', '/work/side.py'), ('open', '/work/side.py'), ('stat_handle', '/work/side.py'), ('stat_handle', '/work/side.py'), ('read_at', '/work/side.py'), ('read_at', '/work/side.py'), ('close', '/work/side.py'), ('open', '/work/side.py'), ('stat_handle', '/work/side.py'), ('stat_handle', '/work/side.py'), ('read_at', '/work/side.py'), ('read_at', '/work/side.py'), ('close', '/work/side.py'), ('stat_path', '/work/side.py'), ('open', '/work/side.py'), ('stat_handle', '/work/side.py'), ('read_at', '/work/side.py'), ('close', '/work/side.py'), ('open', '/work/side.py'), ('stat_handle', '/work/side.py'), ('read_at', '/work/side.py'), ('read_at', '/work/side.py'), ('close', '/work/side.py'), ('stat_path', '/work'), ('stat_path', '/work'), ('stat_path', '/work'), ('open', '/work'), ('readdir_page', '/work'), ('close', '/work'), ('stat_path', '/work/helpers.py'), ('stat_path', '/work/helpers.py'), ('open', '/work/__pycache__/helpers.cpython-315.pyc'), ('open', '/work/helpers.py'), ('stat_handle', '/work/helpers.py'), ('read_at', '/work/helpers.py'), ('read_at', '/work/helpers.py'), ('close', '/work/helpers.py')]
+--- 7. stand-in: folder appended last, import pandas
+    exit 0 trapped None stdout b'ok\n' stderr b''
+    provider calls 67 {'stat_path': 43, 'open': 5, 'stat_handle': 6, 'read_at': 7, 'close': 5, 'readdir_page': 1}; wasiverse counted 67
+    verb calls 49 {'stat': 44, 'read': 4, 'ls': 1}; fuel 4790778468; wall 1.50s (research)
+    calls under /work 51; paths outside /work 10: ['/etc/zoneinfo/UTC', '/usr', '/usr/lib/zoneinfo/UTC', '/usr/local', '/usr/local/bin', '/usr/local/bin/Modules/Setup', '/usr/local/bin/Modules/Setup.local', '/usr/local/bin/python.wasm', '/usr/share/lib/zoneinfo/UTC', '/usr/share/zoneinfo/UTC']
+    distinct paths asked under /work besides the script: 0 []
+--- 8. plain image (snapshot=False), import pandas
+    exit 0 trapped None stdout b'3.1.0\n' stderr b''
+    provider calls 48 {'open': 9, 'readlink': 1, 'stat_path': 21, 'stat_handle': 6, 'read_at': 7, 'close': 4}; wasiverse counted 48
+    verb calls 30 {'read': 9, 'stat': 21}; fuel 5079225299; wall 1.56s (research)
+    calls under /work 23; paths outside /work 18: ['/etc/zoneinfo/UTC', '/usr', '/usr/lib/python3.15/lib-dynload', '/usr/lib/zoneinfo/UTC', '/usr/local', '/usr/local/bin', '/usr/local/bin/Modules/Setup', '/usr/local/bin/Modules/Setup.local', '/usr/local/bin/lib/python3.15/lib-dynload', '/usr/local/bin/lib/python315.zip', '/usr/local/bin/pybuilddir.txt', '/usr/local/bin/python.wasm', '/usr/local/bin/python.wasm._pth', '/usr/local/bin/pyvenv.cfg', '/usr/local/pyvenv.cfg', '/usr/share/lib/zoneinfo/UTC', '/usr/share/zoneinfo/UTC', "{'kind': 'fs', 'op': 'readlink', 'mount_id': 1, 'path': 'usr/local/bin/python.wasm'}"]
+--- making an image by `import pandas`: 0.99s (research); image_bytes 71172096; prelude_fuel 4575050446; kind prelude
+--- 9. from that image, import pandas
+    exit 0 trapped None stdout b'3.1.0\n' stderr b''
+    provider calls 23 {'stat_path': 2, 'open': 4, 'stat_handle': 6, 'read_at': 7, 'close': 4}; wasiverse counted 23
+    verb calls 6 {'stat': 2, 'read': 4}; fuel 4695225; wall 0.17s (research)
+    calls under /work 23; paths outside /work 0: []
+--- 10. from that image, read_csv + groupby
+    exit 0 trapped None stdout b"{'east': 166833, 'north': 166500, 'west': 166167}\n" stderr b''
+    provider calls 32 {'stat_path': 2, 'open': 8, 'stat_handle': 7, 'read_at': 10, 'close': 5}; wasiverse counted 32
+    verb calls 10 {'stat': 2, 'read': 8}; fuel 15923799; wall 0.19s (research)
+    calls under /work 29; paths outside /work 3: ['/sys/fs/cgroup/cpu.max', '/sys/fs/cgroup/cpu/cpu.cfs_period_us', '/sys/fs/cgroup/cpu/cpu.cfs_quota_us']
+--- 11. from that image, stand-in folder last, import pandas
+    exit 0 trapped None stdout b'ok\n' stderr b''
+    provider calls 23 {'stat_path': 2, 'open': 4, 'stat_handle': 6, 'read_at': 7, 'close': 4}; wasiverse counted 23
+    verb calls 6 {'stat': 2, 'read': 4}; fuel 4800487; wall 0.17s (research)
+    calls under /work 23; paths outside /work 0: []
+stats after {'compiled': 0, 'loaded': 3, 'written': 0, 'snapshots_made': 1, 'snapshots_restored': 3, 'sessions_open': 0, 'tool_threads_running': 0}

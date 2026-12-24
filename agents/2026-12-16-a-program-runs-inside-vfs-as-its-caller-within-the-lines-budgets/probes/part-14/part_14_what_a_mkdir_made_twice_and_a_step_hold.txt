@@ -1,0 +1,10 @@
+== A. a folder made twice
+parents and exist_ok: first success True | second success True kind None | folder's row unchanged: True (vid 29468b20316d5226b2ca, modified None)
+as the provider sends it: first success True | second success False kind vfs.exists | folder's row unchanged: True (vid 82799aebe31217f92857, modified None)
+children of /w/out1 after both: ['/w/out1/sub']
+== B. what a write's step holds beyond its path
+step 0: reach ('/w/a.txt',) | content 'approved body' | append False | if_vid None
+step 1: reach ('/w/a.txt',) | content 'another body' | append False | if_vid None
+step 2: reach ('/w/a.txt',) | content 'another body' | append True | if_vid None
+same reach in steps 0 and 1: True | same fields: False
+public canonical form on a step: False

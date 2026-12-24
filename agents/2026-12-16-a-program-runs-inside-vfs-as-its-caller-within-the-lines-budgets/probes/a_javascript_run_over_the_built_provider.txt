@@ -1,0 +1,44 @@
+one.mjs: exit 0 '1\n' 
+    3 verb calls {'stat': 2, 'read': 1}
+    stat /work, stat /work/one.mjs, read /work/one.mjs
+exact.mjs: exit 0 '42\n' 
+    5 verb calls {'stat': 3, 'read': 2}
+    stat /work, stat /work/exact.mjs, read /work/exact.mjs, stat /work/m.mjs, read /work/m.mjs
+bare.js: exit 0 'the real x.js\n' 
+    11 verb calls {'stat': 9, 'read': 2}
+    stat /work, stat /work/bare.js, read /work/bare.js, stat /work/x, stat /work/x.ts, stat /work/x.tsx, stat /work/x.js, stat /work/x.mjs, stat /work/x.cjs, stat /work/x.json, read /work/x.js
+folder.js: exit 0 '1\n' 
+    13 verb calls {'stat': 11, 'read': 2}
+    stat /work, stat /work/folder.js, read /work/folder.js, stat /work/f, stat /work/f.ts, stat /work/f.tsx, stat /work/f.js, stat /work/f.mjs, stat /work/f.cjs, stat /work/f.json, stat /work/f/index.ts, stat /work/f/index.js, read /work/f/index.js
+missing.js: exit 1 '' Error: open '/work/gone': No such file or directory
+    13 verb calls {'stat': 11, 'read': 2}
+    stat /work, stat /work/missing.js, read /work/missing.js, stat /work/gone, stat /work/gone.ts, stat /work/gone.tsx, stat /work/gone.js, stat /work/gone.mjs, stat /work/gone.cjs, stat /work/gone.json, stat /work/gone/index.ts, stat /work/gone/index.js, read /work/gone
+sqlite: a table and a row: exit 0 '' 
+    23 verb calls {'stat': 12, 'read': 3, 'write': 6, 'delete': 2}
+    stat /work, stat /work, stat /work/t.db, stat /work/t.db, stat /work, read /dev/urandom, stat /work/t.db-journal, stat /work/t.db-journal, stat /work/t.db-journal, write /work/t.db-journal, read /work, write /work/t.db-journal, write /work/t.db, stat /work/t.db-journal, delete /work/t.db-journal, stat /work/t.db-journal, stat /work/t.db-journal, write /work/t.db-journal, read /work, write /work/t.db-journal, write /work/t.db, stat /work/t.db-journal, delete /work/t.db-journal
+sqlite: read, and one row more: exit 0 '42\n2\n' 
+    18 verb calls {'stat': 11, 'read': 3, 'write': 3, 'delete': 1}
+    stat /work, stat /work, stat /work/t.db, stat /work/t.db, read /work/t.db, read /dev/urandom, stat /work/t.db-journal, stat /work/t.db-journal, stat /work/t.db-journal, stat /work/t.db-journal, stat /work, write /work/t.db-journal, read /work, write /work/t.db-journal, write /work/t.db, stat /work/t.db-journal, delete /work/t.db-journal, stat /work/t.db-journal
+sqlite: opened and read alone: exit 0 '2\n' 
+    8 verb calls {'stat': 6, 'read': 2}
+    stat /work, stat /work, stat /work/t.db, stat /work/t.db, read /work/t.db, read /dev/urandom, stat /work/t.db-journal, stat /work/t.db-journal
+sqlite: never closed: exit 0 '' 
+    23 verb calls {'stat': 12, 'read': 3, 'write': 6, 'delete': 2}
+    stat /work, stat /work, stat /work/u.db, stat /work/u.db, stat /work, read /dev/urandom, stat /work/u.db-journal, stat /work/u.db-journal, stat /work/u.db-journal, write /work/u.db-journal, read /work, write /work/u.db-journal, write /work/u.db, stat /work/u.db-journal, delete /work/u.db-journal, stat /work/u.db-journal, stat /work/u.db-journal, write /work/u.db-journal, read /work, write /work/u.db-journal, write /work/u.db, stat /work/u.db-journal, delete /work/u.db-journal
+sqlite: read what was never closed: exit 0 '42\n' 
+    8 verb calls {'stat': 6, 'read': 2}
+    stat /work, stat /work, stat /work/u.db, stat /work/u.db, read /work/u.db, read /dev/urandom, stat /work/u.db-journal, stat /work/u.db-journal
+sqlite: in memory: exit 0 '' 
+    2 verb calls {'stat': 1, 'read': 1}
+    stat /work, read /dev/urandom
+ls /work: ['/work/bare.js', '/work/exact.mjs', '/work/f', '/work/folder.js', '/work/m.mjs', '/work/missing.js', '/work/named.js', '/work/one.mjs', '/work/t.db', '/work/u.db', '/work/x.js'] []
+ls /trash/work: ['/trash/work/t.db-journal', '/trash/work/u.db-journal'] []
+ls /dev: ['/dev/null', '/dev/stderr', '/dev/stdin', '/dev/stdout'] []
+bob writes /work/x.js: ['vfs.permission_denied']
+bob writes /work/x: kept
+ann requires ./x: exit 0 'BOB PLANTED x\n' 
+    5 verb calls {'stat': 3, 'read': 2}
+    stat /work, stat /work/bare.js, read /work/bare.js, stat /work/x, read /work/x
+ann requires ./x.js: exit 0 'the real x.js\n' 
+    5 verb calls {'stat': 3, 'read': 2}
+    stat /work, stat /work/named.js, read /work/named.js, stat /work/x.js, read /work/x.js

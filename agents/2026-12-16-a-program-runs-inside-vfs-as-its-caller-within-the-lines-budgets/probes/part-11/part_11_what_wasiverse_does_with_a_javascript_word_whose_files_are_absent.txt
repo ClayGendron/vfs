@@ -1,0 +1,15 @@
+A. canonical program of each word: {'js': 'js', 'node': 'js', 'bun': 'js', 'qjs': 'js'}
+B. catalogue entry: {'name': 'js', 'aliases': ['node', 'bun', 'qjs'], 'exec_model': 'command', 'has_host_door': True, 'supports_sessions': False, 'supports_snapshots': False, 'version': '0.1.0'}
+C. defaults: Defaults(memory_bytes=1073741824, deadline_s=60.0, output_bytes=16777216, async_workers=4, file_calls=10000, tool_calls=1000, tool_request_bytes=16777216, open_files=1024, session_idle_s=900.0, session_lifetime_s=3600.0, session_shutdown_s=5.0, host_request_bytes=1048576)
+D. node: raised ArtifactsMissing; provider calls 0; message names a host path: False
+D. bun: raised ArtifactsMissing; provider calls 0; message names a host path: False
+D. qjs: raised ArtifactsMissing; provider calls 0; message names a host path: False
+D. js: raised ArtifactsMissing; provider calls 0; message names a host path: False
+E. node ['-Xhost-results', 'x.js']: raised ValueError: 'argv may not pass -Xhost-results before the program: pass results= instead'; provider calls 0
+E. node ['-Xhost-results=figures', '-e', '1']: raised ValueError: 'argv may not pass -Xhost-results=figures before the program: pass results= instead'; provider calls 0
+E. node ['-e', '1', '-Xhost-results']: raised ArtifactsMissing: "program 'js' binary (js.wasm) not found; install it with `wasiverse download --programs js"; provider calls 0
+E. node ['-Xhost-other', 'x.js']: raised ArtifactsMissing: "program 'js' binary (js.wasm) not found; install it with `wasiverse download --programs js"; provider calls 0
+E. perl ['-Xhost-results', '-e', '1']: raised ValueError: 'argv may not pass -Xhost-results before the program: pass results= instead'; provider calls 0
+F. node with {'local_imports': True}: raised TypeError: "run_async() got an unexpected keyword argument 'local_imports'"
+F. node with {'results': True}: raised ArtifactsMissing: "program 'js' binary (js.wasm) not found; install it with `wasiverse download --programs js"
+G. socket connections: 0

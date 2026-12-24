@@ -1,0 +1,23 @@
+the running user's own file, 0600: taken, 248,774,656 bytes of memory
+mode 0644: taken, 248,774,656 bytes of memory
+mode 0664: refused at the load, SnapshotMismatch < ValueError: refusing snapshot file '<scratch>/good.image': entry must be owned by current user with restrictive permissions (got uid=0, mode=664)
+mode 0606: refused at the load, SnapshotMismatch < ValueError: refusing snapshot file '<scratch>/good.image': entry must be owned by current user with restrictive permissions (got uid=0, mode=606)
+another user's file, 0600: refused at the load, SnapshotMismatch < ValueError: refusing snapshot file '<scratch>/good.image': entry must be owned by current user with restrictive permissions (got uid=65534, mode=600)
+another user's file, 0644: refused at the load, SnapshotMismatch < ValueError: refusing snapshot file '<scratch>/good.image': entry must be owned by current user with restrictive permissions (got uid=65534, mode=644)
+a symbolic link to it: refused at the load, SnapshotMismatch < ValueError: refusing snapshot file '<scratch>/link.image': Too many levels of symbolic links (os error 40)
+a file with a second hard link: refused at the load, SnapshotMismatch < ValueError: refusing snapshot file '<scratch>/good.image': entry must have exactly one hard link (got 2)
+no such file: refused at the load, SnapshotMismatch < ValueError: refusing snapshot file '<scratch>/none.image': No such file or directory (os error 2)
+a folder: refused at the load, SnapshotMismatch < ValueError: refusing snapshot file '<scratch>': entry is not a regular file
+in a folder others may write: refused at the load, SnapshotMismatch < ValueError: refusing snapshot file '<scratch>/wide/good.image': cache ancestor '<scratch>/wide' is writable by group or others (mode 777)
+cut short: refused at the load, SnapshotMismatch < ValueError: failed decompressing snapshot memory: incomplete deflate stream
+another release's library named in it: loaded, refused at the check, SnapshotMismatch < ValueError: ade with library 0000000000000000000000000000000000000000000000000000000000000000, this program's is 824d5197b19e040a3d359bddd7498e00bae887f4a0acae85beaf5b44f11bdf56; make the snapshot again
+a run from that one: SnapshotMismatch < ValueError: ade with library 0000000000000000000000000000000000000000000000000000000000000000, this program's is 824d5197b19e040a3d359bddd7498e00bae887f4a0acae85beaf5b44f11bdf56; make the snapshot again
+a save where no folder is: saved, mode 0600, ['saved.image']; then loaded: taken, 248,774,656 bytes of memory
+a save over a file: saved, mode 0600, ['saved.image']; then loaded: taken, 248,774,656 bytes of memory
+a save over a link: saved, mode 0600, ['link.image', 'wide', 'folder', 'a']; then loaded: taken, 248,774,656 bytes of memory
+a save in a folder others may write: OSError < Exception: cache ancestor '<scratch>/wide' is writable by group or others (mode 777)
+a save at a folder: OSError < Exception: Is a directory (os error 21)
+a save under a file: OSError < Exception: cache ancestor '<scratch>/a/b/saved.image' is not a folder
+a making with no program downloaded: NotDownloaded < RuntimeError: python is not downloaded; run 'wasiverse download python' first, reason None
+a making with no root: SnapshotFailed < RuntimeError: there was an issue with the default path (/tmp/.home-wasiverse/.matplotlib), and a temporary directory could not be created; set the MPLCONFIGDIR environment variable to a writable directory, reason 'exit'
+a making out of memory: SnapshotFailed < RuntimeError: snapshot failed (exit): the code exited with status 1: MemoryError: Out of memory interning an attribute name, reason 'exit'

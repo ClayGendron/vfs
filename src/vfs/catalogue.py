@@ -48,6 +48,7 @@ from vfs.offload import (
 )
 from vfs.ops import VERB_RUNGS, Rung
 from vfs.paths import Path
+from vfs.programs.store import shared_wasiverse
 from vfs.results import (
     ErrorKind,
     Outcome,
@@ -138,13 +139,15 @@ class ShippedWord:
     """A command word vfs ships in ``/bin``: its name, its path, and its manual and the manual's hash.
 
     A start writes its manual at its path as a tool's entry, and ``exec`` of that entry runs the shell's
-    own word. Every caller but the system holds the rung the root storage answers at its path.
+    own word, or the wasiverse program that ``program`` names. Every caller but the system holds the rung
+    the root storage answers at its path.
     """
 
     name: str
     face: Path
     manual: str
     content_hash: str
+    program: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +194,13 @@ class Catalogue:
         tool_names = tuple(tool_name for tool_name in self.tool_names if tool_name != name)
         return Catalogue(entries=MappingProxyType(entries), names=names, paths=paths, tool_names=tool_names)
 
+    def with_programs(self, words: Mapping[str, str]) -> Catalogue:
+        """Return a new snapshot with an entry for each word of *words*, which gives each its wasiverse program."""
+        entries = {**self.entries, **{word: _program_word(word, program) for word, program in words.items()}}
+        names = tuple(sorted(entries))
+        paths = tuple(entries[name].face for name in names)
+        return Catalogue(entries=MappingProxyType(entries), names=names, paths=paths, tool_names=self.tool_names)
+
     def tool(self, name: str) -> CompiledTool:
         """Return the host's tool registered under *name*, one of :attr:`tool_names`."""
         entry = self.entries[name]
@@ -204,7 +214,7 @@ class Catalogue:
 
 @functools.cache
 def shipped_catalogue() -> Catalogue:
-    """The catalogue of a file system no host added a tool to: every word vfs ships, read from the shell's tables."""
+    """The words the shell itself runs, read from its tables: what ``/bin`` holds before any program or tool."""
     entries: dict[str, CompiledTool | ShippedWord] = {}
     for name in shipped_words():
         face = Path(f"/bin/{name}")
@@ -213,6 +223,13 @@ def shipped_catalogue() -> Catalogue:
     names = tuple(entries)
     paths = tuple(entries[name].face for name in names)
     return Catalogue(entries=MappingProxyType(entries), names=names, paths=paths)
+
+
+@functools.cache
+def _program_word(word: str, program: str) -> ShippedWord:
+    """The entry of *word*, which *program* runs, with the manual wasiverse ships, made once a process."""
+    text = shared_wasiverse().manual(word)
+    return ShippedWord(word, Path(f"/bin/{word}"), text, measure_text(text).content_hash, program)
 
 
 class StartPlan(NamedTuple):
@@ -636,7 +653,7 @@ async def callable_by(
 
 
 async def words_held(mount: Mount, who: Authority) -> frozenset[str] | list[ResultError]:
-    """The words vfs ships that *who* holds at ``read`` on *mount*, by one rights question of them all.
+    """The shell's own words that *who* holds at ``read`` on *mount*, by one rights question of them all.
 
     Every caller, named or not, is asked one ``rungs_at`` of every shipped path, each word judged at its
     own path, and a question that fails answers its errors. A root that keeps no grants asks nothing.
@@ -681,9 +698,9 @@ async def _exec_shipped(
     call_template: Mapping[str, object],
     runtime: ToolExecRuntime,
 ) -> ExecStreams:
-    """Print a shipped word's manual on ``--help``, or run the word with *words* in one machine, after the policies."""
+    """Print a shipped word's manual on ``--help``, or run the word with *words*, after the policies."""
     if arguments is not None:
-        detail = "a shell word takes words"
+        detail = "a shell word takes words" if word.program is None else "a program takes words"
         error = classified(ErrorKind.invalid, word.face, detail=detail)
         printed = f"{word.name}: {detail}\n"
         return _streams_of(Run(ops=("exec",), errors=[error], stdout="", stderr=printed, exit_code=2))

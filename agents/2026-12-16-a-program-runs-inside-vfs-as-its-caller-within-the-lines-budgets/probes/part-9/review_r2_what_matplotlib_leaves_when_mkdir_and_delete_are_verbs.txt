@@ -1,0 +1,19 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+--- T1. HOME=/ refused, TMPDIR=/work/tmp: exit 0 trapped None
+    | cachedir /work/tmp/matplotlib-z8r24pvl
+    | mkdir -p failed for path /.matplotlib: [Errno 2] Permission denied: '/.matplotlib'
+    | Matplotlib created a temporary cache directory at /work/tmp/matplotlib-z8r24pvl because there was an issue with the default path (/.matplotlib); it is highly recommended to set the MPLCONFIGDIR enviro
+    changing verbs [('mkdir', '/.matplotlib'), ('write', '/work/tmp/ynnrw7o7'), ('delete', '/work/tmp/ynnrw7o7'), ('mkdir', '/work/tmp/matplotlib-z8r24pvl'), ('mkdir', '/work/tmp/matplotlib-z8r24pvl'), ('write', '/work/tmp/matplotlib-z8r24pvl/fontlist-v3.11.0.json.matplotlib-lock'), ('write', '/work/tmp/matplotlib-z8r24pvl/fontlist-v3.11.0.json'), ('delete', '/work/tmp/matplotlib-z8r24pvl/fontlist-v3.11.0.json.matplotlib-lock'), ('write', '/work/p.png'), ('delete', '/work/tmp/matplotlib-z8r24pvl/fontlist-v3.11.0.json'), ('delete', '/work/tmp/matplotlib-z8r24pvl')]
+    paths now ['/work', '/work/p.png', '/work/plot.py', '/work/tmp']
+--- T2. the same again: exit 0 trapped None
+    | cachedir /work/tmp/matplotlib-el42z50v
+    | mkdir -p failed for path /.matplotlib: [Errno 2] Permission denied: '/.matplotlib'
+    | Matplotlib created a temporary cache directory at /work/tmp/matplotlib-el42z50v because there was an issue with the default path (/.matplotlib); it is highly recommended to set the MPLCONFIGDIR enviro
+    changing verbs [('mkdir', '/.matplotlib'), ('write', '/work/tmp/cdqycw01'), ('delete', '/work/tmp/cdqycw01'), ('mkdir', '/work/tmp/matplotlib-el42z50v'), ('mkdir', '/work/tmp/matplotlib-el42z50v'), ('write', '/work/tmp/matplotlib-el42z50v/fontlist-v3.11.0.json.matplotlib-lock'), ('write', '/work/tmp/matplotlib-el42z50v/fontlist-v3.11.0.json'), ('delete', '/work/tmp/matplotlib-el42z50v/fontlist-v3.11.0.json.matplotlib-lock'), ('write', '/work/p.png'), ('delete', '/work/tmp/matplotlib-el42z50v/fontlist-v3.11.0.json'), ('delete', '/work/tmp/matplotlib-el42z50v')]
+    paths now ['/work', '/work/p.png', '/work/plot.py', '/work/tmp']
+--- W. HOME=/ unusable, /tmp absent, the working directory / writable: exit 0 trapped None
+    | cachedir /matplotlib-ss5shqoz
+    | mkdir -p failed for path /.matplotlib: [Errno 2] Permission denied: '/.matplotlib'
+    | Matplotlib created a temporary cache directory at /matplotlib-ss5shqoz because there was an issue with the default path (/.matplotlib); it is highly recommended to set the MPLCONFIGDIR environment var
+    changing verbs [('mkdir', '/.matplotlib'), ('write', '/tmp/ac2hw9wu'), ('delete', '/tmp/ac2hw9wu'), ('write', '/tmp/q98asal8'), ('delete', '/tmp/q98asal8'), ('write', '/var/tmp/x7sgct0d'), ('delete', '/var/tmp/x7sgct0d'), ('write', '/usr/tmp/0g_hyrvm'), ('delete', '/usr/tmp/0g_hyrvm'), ('write', '/98ir3gmd'), ('delete', '/98ir3gmd'), ('mkdir', '/matplotlib-ss5shqoz'), ('mkdir', '/matplotlib-ss5shqoz'), ('write', '/matplotlib-ss5shqoz/fontlist-v3.11.0.json.matplotlib-lock'), ('write', '/matplotlib-ss5shqoz/fontlist-v3.11.0.json'), ('delete', '/matplotlib-ss5shqoz/fontlist-v3.11.0.json.matplotlib-lock'), ('write', '/work/p.png'), ('delete', '/matplotlib-ss5shqoz/fontlist-v3.11.0.json'), ('delete', '/matplotlib-ss5shqoz')]
+    paths now ['/.matplotlib', '/work', '/work/p.png', '/work/plot.py', '/work/tmp']

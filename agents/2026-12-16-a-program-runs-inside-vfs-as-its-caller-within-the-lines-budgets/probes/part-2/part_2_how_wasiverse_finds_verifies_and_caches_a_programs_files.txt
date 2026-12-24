@@ -1,0 +1,62 @@
+== A. Import alone
+wasiverse._native imported after `import wasiverse`: False
+public names about a store or the catalogue: ['artifact_dir', 'artifacts', 'download']
+
+== B. Where the store and the compiled cache are looked for
+default store, no variable set: /home/someone/.local/share/wasiverse/artifacts
+default store, XDG_DATA_HOME=/srv/data: /srv/data/wasiverse/artifacts
+default store, WASIVERSE_ARTIFACTS=/srv/store: /srv/store
+search roots for a catalogue program then: [PosixPath('/srv/store')]
+resolve_cache_dir(None) with WASIVERSE_CACHE set: ('/home/user/wasi-python/build/wasiverse-test-cache', False)
+checkout build dirs searched (None when installed as a wheel): None
+
+== C. A store that holds nothing: every run raises before any file call
+--- perl over an empty store
+    raised ArtifactsMissing (RuntimeError subclass: True): program 'perl' binary (perl-reactor.wasm) not found; install it with `wasiverse download --programs perl` or set $WASIVERSE_ARTIFACTS
+    hashed: 0 files, 0 bytes; connects: 0; host os.stat calls from Python: 6; provider calls: 0; loaded +0, compiled +0
+--- python over an empty store
+    raised ArtifactsMissing (RuntimeError subclass: True): /tmp/claude-0/s/996450330415/scratchpad/p2store/store-empty has no MANIFEST
+    hashed: 0 files, 0 bytes; connects: 0; host os.stat calls from Python: 4; provider calls: 0; loaded +0, compiled +0
+--- utils (rev) over an empty store
+    raised ArtifactsMissing (RuntimeError subclass: True): program 'utils' binary (wasiverse-utils.wasm) not found; install it with `wasiverse download --programs utils` or set $WASIVERSE_ARTIFACTS
+    hashed: 0 files, 0 bytes; connects: 0; host os.stat calls from Python: 3; provider calls: 0; loaded +0, compiled +0
+
+== D. A store with Python and Perl at their pinned bytes, and jq at other bytes
+--- perl run 1
+    exit 0 trapped None stdout b'1'
+    hashed: 2 files, 32,156,513 bytes; connects: 0; host os.stat calls from Python: 9; provider calls: 0; loaded +1, compiled +0
+--- perl run 2
+    exit 0 trapped None stdout b'1'
+    hashed: 0 files, 0 bytes; connects: 0; host os.stat calls from Python: 7; provider calls: 0; loaded +0, compiled +0
+--- perl run 3
+    exit 0 trapped None stdout b'1'
+    hashed: 0 files, 0 bytes; connects: 0; host os.stat calls from Python: 7; provider calls: 0; loaded +0, compiled +0
+--- python run 1
+    exit 0 trapped None stdout b'1\n'
+    hashed: 3 files, 197,205,324 bytes; connects: 0; host os.stat calls from Python: 10; provider calls: 0; loaded +1, compiled +0
+--- python run 2
+    exit 0 trapped None stdout b'1\n'
+    hashed: 0 files, 0 bytes; connects: 0; host os.stat calls from Python: 7; provider calls: 0; loaded +0, compiled +0
+--- jq whose bytes are not the pinned ones
+    raised ArtifactsMissing (RuntimeError subclass: True): /tmp/claude-0/s/996450330415/scratchpad/p2store/store/jq/jq.wasm failed SHA-256 verification (got b9ee96b40c6792b6..., expected 98de8d289ff5a828...)
+    hashed: 1 files, 3,041,978 bytes; connects: 0; host os.stat calls from Python: 4; provider calls: 0; loaded +0, compiled +0
+
+== E. Perl's files removed after it ran in this process
+--- perl after its binaries were removed
+    raised ArtifactsMissing (RuntimeError subclass: True): program 'perl' binary (perl-reactor.wasm) not found; install it with `wasiverse download --programs perl` or set $WASIVERSE_ARTIFACTS
+    hashed: 0 files, 0 bytes; connects: 0; host os.stat calls from Python: 6; provider calls: 0; loaded +0, compiled +0
+--- perl after its reactor was replaced by other bytes
+    raised ArtifactsMissing (RuntimeError subclass: True): /tmp/claude-0/s/996450330415/scratchpad/p2store/store/perl/perl-reactor.wasm failed SHA-256 verification (got 93a44bbb96c75121..., expected bc430b4514a55d9c...)
+    hashed: 1 files, 8 bytes; connects: 0; host os.stat calls from Python: 4; provider calls: 0; loaded +0, compiled +0
+
+== F. What each program's files weigh, from artifacts.toml
+python   words  2  a default run needs 197,215,905 bytes; all its files 308,450,456 on disk, 308,450,456 to download
+js       words  4  a default run needs   4,520,087 bytes; all its files   5,756,594 on disk,   2,507,682 to download
+perl     words  1  a default run needs  32,156,513 bytes; all its files  41,084,468 on disk,  27,948,438 to download
+jq       words  2  a default run needs   3,033,770 bytes; all its files   3,870,130 on disk,   1,517,420 to download
+awk      words  1  a default run needs     287,371 bytes; all its files     378,431 on disk,     168,787 to download
+utils    words 17  a default run needs     195,062 bytes; all its files     497,060 on disk,     371,666 to download
+sqlite3  words  1  a default run needs   1,809,541 bytes; all its files   1,899,785 on disk,     661,270 to download
+rg       words  2  a default run needs   2,225,494 bytes; all its files   2,803,728 on disk,   1,218,078 to download
+sed      words  1  a default run needs     131,147 bytes; all its files     222,915 on disk,     136,303 to download
+all nine           a default run of each needs 241,574,890 bytes; download of all 342,980,100

@@ -1,0 +1,9 @@
+one byte of python-stdlib.zip changed: NotDownloaded, python is in the store but does not match its pins 
+one byte of python-snapshot.wasm changed: NotDownloaded, python is in the store but does not match its pins 
+one byte of SHA256SUMS changed: ran, exit 0
+the library removed: downloaded is False
+the caller each provider saw: {'ann'} {'bob'}
+8 runs each waiting 1 s on a file, on 2 workers: 1.01 s in all
+timeout_s=1 over a read of 3 s: 'timeout' after 3.00 s, read ['finished']
+a deadline of 1 s around the call: ended after 1.00 s, read ['cancelled']
+a program that writes one file: ['write of 0 bytes', 'write of 3 bytes']

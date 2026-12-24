@@ -1,0 +1,55 @@
+--- 1. alice: read_csv, import the file beside it, write a result
+    exit 0 trapped None fuel 4823263502 wall 1.74s (research)
+    stdout b"{'east': 62516.8, 'north': 61669.9, 'south': 62189.7, 'west': 61845.4}\n"
+    verb calls 62 {'stat': 50, 'read': 10, 'ls': 1, 'write': 1}; provider calls 91
+    /work/out.csv as stored: 'region,total\neast,62516.8\nnorth,61669.9\nsouth,62189.7\nwest,61845.4\n'
+--- 2. alice: read a file she may not read
+    exit 1 trapped None fuel 4799992843 wall 1.42s (research)
+    stdout b''
+    stderr b'l/lib/python315.zip/pandas/io/parsers/readers.py", line 2988, in _make_engine\n  File "/usr/local/lib/python315.zip/pandas/io/common.py", line 972, in get_handle\nFileNotFoundError: [Errno 44] No such file or directory: \'/private/secret.csv\'\n'
+    verb calls 28 {'stat': 19, 'read': 9}; provider calls 49
+--- 3. alice runs /shared/s.py, which imports bob's /shared/helpers.py
+    exit 0 trapped None fuel 60428994 wall 0.18s (research)
+    stdout b"helpers read: alice's note\n"
+    verb calls 16 {'stat': 8, 'read': 7, 'ls': 1}; provider calls 42
+--- 3b. bob runs the same script
+    exit 0 trapped None fuel 60342680 wall 0.18s (research)
+    stdout b'helpers refused: 44\n'
+    verb calls 16 {'stat': 8, 'read': 7, 'ls': 1}; provider calls 38
+--- 4. fuel of 1,000,000,000
+    exit None trapped out of fuel fuel 1000000000 wall 0.40s (research)
+    stdout b''
+    verb calls 20 {'stat': 15, 'read': 4, 'ls': 1}; provider calls 38
+--- 5. memory of 48 MiB
+    exit 1 trapped None fuel 2271945460 wall 1.15s (research)
+    stdout b''
+    stderr b'y", line 613, in read\n  File "/usr/local/lib/python315.zip/gzip.py", line 96, in read\nobject address  : 0x1c5ca58\nobject refcount : 3\nobject type     : 0x1a11680\nobject type name: MemoryError\nobject repr     : MemoryError()\nlost sys.stderr\n'
+    verb calls 61 {'stat': 25, 'read': 35, 'ls': 1}; provider calls 83
+--- 6. a count of 8 verb calls
+    exit 1 trapped None fuel 4793669115 wall 1.31s (research)
+    stdout b''
+    stderr b'call last):\n  File "/work/report.py", line 4, in <module>\nModuleNotFoundError: No module named \'helpers\'. Site initialization is disabled, did you forget to add the site-packages directory to sys.path or to enable your virtual environment?\n'
+    verb calls 8 {'stat': 4, 'read': 4}; provider calls 67
+--- 7a. from the image under 64 MiB: raised before the run: SnapshotMismatch: snapshot image size 71172096 exceeds memory limit 67108864
+--- 7b. -c 'print(1)' on the default image under 16 MiB: exit None trapped memory limit exceeded
+--- 7b. -c 'print(1)' on the default image under 24 MiB: exit None trapped memory limit exceeded
+--- 7b. -c 'print(1)' on the default image under 32 MiB: exit None trapped memory limit exceeded
+--- 7b. -c 'print(1)' on the default image under 48 MiB: exit 0 trapped None
+--- 7. from the image: the same report
+    exit 0 trapped None fuel 37375260 wall 0.42s (research)
+    stdout b"{'east': 62516.8, 'north': 61669.9, 'south': 62189.7, 'west': 61845.4}\n"
+    verb calls 23 {'stat': 11, 'read': 10, 'ls': 1, 'write': 1}; provider calls 52
+--- 8. from the image: fuel of 1,000,000,000
+    exit 0 trapped None fuel 37406913 wall 0.39s (research)
+    stdout b"{'east': 62516.8, 'north': 61669.9, 'south': 62189.7, 'west': 61845.4}\n"
+    verb calls 23 {'stat': 11, 'read': 10, 'ls': 1, 'write': 1}; provider calls 52
+=== a pandas job over 10000 rows, 281999 bytes
+    default image: least memory 96 MiB; fuel 4919410037; verb calls 29; provider calls 57; stdout b'10000 12'
+    pandas image: least memory 96 MiB; fuel 135241567; verb calls 13; provider calls 41; stdout b'10000 12'
+=== a pandas job over 100000 rows, 2819929 bytes
+    default image: least memory 96 MiB; fuel 5720397968; verb calls 31; provider calls 96; stdout b'100000 12'
+    pandas image: least memory 96 MiB; fuel 936117367; verb calls 15; provider calls 80; stdout b'100000 12'
+=== a pandas job over 300000 rows, 8459929 bytes
+    default image: least memory 128 MiB; fuel 7559447205; verb calls 37; provider calls 182; stdout b'300000 12'
+    pandas image: least memory 128 MiB; fuel 2775255937; verb calls 21; provider calls 166; stdout b'300000 12'
+stats {'compiled': 0, 'loaded': 2, 'written': 0, 'snapshots_made': 1, 'snapshots_restored': 6, 'sessions_open': 0, 'tool_threads_running': 0}
