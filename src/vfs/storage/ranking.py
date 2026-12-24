@@ -30,10 +30,13 @@ import hashlib
 import math
 import re
 from dataclasses import dataclass
+from operator import itemgetter
 from typing import TYPE_CHECKING, Final, Protocol, TypeVar, runtime_checkable
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
+
+    from vfs.models import SearchHit
 
 # What a caller declaring a mount's ranking needs. The rest serves the backend's own search.
 __all__ = [
@@ -63,8 +66,8 @@ LEG_NAMES: Final = ("vector", "lexical")
 DEFAULT_RRF_K: Final = 10
 """The rank-only floor's per-leg constant — small, for two shallow legs; 60 is the library cargo."""
 
-TOP_CHUNKS: Final = 3
-"""Chunk regions an entry carries by default, best first."""
+CHUNK_FACTOR: Final = 6
+"""Chunk regions one answer carries at most for each file it was asked for, whichever files hold them."""
 
 SCORE_DECIMALS: Final = 9
 """Rounding applied before ordering — the last-ulp drift between engines never reorders."""
@@ -215,12 +218,23 @@ class RRF:
 
 
 class MaxP:
-    """Aggregate chunks to entries by the best chunk, carrying *chunks_per_entry* regions."""
+    """A file's score is its best chunk's, and *chunks_per_entry* may bound the chunks it carries.
+
+    With no *chunks_per_entry*, no number is set for a file. A ``search``
+    answer then carries at most six regions for each file it was asked
+    for, whichever files hold them. Every file keeps its best region, and
+    the rest of that total goes to the regions with the highest scores in
+    the whole answer, so one file may carry most of them.
+
+    If *chunks_per_entry* is given, no file carries more than that many
+    regions, and the total is shared out after that cut. A value below 1
+    raises ``ValueError``.
+    """
 
     __slots__ = ("chunks_per_entry",)
 
-    def __init__(self, chunks_per_entry: int = TOP_CHUNKS) -> None:
-        if chunks_per_entry < 1:
+    def __init__(self, chunks_per_entry: int | None = None) -> None:
+        if chunks_per_entry is not None and chunks_per_entry < 1:
             msg = f"chunks_per_entry must be at least 1, got {chunks_per_entry}"
             raise ValueError(msg)
         self.chunks_per_entry = chunks_per_entry
@@ -233,6 +247,49 @@ class MaxP:
 
     def __repr__(self) -> str:
         return f"MaxP(chunks_per_entry={self.chunks_per_entry})"
+
+
+# ---------------------------------------------------------------------------
+# The total — which chunks of the ranked files one answer carries
+# ---------------------------------------------------------------------------
+
+
+def best_first(score: float) -> tuple[bool, float]:
+    """The sort key that puts the highest score first and a score that is not a number last."""
+    return (True, 0.0) if math.isnan(score) else (False, -score)
+
+
+def chunks_within(scores: Sequence[Sequence[float]], total: int) -> list[int]:
+    """Count the chunks each file keeps so that one answer carries at most *total* of them.
+
+    *scores* holds one sequence a file, best first, and the files are in
+    the order of the answer. A file keeps its first chunks, so a count
+    names them.
+
+    Every file keeps its best chunk. What is left of *total* goes to the
+    remaining chunks with the highest scores in the whole answer. Equal
+    scores go to the file ranked higher, then to the chunk earlier in its
+    file. If the files that hold a chunk outnumber *total*, each keeps one.
+    """
+    lengths = [len(held) for held in scores]
+    if sum(lengths) <= total:
+        return lengths
+    kept = [min(1, length) for length in lengths]
+    rest = [(best_first(score), at) for at, held in enumerate(scores) for score in held[1:]]
+    # The sort is stable, so equal scores stay in the order of the files and of their chunks.
+    rest.sort(key=itemgetter(0))
+    for _key, at in rest[: max(0, total - sum(kept))]:
+        kept[at] += 1
+    return kept
+
+
+def regions_within(rows: Sequence[SearchHit], total: int) -> list[SearchHit]:
+    """*rows* with the regions :func:`chunks_within` keeps of them; a row that keeps all is the same row."""
+    kept = chunks_within([[region.score for region in row.regions] for row in rows], total)
+    return [
+        row if count == len(row.regions) else row.model_copy(update={"regions": row.regions[:count]})
+        for row, count in zip(rows, kept, strict=True)
+    ]
 
 
 # ---------------------------------------------------------------------------

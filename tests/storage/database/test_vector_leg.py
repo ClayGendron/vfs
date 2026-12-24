@@ -178,9 +178,9 @@ class TestTheLeg:
         )
         storage = await _indexed(tmp_path, {"/big.md": sections, "/small.md": "quiet river stone\n"}, embedder=provider)
         [row, *_] = (await storage.search(query="nothing", limit=1)).rows
-        assert str(row.path) == "/big.md" and len(row.regions) == 3
+        assert str(row.path) == "/big.md" and len(row.regions) == 4
         bounds = [(region.start, region.end) for region in row.regions]
-        assert len(set(bounds)) == 3 and bounds == sorted(bounds)
+        assert len(set(bounds)) == 4
         await storage.close()
 
     async def test_a_prelude_runs_before_the_statement(self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:

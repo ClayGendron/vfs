@@ -23,6 +23,7 @@ from vfs.rerank import (
     region_texts,
 )
 from vfs.results import ErrorKind, Ranking
+from vfs.storage.ranking import chunks_within
 
 
 def _row(path: str, score: float, *texts: str, content_hash: str | None = None) -> SearchHit:
@@ -252,6 +253,65 @@ class TestMergeRanked:
         assert record.kind is ErrorKind.truncated and record.data == {"mount": "/a", "cap": FANOUT_CAP}
         below = await merge_ranked("lease", answers, limit=10, depth=30, rerankers=(BM25Rerank(),))
         assert below.records == []
+
+    async def test_regions_are_best_first_after_the_rescoring(self) -> None:
+        """Guards: a mount's order of regions kept beside scores the stages gave."""
+        texts = ("nothing", "lease and token words", "lease lease", "lease lease")
+        answers = [_answer("/a", [_row("/x", 0.9, *texts)]), _answer("/b", [_row("/y", 0.5, "other words")])]
+        merged = await merge_ranked("lease", answers, limit=5, depth=15, rerankers=(BM25Rerank(),))
+        regions = merged.rows[0].regions
+        scores = [region.score for region in regions]
+        assert scores == sorted(scores, reverse=True) and scores[0] == merged.rows[0].score == 1.0
+        assert [region.content for region in regions] == ["lease lease", "lease lease", *texts[1::-1]]
+
+    async def test_regions_whose_scores_are_not_numbers_come_last(self) -> None:
+        """Guards: a not-a-number compared as a number, which leaves the regions in no order."""
+        scored = zip((0.2, math.nan, 0.9), ("low", "none", "high"), strict=True)
+        regions = tuple(SearchRegion(start=1, end=1, content=text, score=score) for score, text in scored)
+        answers = [
+            _answer("/a", [SearchHit(path=Path("/x"), score=0.9, regions=regions)]),
+            _answer("/b", [_row("/y", 0.5, "other")]),
+        ]
+        merged = await merge_ranked("q", answers, limit=5, depth=15, rerankers=())
+        assert [region.content for region in merged.rows[0].regions] == ["high", "low", "none"]
+
+    async def test_the_merged_answer_holds_the_law_at_the_callers_limit(self) -> None:
+        """Guards: the total taken from the depth asked of each mount, or a file cut to a number of its own."""
+        many = [f"lease {'lease ' * (n % 4)}{'word ' * n}" for n in range(20)]
+        answers = [
+            _answer("/a", [_row("/x", 0.9, *many), _row("/w", 0.8, "lease once in many words here")]),
+            _answer("/b", [_row("/y", 0.5, *many[:9])]),
+        ]
+        merged = await merge_ranked("lease", answers, limit=2, depth=6, rerankers=(BM25Rerank(),))
+        whole = await merge_ranked("lease", answers, limit=5, depth=15, rerankers=(BM25Rerank(),))
+        assert len(merged.rows) == 2 and sum(len(row.regions) for row in merged.rows) == 12
+        kept = chunks_within([[region.score for region in row.regions] for row in whole.rows[:2]], 12)
+        assert [len(row.regions) for row in merged.rows] == kept
+        assert [row.regions for row in merged.rows] == [
+            row.regions[:count] for row, count in zip(whole.rows[:2], kept, strict=True)
+        ]
+
+    async def test_a_lone_answer_is_cut_to_the_total(self) -> None:
+        """Guards: a mount asked for three times the limit answering alone with three times the total."""
+        long = _row("/long", 0.9, *(f"lease {n}" for n in range(30)))
+        answers = [_answer("/m", [long, _row("/short", 0.4, "lease")]), _answer("/n", [])]
+        merged = await merge_ranked("lease", answers, limit=2, depth=6, rerankers=(BM25Rerank(),))
+        assert [len(row.regions) for row in merged.rows] == [11, 1]
+        assert merged.rows[0].regions == long.regions[:11]
+
+    async def test_a_lone_answer_within_the_total_is_unchanged(self) -> None:
+        mount, answer = _answer("/m", [_row("/a", 0.9, *("lease",) * 9), _row("/b", 0.4, *("lease",) * 3)])
+        merged = await merge_ranked("lease", [(mount, answer)], limit=2, depth=6, rerankers=(BM25Rerank(),))
+        assert merged.rows == list(answer.rows)
+
+    async def test_a_file_with_no_word_of_the_query_keeps_only_its_first_when_the_total_binds(self) -> None:
+        answers = [
+            _answer("/a", [_row("/x", 0.9, *(f"lease {'word ' * n}" for n in range(20)))]),
+            _answer("/b", [_row("/meaning", 0.5, "first", "second", "third")]),
+        ]
+        merged = await merge_ranked("lease", answers, limit=2, depth=6, rerankers=(BM25Rerank(),))
+        assert [(str(row.path), len(row.regions)) for row in merged.rows] == [("/a/x", 11), ("/b/meaning", 1)]
+        assert merged.rows[1].regions[0].content == "first"
 
     async def test_scores_land_on_the_unit_scale_with_the_best_chunk_carrying_the_entry(self) -> None:
         answers = [

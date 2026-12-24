@@ -9,12 +9,14 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import pytest_asyncio
 
-from tests.support.base_doubles import NO_TOOLS, CannedStorage, RecorderStorage
+from tests.support.base_doubles import NO_TOOLS, BindableStorage, CannedStorage, RecorderStorage
+from tests.support.lantern_files import lantern_body
 from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Entry, SearchHit, SearchRegion
 from vfs.paths import Path
 from vfs.rerank import FANOUT_CAP, BM25Rerank, Candidate
 from vfs.results import ErrorKind, Ranking
+from vfs.storage import storage_ops
 from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
@@ -30,6 +32,18 @@ def _row(path: str, score: float, text: str | None = None) -> SearchHit:
 
 def _mount(rows: list[SearchHit], **facts: Any) -> CannedStorage:
     return CannedStorage({"search": Ranking(ops=("search",), rows=rows, **facts)})
+
+
+def _record_search(storage: InMemoryStorage, mount: str, asked: list[tuple[str, int, int]]) -> None:
+    """Note each search *storage* serves: its mount, the limit it was asked for, and the regions it answered with."""
+    real = storage.search
+
+    async def noted(**kwargs: Any) -> Ranking:
+        answer = await real(**kwargs)
+        asked.append((mount, kwargs["limit"], sum(len(row.regions) for row in answer.rows)))
+        return answer
+
+    storage.search = noted
 
 
 def _limits(storage: RecorderStorage) -> list[int]:
@@ -109,6 +123,28 @@ async def test_one_answering_mount_stands_at_the_callers_limit() -> None:
     assert _legs(result) == {"lexical": {"hits": 3}}
     # The root memory entry answers search too, so the fan-out asked for the depth.
     assert _limits(only) == [6]
+
+
+async def test_a_mount_asked_alone_for_the_depth_answers_within_the_total() -> None:
+    """Guards: a lone answer asked for the depth taken for one asked for the limit, and returned with three
+    times the total: two mounts may answer, and the glob leaves one of them no path to be asked for."""
+    unranked = BindableStorage(caps=storage_ops(BindableStorage()) - {"search"})
+    root = AsyncVirtualFileSystem(storage=unranked)
+    stores = {mount: InMemoryStorage() for mount in ("/x", "/y")}
+    for mount, store in stores.items():
+        entry = Entry(path=Path("/f1.md"), content=lantern_body(60_000))
+        assert (await store.write(entries=[entry])).success is True
+        assert (await store.rebuild()).success is True
+        await root.add_mount(store, mount)
+    asked: list[tuple[str, int, int]] = []
+    for mount, store in stores.items():
+        _record_search(store, mount, asked)
+    found = await root.search("lantern", limit=2, globs=("/x/f1.md",))
+    assert _paths(found) == ["/x/f1.md"]
+    [(mount, limit, regions)] = asked
+    assert (mount, limit) == ("/x", 6) and regions == 30  # every chunk of the file, more than the 12 of two files
+    assert len(found.rows[0].regions) == 12
+    await root.close()
 
 
 async def test_a_scope_naming_one_mount_never_over_fetches_or_reranks() -> None:

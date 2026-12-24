@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol, runtime_chec
 
 from vfs.models.lexical import idf, term_weight, tokenize
 from vfs.results import ErrorKind, ResultError, Severity, classified
-from vfs.storage.ranking import REFINE_GUIDANCE, SCORE_DECIMALS, min_max
+from vfs.storage.ranking import CHUNK_FACTOR, REFINE_GUIDANCE, SCORE_DECIMALS, best_first, min_max, regions_within
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -209,14 +209,18 @@ async def merge_ranked(
     """Merge the mounts' ``search`` answers into one ranked list of at most *limit* rows.
 
     *answers* pairs each answering mount's path with its rebased result,
-    in dispatch order. One answering mount is returned as it stands,
-    trimmed — its order and scores are already one scale, and its
-    explanation rides through. More than one: the union is deduplicated
+    in dispatch order. One answering mount keeps its order, its scores and
+    its explanation, since they are already on one scale, and is trimmed.
+    More than one: the union is deduplicated
     on ``content_hash`` (the first mount keeps the row), every stage runs
     in order, the order law applies, and the scores are min-max scaled
     to the unit interval with each entry's best chunk carrying its
-    score. A mount that filled its *depth* at the fan-out cap earns a
+    score, its regions best first. A mount that filled its *depth* at the fan-out cap earns a
     warning: the union may have lost recall.
+
+    Either way the answer carries at most six regions for each row of
+    *limit*, the total one mount's answer holds: every row keeps its best
+    region and the rest go to the highest scores of the whole answer.
     """
     answering = [(mount, result) for mount, result in answers if result.rows]
     if len(answering) <= 1:
@@ -225,7 +229,7 @@ async def merge_ranked(
     for stage in rerankers:
         candidates = _checked(stage, candidates, await stage.rerank(query, candidates, limit=limit))
     ordered = order_law(candidates)
-    rows = _scaled_rows(ordered)[:limit]
+    rows = regions_within(_scaled_rows(ordered)[:limit], CHUNK_FACTOR * limit)
     records = [
         classified(
             ErrorKind.truncated,
@@ -257,11 +261,15 @@ async def merge_ranked(
 
 
 def _sole_answer(answering: Sequence[tuple[Path, Ranking]], limit: int) -> RankedMerge:
-    """Zero or one answering mount: its rows and explanation stand, trimmed to *limit*."""
+    """Zero or one answering mount: its rows and explanation stand, trimmed to *limit* and its total of regions.
+
+    A mount asked for the fan-out's depth can be the only one to answer,
+    and its regions then follow the depth and not the caller's limit.
+    """
     if not answering:
         return RankedMerge([], [], {})
     _mount, result = answering[0]
-    return RankedMerge(list(result.rows[:limit]), [], result.legs or {})
+    return RankedMerge(regions_within(result.rows[:limit], CHUNK_FACTOR * limit), [], result.legs or {})
 
 
 def _union(answering: Sequence[tuple[Path, Ranking]]) -> tuple[list[Candidate], int, Statistics]:
@@ -339,16 +347,21 @@ def _checked(stage: Reranker, given: Sequence[Candidate], returned: Sequence[Can
 
 
 def _scaled_rows(ordered: Sequence[Candidate]) -> list[SearchHit]:
-    """Rows in merge order on the unit scale, each entry's best chunk carrying its score."""
+    """Rows in merge order on the unit scale, each entry's best chunk carrying its score.
+
+    A row's regions are best first by the scores the stages gave them, and
+    equal ones stay in the order the mount gave.
+    """
     scaled = min_max({index: candidate.score for index, candidate in enumerate(ordered)})
     rows: list[SearchHit] = []
     for index, candidate in enumerate(ordered):
         score = round(scaled[index], SCORE_DECIMALS)
         best = max(candidate.chunk_scores, default=0.0)
         ratio = score / best if best else 0.0
+        scored = zip(candidate.row.regions, candidate.chunk_scores, strict=True)
         regions = tuple(
             region.model_copy(update={"score": round(chunk * ratio, SCORE_DECIMALS)})
-            for region, chunk in zip(candidate.row.regions, candidate.chunk_scores, strict=True)
+            for region, chunk in sorted(scored, key=lambda held: best_first(held[1]))
         )
         rows.append(candidate.row.model_copy(update={"score": score, "regions": regions}))
     return rows
