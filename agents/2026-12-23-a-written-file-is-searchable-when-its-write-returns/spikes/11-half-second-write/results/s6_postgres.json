@@ -1,0 +1,105 @@
+{
+ "engine": "postgres",
+ "runs": {
+  "one search at a time, three words": {
+   "writes": {
+    "n": 144,
+    "p50": 23.47,
+    "p95": 33.46,
+    "max": 35.89
+   },
+   "searches": null,
+   "loop stall": {
+    "n": 2807,
+    "p50": 0.22,
+    "p95": 1.05,
+    "max": 3.78,
+    "p99": 1.82
+   },
+   "process CPU, share of one core": 0.22,
+   "files written so far": 144,
+   "load": 1.1
+  },
+  "a search alone, three words": {
+   "n": 12,
+   "p50": 93.04,
+   "p95": 150.73,
+   "max": 150.73
+  },
+  "a search alone, one line": {
+   "n": 12,
+   "p50": 158.62,
+   "p95": 349.62,
+   "max": 349.62
+  },
+  "eight writers, no search": {
+   "writes": {
+    "n": 210,
+    "p50": 25.63,
+    "p95": 38.24,
+    "max": 50.64,
+    "p99": 45.45
+   },
+   "searches": null,
+   "loop stall": {
+    "n": 2774,
+    "p50": 0.22,
+    "p95": 1.25,
+    "max": 4.89,
+    "p99": 2.28
+   },
+   "process CPU, share of one core": 0.29,
+   "files written so far": 354,
+   "load": 0.9
+  },
+  "eight writers, two searchers of three words": {
+   "writes": {
+    "n": 204,
+    "p50": 27.01,
+    "p95": 57.36,
+    "max": 87.55,
+    "p99": 82.72
+   },
+   "searches": {
+    "n": 25,
+    "p50": 158.49,
+    "p95": 197.66,
+    "max": 200.38
+   },
+   "loop stall": {
+    "n": 2639,
+    "p50": 0.25,
+    "p95": 2.59,
+    "max": 13.24,
+    "p99": 5.98
+   },
+   "process CPU, share of one core": 0.44,
+   "files written so far": 558,
+   "load": 1.0
+  },
+  "eight writers, two searchers of one line": {
+   "writes": {
+    "n": 196,
+    "p50": 29.92,
+    "p95": 159.83,
+    "max": 301.36
+   },
+   "searches": {
+    "n": 24,
+    "p50": 255.97,
+    "p95": 403.02,
+    "max": 435.71
+   },
+   "loop stall": {
+    "n": 2251,
+    "p50": 0.26,
+    "p95": 5.83,
+    "max": 176.21,
+    "p99": 36.6
+   },
+   "process CPU, share of one core": 0.55,
+   "files written so far": 754,
+   "load": 0.9
+  }
+ }
+}

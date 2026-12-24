@@ -1,0 +1,697 @@
+{
+ "engine": "sqlite",
+ "seconds each": 45,
+ "runs": {
+  "middle, clear, left for refresh, turn 1": {
+   "writes": {
+    "n": 530,
+    "p50": 41.76,
+    "p95": 255.14,
+    "max": 964.63,
+    "p99": 568.97
+   },
+   "files": 315,
+   "appends": 215,
+   "failed": {},
+   "to vectors": null,
+   "idle after the last write, s": 1.89,
+   "within 1 s": 0.0,
+   "within 5 s": 0.0,
+   "reads": {
+    "grep": {
+     "n": 83,
+     "p50": 39.8,
+     "p95": 155.29,
+     "max": 185.16
+    },
+    "search": {
+     "n": 73,
+     "p50": 215.06,
+     "p95": 417.92,
+     "max": 651.46
+    },
+    "read": {
+     "n": 156,
+     "p50": 9.9,
+     "p95": 34.7,
+     "max": 76.75
+    }
+   },
+   "asked after an upload": {
+    "0.1 s": {
+     "asked": 50,
+     "grep": 50,
+     "search, seconds": 23.954018808997716,
+     "top ten": 35,
+     "BM25 leg": 50,
+     "vector leg": 0,
+     "all vectors stored": 0,
+     "search failed": 0
+    },
+    "1 s": {
+     "asked": 50,
+     "grep": 50,
+     "search, seconds": 7.708487681997212,
+     "top ten": 35,
+     "BM25 leg": 50,
+     "vector leg": 0,
+     "all vectors stored": 0,
+     "search failed": 0
+    },
+    "5 s": {
+     "asked": 50,
+     "grep": 50,
+     "search, seconds": 8.131639511001595,
+     "top ten": 35,
+     "BM25 leg": 50,
+     "vector leg": 0,
+     "all vectors stored": 0,
+     "search failed": 0
+    }
+   },
+   "requests": 0,
+   "inputs": 0,
+   "tokens": 0,
+   "most requests at once": 0,
+   "chunks made": 1850,
+   "vectors landed": 0,
+   "passes": 0,
+   "failures": 0,
+   "most waiting": 0,
+   "dropped": 0,
+   "left at close": 0,
+   "statements": 19999,
+   "load": 1.90966796875
+  },
+  "middle, clear, settled, turn 1": {
+   "writes": {
+    "n": 475,
+    "p50": 62.8,
+    "p95": 779.29,
+    "max": 2312.24,
+    "p99": 1609.42
+   },
+   "files": 285,
+   "appends": 190,
+   "failed": {},
+   "to vectors": {
+    "n": 475,
+    "p50": 474.83,
+    "p95": 2200.83,
+    "max": 3948.53,
+    "p99": 3284.8
+   },
+   "idle after the last write, s": 2.72,
+   "within 1 s": 0.8,
+   "within 5 s": 1.0,
+   "reads": {
+    "grep": {
+     "n": 81,
+     "p50": 56.32,
+     "p95": 221.11,
+     "max": 464.67
+    },
+    "search": {
+     "n": 71,
+     "p50": 206.73,
+     "p95": 659.6,
+     "max": 1315.35
+    },
+    "read": {
+     "n": 146,
+     "p50": 13.51,
+     "p95": 138.99,
+     "max": 230.08
+    }
+   },
+   "asked after an upload": {
+    "0.1 s": {
+     "asked": 43,
+     "grep": 43,
+     "search, seconds": 23.952708907997476,
+     "top ten": 22,
+     "BM25 leg": 43,
+     "vector leg": 6,
+     "all vectors stored": 29,
+     "search failed": 0
+    },
+    "1 s": {
+     "asked": 43,
+     "grep": 43,
+     "search, seconds": 12.734743482003068,
+     "top ten": 25,
+     "BM25 leg": 43,
+     "vector leg": 10,
+     "all vectors stored": 35,
+     "search failed": 0
+    },
+    "5 s": {
+     "asked": 43,
+     "grep": 43,
+     "search, seconds": 11.559036362998995,
+     "top ten": 25,
+     "BM25 leg": 43,
+     "vector leg": 11,
+     "all vectors stored": 42,
+     "search failed": 0
+    }
+   },
+   "requests": 325,
+   "inputs": 1566,
+   "tokens": 588580,
+   "most requests at once": 4,
+   "chunks made": 1645,
+   "vectors landed": 1644,
+   "passes": 325,
+   "failures": 0,
+   "most waiting": 8,
+   "dropped": 0,
+   "left at close": 0,
+   "statements": 20319,
+   "load": 3.82177734375
+  },
+  "middle, clear, left for refresh, turn 2": {
+   "writes": {
+    "n": 458,
+    "p50": 62.59,
+    "p95": 836.62,
+    "max": 2718.12,
+    "p99": 1823.98
+   },
+   "files": 271,
+   "appends": 187,
+   "failed": {},
+   "to vectors": null,
+   "idle after the last write, s": 1.89,
+   "within 1 s": 0.0,
+   "within 5 s": 0.0,
+   "reads": {
+    "grep": {
+     "n": 81,
+     "p50": 44.19,
+     "p95": 176.12,
+     "max": 310.72
+    },
+    "search": {
+     "n": 73,
+     "p50": 177.38,
+     "p95": 665.27,
+     "max": 946.18
+    },
+    "read": {
+     "n": 151,
+     "p50": 16.16,
+     "p95": 116.62,
+     "max": 239.36
+    }
+   },
+   "asked after an upload": {
+    "0.1 s": {
+     "asked": 46,
+     "grep": 46,
+     "search, seconds": 23.294402084001376,
+     "top ten": 27,
+     "BM25 leg": 46,
+     "vector leg": 0,
+     "all vectors stored": 0,
+     "search failed": 0
+    },
+    "1 s": {
+     "asked": 46,
+     "grep": 46,
+     "search, seconds": 12.211238367006445,
+     "top ten": 27,
+     "BM25 leg": 46,
+     "vector leg": 0,
+     "all vectors stored": 0,
+     "search failed": 0
+    },
+    "5 s": {
+     "asked": 46,
+     "grep": 46,
+     "search, seconds": 13.661224035998202,
+     "top ten": 27,
+     "BM25 leg": 46,
+     "vector leg": 0,
+     "all vectors stored": 0,
+     "search failed": 0
+    }
+   },
+   "requests": 0,
+   "inputs": 0,
+   "tokens": 0,
+   "most requests at once": 0,
+   "chunks made": 1564,
+   "vectors landed": 0,
+   "passes": 0,
+   "failures": 0,
+   "most waiting": 0,
+   "dropped": 0,
+   "left at close": 0,
+   "statements": 17836,
+   "load": 5.234375
+  },
+  "middle, clear, settled, turn 2": {
+   "writes": {
+    "n": 471,
+    "p50": 82.35,
+    "p95": 666.51,
+    "max": 1516.83,
+    "p99": 1086.7
+   },
+   "files": 281,
+   "appends": 190,
+   "failed": {},
+   "to vectors": {
+    "n": 471,
+    "p50": 514.85,
+    "p95": 1625.79,
+    "max": 3457.63,
+    "p99": 2959.31
+   },
+   "idle after the last write, s": 2.4,
+   "within 1 s": 0.824,
+   "within 5 s": 1.0,
+   "reads": {
+    "grep": {
+     "n": 83,
+     "p50": 52.66,
+     "p95": 157.35,
+     "max": 456.09
+    },
+    "search": {
+     "n": 74,
+     "p50": 196.59,
+     "p95": 392.04,
+     "max": 583.77
+    },
+    "read": {
+     "n": 153,
+     "p50": 13.83,
+     "p95": 84.86,
+     "max": 201.44
+    }
+   },
+   "asked after an upload": {
+    "0.1 s": {
+     "asked": 41,
+     "grep": 41,
+     "search, seconds": 21.970361568000044,
+     "top ten": 25,
+     "BM25 leg": 41,
+     "vector leg": 2,
+     "all vectors stored": 24,
+     "search failed": 0
+    },
+    "1 s": {
+     "asked": 41,
+     "grep": 41,
+     "search, seconds": 10.265976826998667,
+     "top ten": 26,
+     "BM25 leg": 41,
+     "vector leg": 9,
+     "all vectors stored": 34,
+     "search failed": 0
+    },
+    "5 s": {
+     "asked": 41,
+     "grep": 41,
+     "search, seconds": 10.738591187996462,
+     "top ten": 26,
+     "BM25 leg": 41,
+     "vector leg": 9,
+     "all vectors stored": 40,
+     "search failed": 0
+    }
+   },
+   "requests": 357,
+   "inputs": 551,
+   "tokens": 184078,
+   "most requests at once": 4,
+   "chunks made": 1630,
+   "vectors landed": 1630,
+   "passes": 357,
+   "failures": 0,
+   "most waiting": 8,
+   "dropped": 0,
+   "left at close": 0,
+   "statements": 20454,
+   "load": 5.7001953125
+  },
+  "fast, clear, settled, turn 1": {
+   "writes": {
+    "n": 486,
+    "p50": 63.44,
+    "p95": 585.2,
+    "max": 1646.27,
+    "p99": 994.07
+   },
+   "files": 289,
+   "appends": 197,
+   "failed": {},
+   "to vectors": {
+    "n": 486,
+    "p50": 308.94,
+    "p95": 1238.26,
+    "max": 2801.87,
+    "p99": 1698.94
+   },
+   "idle after the last write, s": 1.32,
+   "within 1 s": 0.916,
+   "within 5 s": 1.0,
+   "reads": {
+    "grep": {
+     "n": 83,
+     "p50": 49.14,
+     "p95": 226.78,
+     "max": 372.76
+    },
+    "search": {
+     "n": 73,
+     "p50": 178.01,
+     "p95": 356.85,
+     "max": 600.41
+    },
+    "read": {
+     "n": 157,
+     "p50": 14.53,
+     "p95": 69.1,
+     "max": 131.18
+    }
+   },
+   "asked after an upload": {
+    "0.1 s": {
+     "asked": 50,
+     "grep": 50,
+     "search, seconds": 19.504784095001014,
+     "top ten": 27,
+     "BM25 leg": 50,
+     "vector leg": 6,
+     "all vectors stored": 39,
+     "search failed": 0
+    },
+    "1 s": {
+     "asked": 50,
+     "grep": 50,
+     "search, seconds": 12.03629789000479,
+     "top ten": 31,
+     "BM25 leg": 50,
+     "vector leg": 13,
+     "all vectors stored": 48,
+     "search failed": 0
+    },
+    "5 s": {
+     "asked": 50,
+     "grep": 50,
+     "search, seconds": 11.817538291004894,
+     "top ten": 32,
+     "BM25 leg": 50,
+     "vector leg": 14,
+     "all vectors stored": 48,
+     "search failed": 0
+    }
+   },
+   "requests": 430,
+   "inputs": 552,
+   "tokens": 183550,
+   "most requests at once": 4,
+   "chunks made": 1671,
+   "vectors landed": 1671,
+   "passes": 432,
+   "failures": 0,
+   "most waiting": 6,
+   "dropped": 0,
+   "left at close": 0,
+   "statements": 22321,
+   "load": 6.734375
+  },
+  "slow, clear, settled, turn 1": {
+   "writes": {
+    "n": 462,
+    "p50": 78.34,
+    "p95": 670.86,
+    "max": 1869.69,
+    "p99": 1267.08
+   },
+   "files": 276,
+   "appends": 186,
+   "failed": {},
+   "to vectors": {
+    "n": 462,
+    "p50": 762.18,
+    "p95": 2201.68,
+    "max": 5405.16,
+    "p99": 4928.33
+   },
+   "idle after the last write, s": 2.74,
+   "within 1 s": 0.632,
+   "within 5 s": 0.996,
+   "reads": {
+    "grep": {
+     "n": 82,
+     "p50": 52.25,
+     "p95": 223.52,
+     "max": 305.0
+    },
+    "search": {
+     "n": 72,
+     "p50": 227.42,
+     "p95": 456.08,
+     "max": 660.51
+    },
+    "read": {
+     "n": 150,
+     "p50": 16.01,
+     "p95": 99.16,
+     "max": 206.19
+    }
+   },
+   "asked after an upload": {
+    "0.1 s": {
+     "asked": 41,
+     "grep": 41,
+     "search, seconds": 31.744651155997417,
+     "top ten": 24,
+     "BM25 leg": 41,
+     "vector leg": 6,
+     "all vectors stored": 26,
+     "search failed": 0
+    },
+    "1 s": {
+     "asked": 41,
+     "grep": 41,
+     "search, seconds": 10.520013484999254,
+     "top ten": 25,
+     "BM25 leg": 41,
+     "vector leg": 9,
+     "all vectors stored": 35,
+     "search failed": 0
+    },
+    "5 s": {
+     "asked": 41,
+     "grep": 41,
+     "search, seconds": 11.266354963996491,
+     "top ten": 25,
+     "BM25 leg": 41,
+     "vector leg": 11,
+     "all vectors stored": 39,
+     "search failed": 0
+    }
+   },
+   "requests": 257,
+   "inputs": 498,
+   "tokens": 165463,
+   "most requests at once": 4,
+   "chunks made": 1606,
+   "vectors landed": 1601,
+   "passes": 258,
+   "failures": 0,
+   "most waiting": 10,
+   "dropped": 0,
+   "left at close": 0,
+   "statements": 19449,
+   "load": 8.24365234375
+  },
+  "middle, outage, settled, turn 1": {
+   "writes": {
+    "n": 491,
+    "p50": 63.55,
+    "p95": 531.44,
+    "max": 1493.74,
+    "p99": 1123.23
+   },
+   "files": 293,
+   "appends": 198,
+   "failed": {},
+   "to vectors": {
+    "n": 491,
+    "p50": 22961.61,
+    "p95": 42310.96,
+    "max": 44594.19,
+    "p99": 44255.73
+   },
+   "idle after the last write, s": 11.99,
+   "within 1 s": 0.175,
+   "within 5 s": 0.218,
+   "reads": {
+    "grep": {
+     "n": 81,
+     "p50": 54.31,
+     "p95": 190.7,
+     "max": 355.6
+    },
+    "search": {
+     "n": 73,
+     "p50": 225.04,
+     "p95": 545.72,
+     "max": 744.33
+    },
+    "read": {
+     "n": 152,
+     "p50": 12.94,
+     "p95": 75.12,
+     "max": 185.79
+    }
+   },
+   "asked after an upload": {
+    "0.1 s": {
+     "asked": 42,
+     "grep": 42,
+     "search, seconds": 737.986689684999,
+     "top ten": 28,
+     "BM25 leg": 42,
+     "vector leg": 1,
+     "all vectors stored": 16,
+     "search failed": 0
+    },
+    "1 s": {
+     "asked": 42,
+     "grep": 42,
+     "search, seconds": 21.563412358000278,
+     "top ten": 19,
+     "BM25 leg": 42,
+     "vector leg": 5,
+     "all vectors stored": 19,
+     "search failed": 0
+    },
+    "5 s": {
+     "asked": 42,
+     "grep": 42,
+     "search, seconds": 11.923578231001557,
+     "top ten": 19,
+     "BM25 leg": 42,
+     "vector leg": 5,
+     "all vectors stored": 20,
+     "search failed": 0
+    }
+   },
+   "requests": 97,
+   "inputs": 512,
+   "tokens": 173669,
+   "most requests at once": 4,
+   "chunks made": 1679,
+   "vectors landed": 1576,
+   "passes": 99,
+   "failures": 5,
+   "most waiting": 276,
+   "dropped": 0,
+   "left at close": 0,
+   "statements": 18958,
+   "load": 6.99951171875
+  },
+  "middle, refused, settled, turn 1": {
+   "writes": {
+    "n": 446,
+    "p50": 88.11,
+    "p95": 870.95,
+    "max": 2419.31,
+    "p99": 1764.66
+   },
+   "files": 267,
+   "appends": 179,
+   "failed": {},
+   "to vectors": {
+    "n": 446,
+    "p50": 3151.18,
+    "p95": 23735.76,
+    "max": 25998.52,
+    "p99": 25105.12
+   },
+   "idle after the last write, s": 2.21,
+   "within 1 s": 0.341,
+   "within 5 s": 0.54,
+   "reads": {
+    "grep": {
+     "n": 78,
+     "p50": 67.12,
+     "p95": 320.01,
+     "max": 425.02
+    },
+    "search": {
+     "n": 71,
+     "p50": 292.78,
+     "p95": 591.65,
+     "max": 963.08
+    },
+    "read": {
+     "n": 145,
+     "p50": 18.53,
+     "p95": 76.23,
+     "max": 231.96
+    }
+   },
+   "asked after an upload": {
+    "0.1 s": {
+     "asked": 42,
+     "grep": 42,
+     "search, seconds": 25.795342291000452,
+     "top ten": 32,
+     "BM25 leg": 42,
+     "vector leg": 0,
+     "all vectors stored": 14,
+     "search failed": 0
+    },
+    "1 s": {
+     "asked": 42,
+     "grep": 42,
+     "search, seconds": 23.54262082400146,
+     "top ten": 33,
+     "BM25 leg": 42,
+     "vector leg": 1,
+     "all vectors stored": 15,
+     "search failed": 0
+    },
+    "5 s": {
+     "asked": 42,
+     "grep": 42,
+     "search, seconds": 21.785516394001206,
+     "top ten": 31,
+     "BM25 leg": 42,
+     "vector leg": 2,
+     "all vectors stored": 19,
+     "search failed": 0
+    }
+   },
+   "requests": 152,
+   "inputs": 481,
+   "tokens": 163602,
+   "most requests at once": 4,
+   "chunks made": 1530,
+   "vectors landed": 1474,
+   "passes": 154,
+   "failures": 5,
+   "most waiting": 183,
+   "dropped": 0,
+   "left at close": 0,
+   "statements": 18185,
+   "load": 6.59814453125
+  }
+ },
+ "audit, two runs left pending on purpose": {
+  "files": 2278,
+  "files whose chunks differ from their body": 0,
+  "chunks": 11647,
+  "chunks with no vector": 3016,
+  "vectors of another text": 0
+ }
+}

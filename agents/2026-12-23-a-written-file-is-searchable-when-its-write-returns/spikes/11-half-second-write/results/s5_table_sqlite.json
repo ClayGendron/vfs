@@ -1,0 +1,548 @@
+{
+ "engine": "sqlite",
+ "load": 1.447265625,
+ "cells": {
+  "a 4 KB text | p50, 200 ms": {
+   "the write returns": {
+    "n": 20,
+    "median_ms": 24.9,
+    "worst_ms": 38.8
+   },
+   "a glob and an ls that name every file have answered": {
+    "n": 20,
+    "median_ms": 57.8,
+    "worst_ms": 342.6
+   },
+   "the first grep has answered": {
+    "n": 20,
+    "median_ms": 78.5,
+    "worst_ms": 356.9
+   },
+   "files the first grep found": {
+    "n": 20,
+    "median_ms": 1.0,
+    "worst_ms": 1.0
+   },
+   "vectors stored": {
+    "n": 20,
+    "median_ms": 249.7,
+    "worst_ms": 536.2
+   }
+  },
+  "b 100 KB Markdown | p50, 200 ms": {
+   "the write returns": {
+    "n": 20,
+    "median_ms": 53.6,
+    "worst_ms": 67.6
+   },
+   "a glob and an ls that name every file have answered": {
+    "n": 20,
+    "median_ms": 91.3,
+    "worst_ms": 104.8
+   },
+   "the first grep has answered": {
+    "n": 20,
+    "median_ms": 107.8,
+    "worst_ms": 124.7
+   },
+   "files the first grep found": {
+    "n": 20,
+    "median_ms": 1.0,
+    "worst_ms": 1.0
+   },
+   "vectors stored": {
+    "n": 20,
+    "median_ms": 300.6,
+    "worst_ms": 312.0
+   }
+  },
+  "c 1 MB PDF, 20 pages | p50, 200 ms": {
+   "the write returns": {
+    "n": 20,
+    "median_ms": 23.7,
+    "worst_ms": 39.2
+   },
+   "a glob and an ls that name every file have answered": {
+    "n": 20,
+    "median_ms": 306.9,
+    "worst_ms": 413.5
+   },
+   "the first grep has answered": {
+    "n": 20,
+    "median_ms": 344.2,
+    "worst_ms": 459.1
+   },
+   "files the first grep found": {
+    "n": 20,
+    "median_ms": 0.0,
+    "worst_ms": 0.0
+   },
+   "rendered text, chunks and words stored": {
+    "n": 20,
+    "median_ms": 363.7,
+    "worst_ms": 473.1
+   },
+   "vectors stored": {
+    "n": 20,
+    "median_ms": 583.9,
+    "worst_ms": 695.6
+   }
+  },
+  "d twenty mixed documents | p50, 200 ms": {
+   "the write returns": {
+    "n": 20,
+    "median_ms": 50.2,
+    "worst_ms": 74.0
+   },
+   "a glob and an ls that name every file have answered": {
+    "n": 20,
+    "median_ms": 156.2,
+    "worst_ms": 183.6
+   },
+   "the first grep has answered": {
+    "n": 20,
+    "median_ms": 318.2,
+    "worst_ms": 495.4
+   },
+   "files the first grep found": {
+    "n": 20,
+    "median_ms": 11.0,
+    "worst_ms": 11.0
+   },
+   "rendered text, chunks and words stored": {
+    "n": 20,
+    "median_ms": 672.7,
+    "worst_ms": 900.1
+   },
+   "vectors stored": {
+    "n": 20,
+    "median_ms": 880.7,
+    "worst_ms": 1099.5
+   }
+  },
+  "a 4 KB text | p99, 2 s": {
+   "the write returns": {
+    "n": 8,
+    "median_ms": 25.5,
+    "worst_ms": 40.3
+   },
+   "a glob and an ls that name every file have answered": {
+    "n": 8,
+    "median_ms": 58.7,
+    "worst_ms": 84.5
+   },
+   "the first grep has answered": {
+    "n": 8,
+    "median_ms": 79.7,
+    "worst_ms": 106.7
+   },
+   "files the first grep found": {
+    "n": 8,
+    "median_ms": 1.0,
+    "worst_ms": 1.0
+   },
+   "vectors stored": {
+    "n": 8,
+    "median_ms": 2051.7,
+    "worst_ms": 2085.4
+   }
+  },
+  "b 100 KB Markdown | p99, 2 s": {
+   "the write returns": {
+    "n": 8,
+    "median_ms": 69.9,
+    "worst_ms": 79.8
+   },
+   "a glob and an ls that name every file have answered": {
+    "n": 8,
+    "median_ms": 107.4,
+    "worst_ms": 115.5
+   },
+   "the first grep has answered": {
+    "n": 8,
+    "median_ms": 128.3,
+    "worst_ms": 132.4
+   },
+   "files the first grep found": {
+    "n": 8,
+    "median_ms": 1.0,
+    "worst_ms": 1.0
+   },
+   "vectors stored": {
+    "n": 8,
+    "median_ms": 2113.8,
+    "worst_ms": 2121.9
+   }
+  },
+  "c 1 MB PDF, 20 pages | p99, 2 s": {
+   "the write returns": {
+    "n": 8,
+    "median_ms": 23.8,
+    "worst_ms": 25.6
+   },
+   "a glob and an ls that name every file have answered": {
+    "n": 8,
+    "median_ms": 323.4,
+    "worst_ms": 435.8
+   },
+   "the first grep has answered": {
+    "n": 8,
+    "median_ms": 357.3,
+    "worst_ms": 461.5
+   },
+   "files the first grep found": {
+    "n": 8,
+    "median_ms": 0.0,
+    "worst_ms": 0.0
+   },
+   "rendered text, chunks and words stored": {
+    "n": 8,
+    "median_ms": 374.2,
+    "worst_ms": 493.9
+   },
+   "vectors stored": {
+    "n": 8,
+    "median_ms": 2395.5,
+    "worst_ms": 2517.3
+   }
+  },
+  "d twenty mixed documents | p99, 2 s": {
+   "the write returns": {
+    "n": 8,
+    "median_ms": 57.7,
+    "worst_ms": 91.0
+   },
+   "a glob and an ls that name every file have answered": {
+    "n": 8,
+    "median_ms": 159.8,
+    "worst_ms": 215.5
+   },
+   "the first grep has answered": {
+    "n": 8,
+    "median_ms": 290.8,
+    "worst_ms": 392.5
+   },
+   "files the first grep found": {
+    "n": 8,
+    "median_ms": 11.0,
+    "worst_ms": 11.0
+   },
+   "rendered text, chunks and words stored": {
+    "n": 8,
+    "median_ms": 647.0,
+    "worst_ms": 775.2
+   },
+   "vectors stored": {
+    "n": 8,
+    "median_ms": 4113.5,
+    "worst_ms": 4146.8
+   }
+  },
+  "a 4 KB text | outage": {
+   "the write returns": {
+    "n": 5,
+    "median_ms": 25.1,
+    "worst_ms": 26.1
+   },
+   "a glob and an ls that name every file have answered": {
+    "n": 5,
+    "median_ms": 56.1,
+    "worst_ms": 58.7
+   },
+   "the first grep has answered": {
+    "n": 5,
+    "median_ms": 71.1,
+    "worst_ms": 78.9
+   },
+   "files the first grep found": {
+    "n": 5,
+    "median_ms": 1.0,
+    "worst_ms": 1.0
+   }
+  },
+  "b 100 KB Markdown | outage": {
+   "the write returns": {
+    "n": 5,
+    "median_ms": 60.5,
+    "worst_ms": 72.0
+   },
+   "a glob and an ls that name every file have answered": {
+    "n": 5,
+    "median_ms": 88.7,
+    "worst_ms": 96.9
+   },
+   "the first grep has answered": {
+    "n": 5,
+    "median_ms": 107.4,
+    "worst_ms": 114.8
+   },
+   "files the first grep found": {
+    "n": 5,
+    "median_ms": 1.0,
+    "worst_ms": 1.0
+   }
+  },
+  "c 1 MB PDF, 20 pages | outage": {
+   "the write returns": {
+    "n": 5,
+    "median_ms": 25.3,
+    "worst_ms": 34.3
+   },
+   "a glob and an ls that name every file have answered": {
+    "n": 5,
+    "median_ms": 308.3,
+    "worst_ms": 386.5
+   },
+   "the first grep has answered": {
+    "n": 5,
+    "median_ms": 344.9,
+    "worst_ms": 417.5
+   },
+   "files the first grep found": {
+    "n": 5,
+    "median_ms": 0.0,
+    "worst_ms": 0.0
+   },
+   "rendered text, chunks and words stored": {
+    "n": 5,
+    "median_ms": 365.1,
+    "worst_ms": 425.4
+   }
+  },
+  "d twenty mixed documents | outage": {
+   "the write returns": {
+    "n": 5,
+    "median_ms": 50.5,
+    "worst_ms": 70.4
+   },
+   "a glob and an ls that name every file have answered": {
+    "n": 5,
+    "median_ms": 130.8,
+    "worst_ms": 160.2
+   },
+   "the first grep has answered": {
+    "n": 5,
+    "median_ms": 152.7,
+    "worst_ms": 297.0
+   },
+   "files the first grep found": {
+    "n": 5,
+    "median_ms": 10.0,
+    "worst_ms": 11.0
+   },
+   "rendered text, chunks and words stored": {
+    "n": 5,
+    "median_ms": 539.8,
+    "worst_ms": 579.8
+   }
+  }
+ },
+ "answers": {
+  "a 4 KB text | p50, 200 ms": {
+   "write": [],
+   "grep": [],
+   "search": []
+  },
+  "b 100 KB Markdown | p50, 200 ms": {
+   "write": [],
+   "grep": [],
+   "search": []
+  },
+  "c 1 MB PDF, 20 pages | p50, 200 ms": {
+   "write": [],
+   "grep": [],
+   "search": [
+    {
+     "kind": "vfs.unavailable",
+     "message": "Unavailable: 1 binary in scope is still pending a rendering and not searched; run refresh",
+     "severity": "warning",
+     "path": null,
+     "source": "/",
+     "data": {
+      "reason": "pending_rendering",
+      "unrendered": 1,
+      "exact": true
+     },
+     "retryable": true
+    }
+   ]
+  },
+  "d twenty mixed documents | p50, 200 ms": {
+   "write": [],
+   "grep": [],
+   "search": [
+    {
+     "kind": "vfs.unavailable",
+     "message": "Unavailable: 9 binaries in scope are still pending a rendering and not searched; run refresh",
+     "severity": "warning",
+     "path": null,
+     "source": "/",
+     "data": {
+      "reason": "pending_rendering",
+      "unrendered": 9,
+      "exact": true
+     },
+     "retryable": true
+    }
+   ]
+  },
+  "a 4 KB text | p99, 2 s": {
+   "write": [],
+   "grep": [],
+   "search": []
+  },
+  "b 100 KB Markdown | p99, 2 s": {
+   "write": [],
+   "grep": [],
+   "search": []
+  },
+  "c 1 MB PDF, 20 pages | p99, 2 s": {
+   "write": [],
+   "grep": [],
+   "search": [
+    {
+     "kind": "vfs.unavailable",
+     "message": "Unavailable: 1 binary in scope is still pending a rendering and not searched; run refresh",
+     "severity": "warning",
+     "path": null,
+     "source": "/",
+     "data": {
+      "reason": "pending_rendering",
+      "unrendered": 1,
+      "exact": true
+     },
+     "retryable": true
+    }
+   ]
+  },
+  "d twenty mixed documents | p99, 2 s": {
+   "write": [],
+   "grep": [],
+   "search": [
+    {
+     "kind": "vfs.unavailable",
+     "message": "Unavailable: 9 binaries in scope are still pending a rendering and not searched; run refresh",
+     "severity": "warning",
+     "path": null,
+     "source": "/",
+     "data": {
+      "reason": "pending_rendering",
+      "unrendered": 9,
+      "exact": true
+     },
+     "retryable": true
+    }
+   ]
+  },
+  "a 4 KB text | outage": {
+   "write": [],
+   "grep": [],
+   "search": []
+  },
+  "b 100 KB Markdown | outage": {
+   "write": [],
+   "grep": [],
+   "search": []
+  },
+  "c 1 MB PDF, 20 pages | outage": {
+   "write": [],
+   "grep": [],
+   "search": [
+    {
+     "kind": "vfs.unavailable",
+     "message": "Unavailable: 1 binary in scope is still pending a rendering and not searched; run refresh",
+     "severity": "warning",
+     "path": null,
+     "source": "/",
+     "data": {
+      "reason": "pending_rendering",
+      "unrendered": 1,
+      "exact": true
+     },
+     "retryable": true
+    }
+   ]
+  },
+  "d twenty mixed documents | outage": {
+   "write": [],
+   "grep": [],
+   "search": [
+    {
+     "kind": "vfs.unavailable",
+     "message": "Unavailable: 9 binaries in scope are still pending a rendering and not searched; run refresh",
+     "severity": "warning",
+     "path": null,
+     "source": "/",
+     "data": {
+      "reason": "pending_rendering",
+      "unrendered": 9,
+      "exact": true
+     },
+     "retryable": true
+    }
+   ]
+  }
+ },
+ "legs": {
+  "a 4 KB text | p50, 200 ms": {
+   "lexical": 1,
+   "vector": 1,
+   "files": 1
+  },
+  "b 100 KB Markdown | p50, 200 ms": {
+   "lexical": 1,
+   "vector": 1,
+   "files": 1
+  },
+  "c 1 MB PDF, 20 pages | p50, 200 ms": {
+   "lexical": 1,
+   "vector": 1,
+   "files": 1
+  },
+  "d twenty mixed documents | p50, 200 ms": {
+   "lexical": 18,
+   "vector": 20,
+   "files": 20
+  },
+  "a 4 KB text | p99, 2 s": {
+   "lexical": 1,
+   "vector": 1,
+   "files": 1
+  },
+  "b 100 KB Markdown | p99, 2 s": {
+   "lexical": 1,
+   "vector": 1,
+   "files": 1
+  },
+  "c 1 MB PDF, 20 pages | p99, 2 s": {
+   "lexical": 1,
+   "vector": 1,
+   "files": 1
+  },
+  "d twenty mixed documents | p99, 2 s": {
+   "lexical": 19,
+   "vector": 20,
+   "files": 20
+  },
+  "a 4 KB text | outage": {
+   "lexical": 1,
+   "vector": 0,
+   "files": 1
+  },
+  "b 100 KB Markdown | outage": {
+   "lexical": 1,
+   "vector": 0,
+   "files": 1
+  },
+  "c 1 MB PDF, 20 pages | outage": {
+   "lexical": 1,
+   "vector": 0,
+   "files": 1
+  },
+  "d twenty mixed documents | outage": {
+   "lexical": 20,
+   "vector": 0,
+   "files": 20
+  }
+ }
+}

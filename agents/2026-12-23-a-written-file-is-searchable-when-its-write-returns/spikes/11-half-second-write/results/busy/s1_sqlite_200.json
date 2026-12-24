@@ -1,0 +1,103 @@
+{
+ "engine": "sqlite",
+ "round_trip_ms": 0.0,
+ "load_before": [
+  8.7802734375,
+  8.74658203125,
+  7.681640625
+ ],
+ "cases": {
+  "today | new x200": {
+   "total": {
+    "n": 20,
+    "p50": 95.77,
+    "p95": 139.64,
+    "max": 156.51
+   },
+   "phase_p50_ms": {
+    "apply, all": 33.45,
+    "body rows": 3.73,
+    "commit": 9.83,
+    "hash the body": 9.81,
+    "history row": 4.8,
+    "open the transaction": 7.82,
+    "planner check": 0.77,
+    "read the old row": 1.61,
+    "rest of the storage call": 7.97,
+    "rights": 8.22,
+    "router, policy, call log": 8.47,
+    "storage call": 90.59
+   },
+   "counts": {
+    "statements": 19,
+    "control_statements": 14,
+    "rows_written": 2157,
+    "executemany_rows": {
+     "INSERT INTO vfs_entries": 225,
+     "INSERT INTO vfs_segments": 1103,
+     "INSERT INTO vfs_edges": 226,
+     "INSERT INTO vfs_versions": 200,
+     "INSERT INTO vfs_version_subjects": 200,
+     "INSERT INTO vfs_content": 200,
+     "UPDATE vfs_entries SET": 2
+    }
+   },
+   "index_rows": {},
+   "load": 8.8
+  },
+  "index rows | new x200": {
+   "total": {
+    "n": 20,
+    "p50": 538.55,
+    "p95": 1004.83,
+    "max": 1034.87
+   },
+   "phase_p50_ms": {
+    "apply, all": 56.58,
+    "body rows": 3.87,
+    "commit": 31.04,
+    "cpu gate": 9.82,
+    "cpu signature": 1.14,
+    "cpu split": 0.67,
+    "cpu words": 128.91,
+    "derive before": 436.84,
+    "hash the body": 4.86,
+    "history row": 5.89,
+    "index rows": 17.8,
+    "open the transaction": 1.66,
+    "planner check": 0.81,
+    "read the old row": 1.43,
+    "rest of the storage call": 8.97,
+    "rights": 5.55,
+    "router, policy, call log": 9.69,
+    "storage call": 112.31
+   },
+   "counts": {
+    "statements": 19,
+    "control_statements": 10,
+    "rows_written": 3326,
+    "executemany_rows": {
+     "INSERT INTO vfs_entries": 225,
+     "INSERT INTO vfs_segments": 1103,
+     "INSERT INTO vfs_edges": 226,
+     "INSERT INTO vfs_versions": 200,
+     "INSERT INTO vfs_version_subjects": 200,
+     "INSERT INTO vfs_content": 200,
+     "UPDATE vfs_entries SET": 2,
+     "INSERT INTO vfs_chunks": 969,
+     "INSERT INTO study11_fresh": 200
+    }
+   },
+   "index_rows": {
+    "chunks in": 969,
+    "fresh": 200
+   },
+   "load": 8.3
+  }
+ },
+ "load_after": [
+  8.3232421875,
+  8.64501953125,
+  7.6650390625
+ ]
+}

@@ -1,0 +1,99 @@
+{
+ "engine": "sqlite",
+ "runs": {
+  "1": {
+   "writes": {
+    "n": 410,
+    "p50": 55.75,
+    "p95": 1234.79,
+    "max": 5114.72,
+    "p99": 3092.48
+   },
+   "reads": {
+    "grep": {
+     "n": 65,
+     "p50": 47.42,
+     "p95": 849.36,
+     "max": 1237.58
+    },
+    "search": {
+     "n": 55,
+     "p50": 423.65,
+     "p95": 3451.21,
+     "max": 3559.85
+    },
+    "read": {
+     "n": 116,
+     "p50": 10.01,
+     "p95": 182.48,
+     "max": 541.81
+    }
+   },
+   "phase mean ms": {
+    "apply, all": 29.5,
+    "body rows": 2.6,
+    "commit": 2.9,
+    "hash the body": 0.0,
+    "history row": 5.9,
+    "open the transaction": 201.5,
+    "planner check": 7.5,
+    "read the old row": 5.8,
+    "rights": 14.0,
+    "storage call": 266.1,
+    "verify the base": 0.0
+   },
+   "log MB, median and most": [
+    44.6,
+    88.9
+   ],
+   "load": 1.33349609375
+  },
+  "2": {
+   "writes": {
+    "n": 517,
+    "p50": 37.71,
+    "p95": 407.49,
+    "max": 2189.93,
+    "p99": 1200.98
+   },
+   "reads": {
+    "grep": {
+     "n": 80,
+     "p50": 31.07,
+     "p95": 378.3,
+     "max": 1550.36
+    },
+    "search": {
+     "n": 72,
+     "p50": 134.13,
+     "p95": 1240.31,
+     "max": 4324.4
+    },
+    "read": {
+     "n": 145,
+     "p50": 7.04,
+     "p95": 33.49,
+     "max": 121.42
+    }
+   },
+   "phase mean ms": {
+    "apply, all": 17.9,
+    "body rows": 1.5,
+    "commit": 2.2,
+    "hash the body": 0.1,
+    "history row": 3.5,
+    "open the transaction": 61.5,
+    "planner check": 3.7,
+    "read the old row": 3.0,
+    "rights": 7.6,
+    "storage call": 98.7,
+    "verify the base": 0.0
+   },
+   "log MB, median and most": [
+    88.9,
+    88.9
+   ],
+   "load": 1.89990234375
+  }
+ }
+}

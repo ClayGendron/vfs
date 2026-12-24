@@ -1,0 +1,58 @@
+{
+ "engine": "sqlite",
+ "ten edits": {
+  "chunks in the file": 61,
+  "inputs for the first write": 61,
+  "chunks replaced": 16,
+  "inputs embedded": 16,
+  "requests": 10,
+  "edit": {
+   "n": 10,
+   "p50": 76.82,
+   "p95": 101.81,
+   "max": 101.81
+  },
+  "after": {
+   "files": 2,
+   "files whose chunks differ from their body": 0,
+   "chunks": 60,
+   "chunks with no vector": 0,
+   "vectors of another text": 0
+  }
+ },
+ "rewrite race": {
+  "writes": 150,
+  "inputs embedded": 332,
+  "requests": 78,
+  "landings tried": 332,
+  "after": {
+   "files": 3,
+   "files whose chunks differ from their body": 0,
+   "chunks": 68,
+   "chunks with no vector": 0,
+   "vectors of another text": 0
+  }
+ },
+ "close in an outage": {
+  "close, ms": 0.35,
+  "entries left": 20,
+  "chunks with no vector": 83,
+  "after refresh": 83,
+  "refresh ok": true,
+  "after rebuild": 0,
+  "rebuild ok": true
+ },
+ "killed in flight": {
+  "exit code": 9,
+  "chunks with no vector": 14,
+  "entries": 5,
+  "landed after": 14,
+  "after": {
+   "files": 28,
+   "files whose chunks differ from their body": 0,
+   "chunks": 165,
+   "chunks with no vector": 0,
+   "vectors of another text": 0
+  }
+ }
+}
