@@ -23,6 +23,9 @@ These sources produced the figures [study 02](../../studies/02-a-worker-process-
 | The census at the chosen limits (section 8) | `python3 census.py LIB 524288 10 3 2048 32768 256000 2097152`; about ten minutes |
 | Starts, a death, round trips, bytes, memory (section 7) | `python3 costs.py LIB CORPUS CHECKOUT OUT/tree/target/release/grammar-worker` |
 | A rebuild over a hostile corpus in vfs (section 8) | `CHECKOUT/.venv/bin/python whole_pass.py LIB` |
+| The references of 1,558 Markdown files and the imports of 1,553 Python files, equal; for [the spec](../../spec.md) | `python3 refs.py LIB CORPUS` |
+| The slowest ordinary files with other processes on the cores; for the spec's deadline | `python3 loaded.py LIB CORPUS 0 4 8 16` |
+| A file split again under an unchanged fingerprint leaves the index naming chunks that are gone; for the spec's plain stamp | in CHECKOUT, `PYTHONPATH=. .venv/bin/python restamp.py`, with its path |
 | A write that waits for a split on SQLite (section 1) | `CHECKOUT/.venv/bin/python writer.py` |
 | The first start of the shell's module (section 10) | `CHECKOUT/.venv/bin/python shell_compile.py` |
 
