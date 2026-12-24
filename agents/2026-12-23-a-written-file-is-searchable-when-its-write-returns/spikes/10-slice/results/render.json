@@ -1,0 +1,71 @@
+{
+ "text: one word": {
+  "first_ms": 2.8,
+  "compile_ms": 1.52,
+  "grep_ms": 12.9,
+  "cache": {
+   "CACHE_MISS": 10
+  }
+ },
+ "text: five words": {
+  "first_ms": 1.42,
+  "compile_ms": 1.8,
+  "grep_ms": 16.7,
+  "cache": {
+   "CACHE_MISS": 10
+  }
+ },
+ "text: 64 words": {
+  "first_ms": 1.64,
+  "compile_ms": 1.77,
+  "grep_ms": 39.6,
+  "cache": {
+   "CACHE_MISS": 10
+  }
+ },
+ "text: one word, again": {
+  "first_ms": 2.1,
+  "compile_ms": 0.36,
+  "grep_ms": 11.3,
+  "cache": {
+   "CACHE_HIT": 9,
+   "CACHE_MISS": 1
+  }
+ },
+ "expressions: one word": {
+  "first_ms": 4.87,
+  "compile_ms": 1.4,
+  "grep_ms": 15.1,
+  "cache": {
+   "CACHE_HIT": 9,
+   "CACHE_MISS": 1
+  }
+ },
+ "expressions: five words": {
+  "first_ms": 13.08,
+  "compile_ms": 3.83,
+  "grep_ms": 26.5,
+  "cache": {
+   "CACHE_HIT": 9,
+   "CACHE_MISS": 1
+  }
+ },
+ "expressions: 64 words": {
+  "first_ms": 271.99,
+  "compile_ms": 38.23,
+  "grep_ms": 138.3,
+  "cache": {
+   "CACHE_HIT": 9,
+   "CACHE_MISS": 1
+  }
+ },
+ "expressions: one word, again": {
+  "first_ms": 5.0,
+  "compile_ms": 1.53,
+  "grep_ms": 14.7,
+  "cache": {
+   "CACHE_HIT": 9,
+   "CACHE_MISS": 1
+  }
+ }
+}

@@ -1,0 +1,1044 @@
+diff --git a/crates/vfs-core/src/python.rs b/crates/vfs-core/src/python.rs
+index 77ac72b0..4cb6e520 100644
+--- a/crates/vfs-core/src/python.rs
++++ b/crates/vfs-core/src/python.rs
+@@ -49,6 +49,37 @@ fn distinct_gram_count(data: &[u8], cap: usize) -> usize {
+     gate.lock().expect("gate poisoned").distinct_capped(data, cap)
+ }
+ 
++/// One Bloom filter over the distinct trigrams of each folded body: `per_gram` bits a trigram rounded up to 64,
++/// held between `floor` and `cap`, and `hashes` bits set a trigram, taken from one 64-bit multiply.
++#[pyfunction]
++fn gram_signatures<'py>(
++    py: Python<'py>, bodies: Vec<PyBackedBytes>, per_gram: usize, hashes: u32, floor: usize, cap: usize, multiplier: u64,
++) -> Vec<Bound<'py, PyBytes>> {
++    let made: Vec<Vec<u8>> = py.detach(|| {
++        let gate = GATE.get_or_init(|| Mutex::new(GramExtractor::new()));
++        let mut extractor = gate.lock().expect("gate poisoned");
++        let mut grams = Vec::new();
++        let one = |body: &PyBackedBytes| {
++            extractor.unique_grams(body, &mut grams);
++            let size = (grams.len() * per_gram).next_multiple_of(64).clamp(floor, cap);
++            let mut bits = vec![0u8; size / 8];
++            for gram in &grams {
++                let product = u64::from(*gram).wrapping_mul(multiplier);
++                let step = product as u32 | 1;
++                let mut hash = (product >> 32) as u32;
++                for _ in 0..hashes {
++                    let at = ((u64::from(hash) * size as u64) >> 32) as usize;
++                    bits[at >> 3] |= 1 << (at & 7);
++                    hash = hash.wrapping_add(step);
++                }
++            }
++            bits
++        };
++        bodies.iter().map(one).collect()
++    });
++    made.iter().map(|bits| PyBytes::new(py, bits)).collect()
++}
++
+ /// The gram index's case fold over newline-normalized UTF-8 bytes: every
+ /// code point to its case orbit's image, other bytes unchanged.
+ ///
+@@ -949,6 +980,7 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+     m.add("SHELL_UNCOUNTED_OPS", crate::shell_binding::UNCOUNTED_OPS.to_vec())?;
+     m.add("SHELL_GREP_LONG_NAMES", shell::programs::grep_long_names())?;
+     m.add_function(wrap_pyfunction!(distinct_gram_count, m)?)?;
++    m.add_function(wrap_pyfunction!(gram_signatures, m)?)?;
+     m.add_function(wrap_pyfunction!(gram_fold, m)?)?;
+     m.add_function(wrap_pyfunction!(gram_fold_digest, m)?)?;
+     m.add_function(wrap_pyfunction!(gram_fold_entries, m)?)?;
+diff --git a/src/vfs/_native.pyi b/src/vfs/_native.pyi
+index 42af588d..97857eca 100644
+--- a/src/vfs/_native.pyi
++++ b/src/vfs/_native.pyi
+@@ -25,6 +25,9 @@ SHELL_UNCOUNTED_OPS: list[str]
+ SHELL_GREP_LONG_NAMES: list[str]
+ 
+ def distinct_gram_count(data: bytes, cap: int) -> int: ...
++def gram_signatures(
++    bodies: list[bytes], per_gram: int, hashes: int, floor: int, cap: int, multiplier: int
++) -> list[bytes]: ...
+ def gram_fold(data: bytes) -> bytes: ...
+ def gram_fold_digest() -> str: ...
+ def gram_fold_entries() -> list[tuple[int, int]]: ...
+diff --git a/src/vfs/models/rows.py b/src/vfs/models/rows.py
+index 3559453e..36627fc8 100644
+--- a/src/vfs/models/rows.py
++++ b/src/vfs/models/rows.py
+@@ -154,7 +154,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
+ 
+ # First-touch writes this into the meta row; every later first touch compares
+ # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
+-SCHEMA_FORMAT_VERSION: Final = 42
++SCHEMA_FORMAT_VERSION: Final = 43
+ 
+ # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
+ LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
+@@ -398,6 +398,7 @@ class VFSTables(NamedTuple):
+     metadata: MetaData
+     entry: Table
+     content: Table
++    signatures: Table
+     blobs: Table
+     versions: Table
+     version_subjects: Table
+@@ -616,6 +617,21 @@ def build_vfs_tables(
+         schema=schema,
+     )
+ 
++    # The trigram signature of a file no index segment holds, keyed as its body is. A row counts only while the
++    # entry's own hash and render generation are the ones it names; the bits are last, as a body is.
++    signatures = Table(
++        "vfs_signatures",
++        metadata,
++        Column("entry_id", ULIDKey(), primary_key=True),
++        Column("body_hash", String(64), nullable=False),
++        Column("render_generation", String(MAX_RENDER_GENERATION_LENGTH), nullable=False),
++        Column("sig_tag", BigInteger, nullable=False),
++        Column("bits", LargeBinary(), nullable=False),
++        schema=schema,
++    )
++
++    _attach_signature_storage_ddl(signatures)
++
+     # Current bytes, one body per bytes-sourced row, keyed by entry identity.
+     # The body column is physically last for the same reason as above.
+     blobs = Table(
+@@ -1137,6 +1153,7 @@ def build_vfs_tables(
+         metadata=metadata,
+         entry=entry,
+         content=content,
++        signatures=signatures,
+         blobs=blobs,
+         versions=versions,
+         version_subjects=version_subjects,
+@@ -1186,6 +1203,12 @@ def _attach_blob_storage_ddl(blobs: Table) -> None:
+     event.listen(blobs, "after_create", external)
+ 
+ 
++def _attach_signature_storage_ddl(signatures: Table) -> None:
++    """Keep the bits in the row, where a scan tests them, and out of the side table: PostgreSQL only."""
++    main = DDL("ALTER TABLE %(fullname)s ALTER COLUMN bits SET STORAGE MAIN").execute_if(dialect="postgresql")
++    event.listen(signatures, "after_create", main)
++
++
+ def _attach_path_range_ddl(grants: Table) -> None:
+     """A range of paths in bytewise order, made with the grants table: PostgreSQL only.
+ 
+diff --git a/src/vfs/models/signatures.py b/src/vfs/models/signatures.py
+new file mode 100644
+index 00000000..a9047983
+--- /dev/null
++++ b/src/vfs/models/signatures.py
+@@ -0,0 +1,111 @@
++"""The trigram signature of a body: a Bloom filter that says a body cannot match and is never wrong.
++
++    bits = signatures_of(["def main(): ..."])[0]
++    tests = signature_tests(verifier.gram_plan())
++    admits(bits, pack_tests(tests))   # False: no gram branch of the pattern can stand in the body
++
++The format is this module's alone: six bits a distinct folded trigram, rounded up to 64, and three bits set a trigram.
++The size is the value's own length. :func:`signature_tag` names the format and the fold, so a row made under others is
++told apart.
++"""
++
++from __future__ import annotations
++
++import hashlib
++from functools import cache, lru_cache
++from typing import TYPE_CHECKING, Final
++
++from vfs.models.code_grams import GRAM_SIZE, folded_bytes, gram_fold_digest
++from vfs.native import extension
++
++if TYPE_CHECKING:
++    from collections.abc import Sequence
++
++SIGNATURE_FORMAT: Final = 1
++BITS_PER_GRAM: Final = 6
++HASHES: Final = 3
++FLOOR_BITS: Final = 512
++CAP_BITS: Final = 131_072
++MULTIPLIER: Final = 0x9E3779B97F4A7C15
++
++MAX_BRANCH_GRAMS: Final = 16
++"""Trigrams of one branch a test asks for; leaving the rest out admits more and never less."""
++
++_LOW32: Final = (1 << 32) - 1
++_LOW64: Final = (1 << 64) - 1
++
++SignatureTests = tuple[tuple[int, ...], ...]
++"""The hashes a body's signature is asked for: every one of at least one branch."""
++
++
++@cache
++def signature_tag() -> int:
++    """Sixty bits of a digest that change when the format, its parameters or the gram fold does."""
++    facts = (
++        f"signature={SIGNATURE_FORMAT};gram={GRAM_SIZE};fold=nl+{gram_fold_digest()};bits={BITS_PER_GRAM}0/10;"
++        f"k={HASHES};floor={FLOOR_BITS};cap={CAP_BITS};step=64"
++    )
++    return int(hashlib.sha256(facts.encode()).hexdigest()[:15], 16)
++
++
++def signatures_of(bodies: Sequence[str | bytes]) -> list[bytes]:
++    """Each body's bits; a body too short to hold a trigram has none set, and no plan admits it."""
++    fold = extension().gram_fold
++    folded = [folded_bytes(body) if isinstance(body, str) else fold(_normalized(body)) for body in bodies]
++    return extension().gram_signatures(folded, BITS_PER_GRAM, HASHES, FLOOR_BITS, CAP_BITS, MULTIPLIER)
++
++
++def signature_tests(plan: Sequence[Sequence[int]] | None) -> SignatureTests | None:
++    """The hashes a gram *plan* asks a signature for, or ``None`` where no signature could rule a body out.
++
++    A branch's first hashes come before any second: a body that lacks a trigram is refused soonest by another one.
++    """
++    if not plan:
++        return None
++    return tuple(
++        tuple(hash_ for turn in zip(*map(_hashes, _kept(branch)), strict=True) for hash_ in turn) for branch in plan
++    )
++
++
++def pack_tests(tests: SignatureTests) -> str:
++    """*tests* as the one text a registered SQL function takes: hashes by commas, branches by semicolons."""
++    return ";".join(",".join(map(str, branch)) for branch in tests)
++
++
++def admits(bits: bytes, packed: str) -> bool:
++    """Whether a body with this signature may hold every gram of some branch of the *packed* tests."""
++    octets = len(bits)
++    for branch in _unpacked(packed):
++        for hash_ in branch:
++            place = (hash_ * octets) >> 29
++            if not bits[place >> 3] >> (place & 7) & 1:
++                break
++        else:
++            return True
++    return False
++
++
++# ---------------------------------------------------------------------------
++# Internal helpers
++# ---------------------------------------------------------------------------
++
++
++def _normalized(raw: bytes) -> bytes:
++    """A stored body's own bytes, which need not be UTF-8, with newlines normalized as a decoded body's are."""
++    return raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n") if b"\r" in raw else raw
++
++
++def _kept(branch: Sequence[int]) -> list[int]:
++    grams, width = sorted(set(branch)), MAX_BRANCH_GRAMS
++    return grams if len(grams) <= width else [grams[turn * len(grams) // width] for turn in range(width)]
++
++
++def _hashes(gram: int) -> tuple[int, ...]:
++    product = (gram * MULTIPLIER) & _LOW64
++    high, step = product >> 32, (product & _LOW32) | 1
++    return tuple((high + turn * step) & _LOW32 for turn in range(HASHES))
++
++
++@lru_cache(maxsize=256)
++def _unpacked(packed: str) -> tuple[tuple[int, ...], ...]:
++    return tuple(tuple(map(int, branch.split(","))) for branch in packed.split(";"))
+diff --git a/src/vfs/storage/backends/database/core.py b/src/vfs/storage/backends/database/core.py
+index 47951c1b..5e166762 100644
+--- a/src/vfs/storage/backends/database/core.py
++++ b/src/vfs/storage/backends/database/core.py
+@@ -73,6 +73,7 @@ from vfs.storage.backends.database.drivers import (
+ )
+ from vfs.storage.backends.database.failures import engine_error_data
+ from vfs.storage.backends.database.oneconnection import SerializedSessions, rearm_on_fresh_connection
++from vfs.storage.backends.database.signatures import register_signature_function
+ 
+ if TYPE_CHECKING:
+     from collections.abc import Awaitable, Callable, Mapping
+@@ -356,6 +357,8 @@ def _install_sqlite_transaction_control(sync_engine: Engine, profile: DialectPro
+         # A connection already carrying the function skips the load.
+         if vector and not has_sqlite_vec(cursor):
+             load_sqlite_vec(dbapi_connection)
++        if profile.signature_test == "registered":
++            register_signature_function(dbapi_connection)
+         for statement in profile.session_settings:
+             cursor.execute(statement)
+         cursor.close()
+diff --git a/src/vfs/storage/backends/database/dialects.py b/src/vfs/storage/backends/database/dialects.py
+index 523e106c..88b2f535 100644
+--- a/src/vfs/storage/backends/database/dialects.py
++++ b/src/vfs/storage/backends/database/dialects.py
+@@ -78,6 +78,9 @@ RangeSource = Literal["json_each", "unnest"]
+ TargetSeek = Literal["lateral", "scalar_join"]
+ BodySlice = Literal["blob_cast", "convert_to"]
+ 
++SignatureTest = Literal["get_bit", "registered"]
++"""How a statement tests a bit of a stored signature: the engine's own ``get_bit``, or a function vfs registers."""
++
+ RELABEL_ROWS: Final = 50_000
+ """Entry rows per relabel chunk, the default every profile declares: the
+ bound measured safe on every engine vfs has run (see ``relabel_rows``)."""
+@@ -434,6 +437,8 @@ class DialectProfile:
+     ann_honours_scope: bool = False
+     range_source: RangeSource | None = None
+     body_slice: BodySlice | None = None
++    # ``None``, the floor's, tests no signature: every pending body is read.
++    signature_test: SignatureTest | None = None
+     range_join: str = "JOIN"
+     range_settings: tuple[str, ...] = ()
+     range_fence: str | None = None
+@@ -516,6 +521,7 @@ SQLITE: Final = DialectProfile(
+     ),
+     range_source="json_each",
+     body_slice="blob_cast",
++    signature_test="registered",
+     range_join="CROSS JOIN",
+     range_fence="MATERIALIZED",
+     # Plan-pinned: after ANALYZE every root clause still seeks the path index with the facts beside the OR.
+@@ -572,6 +578,7 @@ POSTGRESQL: Final = DialectProfile(
+     ),
+     range_source="unnest",
+     body_slice="convert_to",
++    signature_test="get_bit",
+     range_settings=("SELECT set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_custom_plan', true)",),
+     ann_honours_scope=True,
+     # Plan-pinned: a BitmapOr of path-index scans with the facts beside the OR, as without them.
+diff --git a/src/vfs/storage/backends/database/grep.py b/src/vfs/storage/backends/database/grep.py
+index 275b0532..6c73d70f 100644
+--- a/src/vfs/storage/backends/database/grep.py
++++ b/src/vfs/storage/backends/database/grep.py
+@@ -86,6 +86,7 @@ from vfs.deadline import (
+ from vfs.models import GrepHit, GrepLine
+ from vfs.models.code_grams import GramOr, gram_query
+ from vfs.models.postings import PostingCorruptionError
++from vfs.models.signatures import signature_tests
+ from vfs.native import extension
+ from vfs.offload import CONTENT_BYTE_BUDGET, VerifyOffload, judge_rows, wall_truncation
+ from vfs.paths import Path
+@@ -135,6 +136,7 @@ from vfs.storage.backends.database.scope import (
+     trash_scope,
+ )
+ from vfs.storage.backends.database.seams import seam
++from vfs.storage.backends.database.signatures import signature_filter
+ 
+ if TYPE_CHECKING:
+     from collections.abc import Sequence
+@@ -270,7 +272,8 @@ async def grep_rows(
+     except PatternError as exc:
+         error = classified(ErrorKind.invalid, detail=f"grep pattern {pattern!r}: {exc}")
+         return refused("grep", error)
+-    plan = gram_query(verifier.gram_plan())
++    branches = verifier.gram_plan()
++    plan = gram_query(branches)
+     if plan.is_any() and not invert_match and not allow_scan:
+         detail = (
+             f"grep pattern {pattern!r} yields no indexable literal; "
+@@ -392,6 +395,7 @@ async def grep_rows(
+                     scope_roots=channels.roots,
+                     scope_facts=scope_facts(tables.entry, profile, parameter_budget, membership_budget, channels.arms),
+                     view=view,
++                    signature=None if scan_all else signature_filter(tables, profile, signature_tests(branches)),
+                 )
+                 scanned = len(nominated)
+                 if overflow and "candidate budget" not in truncations:
+diff --git a/src/vfs/storage/backends/database/maintenance.py b/src/vfs/storage/backends/database/maintenance.py
+index 8f9c12d1..0dc54da2 100644
+--- a/src/vfs/storage/backends/database/maintenance.py
++++ b/src/vfs/storage/backends/database/maintenance.py
+@@ -78,6 +78,7 @@ from vfs.storage.backends.database.signals import (
+     publish_signal,
+     sweep_undeclared_signals,
+ )
++from vfs.storage.backends.database.signatures import sweep_signatures
+ 
+ if TYPE_CHECKING:
+     from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+@@ -206,6 +207,8 @@ async def refresh(context: MaintenanceContext) -> Maintenance:
+             return refused("refresh", refusal)
+         cursor = ChunkCursor()
+         result = await _refresh_phases(context, tables, lost, token, cursor)
++        if result.success:
++            await _swept(context, tables)
+         return _as_refresh(await _embedded(context, tables, lost, token, result, cursor.resplit))
+ 
+ 
+@@ -378,6 +381,7 @@ async def _rebuild_phases(
+     result = await _gram_phases(context, tables, lost, token)
+     if not result.success:
+         return result
++    await _swept(context, tables)
+     warnings: list[ResultError] = []
+     if report.unrendered:
+         warnings.append(
+@@ -594,6 +598,19 @@ async def _gram_phases(context: MaintenanceContext, tables: VFSTables, lost: asy
+     return with_notes(reclaimed, notes)
+ 
+ 
++async def _swept(context: MaintenanceContext, tables: VFSTables) -> None:
++    """Drop the signature rows no scan needs, a short transaction a slice; a slice refused is left for the next pass."""
++    host, after = context.host, None
++
++    async def one_slice(session: AsyncSession) -> Maintenance:
++        nonlocal after
++        after = await sweep_signatures(session, tables, host.profile, host.membership_budget, after=after)
++        return Maintenance(ops=(context.verb,))
++
++    while (await context.execute_maintenance(context.verb, one_slice, Maintenance)).success and after is not None:
++        pass
++
++
+ async def _refresh_phases(
+     context: MaintenanceContext, tables: VFSTables, lost: asyncio.Event, token: str, cursor: ChunkCursor
+ ) -> Maintenance:
+diff --git a/src/vfs/storage/backends/database/render.py b/src/vfs/storage/backends/database/render.py
+index 8a8bbb9f..b8ad1d6f 100644
+--- a/src/vfs/storage/backends/database/render.py
++++ b/src/vfs/storage/backends/database/render.py
+@@ -54,6 +54,7 @@ from vfs.results import ErrorKind, Maintenance, RenderingReport, ResultError, Se
+ from vfs.storage.backends.database.bulk import bulk_insert
+ from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, chunked
+ from vfs.storage.backends.database.membership import membership, rare
++from vfs.storage.backends.database.signatures import SignedText, drop_signatures, insert_signatures, signature_rows
+ 
+ if TYPE_CHECKING:
+     from collections.abc import Mapping, Sequence
+@@ -395,6 +396,13 @@ async def land_renderings(
+     ]
+     for page in byte_chunked(texts, _text_row_size, BLOB_PAGE_BYTES):
+         await bulk_insert(session, content, page)
++    signed = [
++        SignedText(item.entry_id, item.rendering.text, item.content_hash, item.generation)
++        for item in landed
++        if item.rendering.text is not None
++    ]
++    await drop_signatures(session, tables, profile, membership_budget, [item.entry_id for item in landed])
++    await insert_signatures(session, tables, await signature_rows(signed))
+     for item in landed:
+         report.record(item)
+     return Maintenance(ops=("rebuild",))
+diff --git a/src/vfs/storage/backends/database/scope.py b/src/vfs/storage/backends/database/scope.py
+index ba1b4ca7..8bbeac2a 100644
+--- a/src/vfs/storage/backends/database/scope.py
++++ b/src/vfs/storage/backends/database/scope.py
+@@ -65,6 +65,7 @@ if TYPE_CHECKING:
+     from vfs.storage.backends.database.dialects import DialectProfile
+     from vfs.storage.backends.database.reads import AdmittedScope
+     from vfs.storage.backends.database.rights import Visibility
++    from vfs.storage.backends.database.signatures import SignatureFilter
+ 
+ # Columns every candidate fetch rides beside the caller's mask: the row-gate
+ # facts, size_bytes (prices the content read), the tombstone, and what a
+@@ -283,6 +284,7 @@ async def entries_for_scan(
+     view: Visibility | None = None,
+     index_bounds: Sequence[ColumnElement[bool]] = (),
+     kept_out: Sequence[str] = (),
++    signature: SignatureFilter | None = None,
+ ) -> ScanNominees:
+     """Scan-tier candidate entry rows in path order, capped at *limit*.
+ 
+@@ -316,7 +318,9 @@ async def entries_for_scan(
+     With *kept_out*, the fetch reads in place of the rows awaiting the
+     index the ``encoded`` rows beneath those directories: bodies no
+     index takes, which await nothing, each directory one range of the
+-    path's key.
++    path's key. With a *signature*, a row is a candidate only when its
++    body must be read, so *limit* counts bodies and not files awaiting the
++    index; its binds are spent with the rights.
+     """
+     entry = tables.entry
+     kinds = kind_membership(entry)
+@@ -326,17 +330,21 @@ async def entries_for_scan(
+         base.append(entry.c.encoded)
+     elif not everything:
+         base.append(rare(profile, ~entry.c.encoded))
++    if signature is not None:
++        base.append(signature.predicate)
+     columns = [entry.c.entry_id, *(entry.c[field] for field in sorted((fetched | FETCH_RIDE) - {"content", "vid"}))]
+     cap = min(parameter_budget // 2, profile.expression_depth_budget - EXPRESSION_DEPTH_RESERVE)
++    tested = 0 if signature is None else signature.binds
+     row_filter = None if view is None else view.row_predicate(include_directories=False)
+     if row_filter is not None and row_filter[1] <= cap:
+         pred, vis_binds = row_filter
+-        spend = vis_binds + static_binds([*index_bounds, *beneath])
++        spend = vis_binds + static_binds([*index_bounds, *beneath]) + tested
+         rights: list[tuple[ColumnElement[bool], ...]] = [(pred,)]
+     else:
+         clauses = None if view is None else view.clauses()
+         groups = [] if clauses is None else _packed(clauses, cap)
+         spend = max((group.binds for group in groups), default=0) + static_binds([*index_bounds, *beneath])
++        spend += tested
+         rights = [()] if clauses is None else [(g.predicate,) for g in groups]
+     # The ext ride fits what the widest group leaves; wider, it drops to the gate.
+     room = min(membership_budget, dialects.membership_budget(profile, parameter_budget - spend))
+@@ -366,12 +374,13 @@ async def entries_for_scan(
+         liveness = liveness_filters(entry, profile, include_meta=False, trashed=trashed)
+         ridden = () if ride.predicate is None else (ride.predicate,)
+         wheres = [and_(entry.c.path != "/", *liveness, *ridden)]
++    source = entry if signature is None else signature.source
+     merged: dict[str, RowMapping] = {}
+     overflow = False
+     for where, group in product(wheres, rights):
+         if deadline.expired():
+             break
+-        stmt = select(*columns).where(*base, where, *group).order_by(entry.c.path).limit(limit + 1)
++        stmt = select(*columns).select_from(source).where(*base, where, *group).order_by(entry.c.path).limit(limit + 1)
+         fetched_rows = list((await session.execute(stmt)).mappings())
+         overflow = overflow or len(fetched_rows) > limit
+         merged.update({mapping["path"]: mapping for mapping in fetched_rows})
+diff --git a/src/vfs/storage/backends/database/signatures.py b/src/vfs/storage/backends/database/signatures.py
+new file mode 100644
+index 00000000..1b58b3a1
+--- /dev/null
++++ b/src/vfs/storage/backends/database/signatures.py
+@@ -0,0 +1,171 @@
++"""The signature rows: what a write stores for a file no index segment holds, and what grep's scan side asks of them.
++
++One row a file, keyed by the entry as its body is. A row counts only while the entry still holds the text it was
++made from: the join in :func:`signature_join` matches the entry's own ``content_hash`` and ``render_generation``,
++so a stale row reads as an absent one and the body is fetched. Nothing has to be deleted for an answer to be right.
++"""
++
++from __future__ import annotations
++
++from typing import TYPE_CHECKING, Any, Final, NamedTuple
++
++from sqlalchemy import Boolean, and_, delete, func, literal_column, or_, select
++
++from vfs.models.signatures import admits, pack_tests, signature_tag, signatures_of
++from vfs.offload import MEASURE_OFFLOAD_BYTES, MEASURE_OFFLOAD_ITEMS, call_offloaded, offload_pool
++from vfs.storage.backends.database.bulk import bulk_insert
++from vfs.storage.backends.database.dialects import chunked
++from vfs.storage.backends.database.membership import membership
++
++if TYPE_CHECKING:
++    from collections.abc import Sequence
++
++    from sqlalchemy import ColumnElement, FromClause
++    from sqlalchemy.ext.asyncio import AsyncSession
++
++    from vfs.models.rows import VFSTables
++    from vfs.models.signatures import SignatureTests
++    from vfs.storage.backends.database.dialects import DialectProfile
++
++SIGNATURE_ADMITS: Final = "vfs_signature_admits"
++"""The function a SQLite connection is given at connect, since SQLite tests no bit of a blob."""
++
++SWEEP_ROWS: Final = 1_000
++"""Signature rows one reclaim transaction reads, and so the most it deletes."""
++
++
++class SignedText(NamedTuple):
++    """One text to sign: the entry that holds it, and the two facts of the entry's row that identify it."""
++
++    entry_id: str
++    text: str | bytes
++    body_hash: str | None
++    render_generation: str | None = None
++
++
++# ---------------------------------------------------------------------------
++# The write's half
++# ---------------------------------------------------------------------------
++
++
++async def signature_rows(signed: Sequence[SignedText]) -> list[dict[str, object]]:
++    """The rows to insert for *signed*: none for a text with no hash to name it."""
++    named = [item for item in signed if item.body_hash is not None]
++    texts = [item.text for item in named]
++    if len(texts) < MEASURE_OFFLOAD_ITEMS and sum(map(len, texts)) < MEASURE_OFFLOAD_BYTES:
++        made = signatures_of(texts)
++    else:
++        made = await call_offloaded(offload_pool(), lambda: signatures_of(texts))
++    tag = signature_tag()
++    return [
++        {
++            "entry_id": item.entry_id,
++            "body_hash": item.body_hash,
++            "render_generation": item.render_generation or "",
++            "sig_tag": tag,
++            "bits": bits,
++        }
++        for item, bits in zip(named, made, strict=True)
++    ]
++
++
++async def drop_signatures(
++    session: AsyncSession, tables: VFSTables, profile: DialectProfile, membership_budget: int, ids: Sequence[str]
++) -> None:
++    """Delete the rows of *ids*, whose texts are replaced or gone, a chunk of keys a statement."""
++    rows = tables.signatures
++    for chunk in chunked(ids, membership_budget):
++        await session.execute(delete(rows).where(membership(rows.c.entry_id, chunk, profile)))
++
++
++async def insert_signatures(session: AsyncSession, tables: VFSTables, rows: Sequence[dict[str, object]]) -> None:
++    """Insert *rows*, paged by the dialect's bulk mode."""
++    await bulk_insert(session, tables.signatures, rows)
++
++
++# ---------------------------------------------------------------------------
++# The reader's half
++# ---------------------------------------------------------------------------
++
++
++class SignatureFilter(NamedTuple):
++    """A scan statement's signature term: what it selects from, the row predicate, and the binds the two spend."""
++
++    source: FromClause
++    predicate: ColumnElement[bool]
++    binds: int
++
++
++def signature_filter(
++    tables: VFSTables, profile: DialectProfile, tests: SignatureTests | None
++) -> SignatureFilter | None:
++    """The rows whose body must be read: a signature that admits *tests*, or no signature of the text now held.
++
++    ``None`` where there is nothing to test or the engine declares no way to test a bit in a statement.
++    """
++    if tests is None or profile.signature_test is None:
++        return None
++    entry, rows = tables.entry, tables.signatures.alias("signed")
++    current = and_(
++        rows.c.entry_id == entry.c.entry_id,
++        rows.c.body_hash == entry.c.content_hash,
++        rows.c.render_generation == func.coalesce(entry.c.render_generation, ""),
++        rows.c.sig_tag == signature_tag(),
++    )
++    if profile.signature_test == "registered":
++        admitted = getattr(func, SIGNATURE_ADMITS)(rows.c.bits, pack_tests(tests)) == 1
++        binds = 2
++    else:
++        admitted = literal_column(_bits_test("signed.bits", tests), Boolean)
++        binds = 0
++    # coalesce(…, '') and the tag, beside the tests' own.
++    return SignatureFilter(entry.outerjoin(rows, current), or_(rows.c.entry_id.is_(None), admitted), binds + 2)
++
++
++def register_signature_function(dbapi_connection: Any) -> None:
++    """Give one SQLite connection :data:`SIGNATURE_ADMITS`."""
++    dbapi_connection.create_function(SIGNATURE_ADMITS, 2, _admits_row, deterministic=True)
++
++
++# ---------------------------------------------------------------------------
++# The reclaim
++# ---------------------------------------------------------------------------
++
++
++async def sweep_signatures(
++    session: AsyncSession, tables: VFSTables, profile: DialectProfile, membership_budget: int, *, after: str | None
++) -> str | None:
++    """Delete one key-ordered slice's garbage: rows of entries a segment serves, deleted entries and absent ones.
++
++    Answers the last key read, or ``None`` when the slice was the last. Rows are claimed ``SKIP LOCKED``, so the
++    sweep never waits on a write and no write waits on it for longer than this short transaction.
++    """
++    entry, rows = tables.entry, tables.signatures
++    page = select(rows.c.entry_id).order_by(rows.c.entry_id).limit(SWEEP_ROWS)
++    if after is not None:
++        page = page.where(rows.c.entry_id > after)
++    keys = list((await session.execute(page)).scalars())
++    for chunk in chunked(keys, membership_budget):
++        needed = select(entry.c.entry_id).where(
++            entry.c.entry_id == rows.c.entry_id, ~entry.c.encoded, entry.c.deleted_at.is_(None)
++        )
++        dead = select(rows.c.entry_id).where(membership(rows.c.entry_id, chunk, profile), ~needed.exists())
++        claimed = list((await session.execute(dead.with_for_update(skip_locked=True, of=rows))).scalars())
++        if claimed:
++            await session.execute(delete(rows).where(membership(rows.c.entry_id, claimed, profile)))
++    return keys[-1] if len(keys) == SWEEP_ROWS else None
++
++
++# ---------------------------------------------------------------------------
++# Internal helpers
++# ---------------------------------------------------------------------------
++
++
++def _bits_test(column: str, tests: SignatureTests) -> str:
++    """The Postgres test as text: integers the engine computed, and never a caller's own words."""
++    term = f"get_bit({column}, (({{}}::bigint * octet_length({column})) >> 29)::int) = 1"
++    return "(" + " OR ".join("(" + " AND ".join(term.format(hash_) for hash_ in one) + ")" for one in tests) + ")"
++
++
++def _admits_row(bits: bytes | None, packed: str) -> int:
++    return 0 if bits is None else int(admits(bits, packed))
+diff --git a/src/vfs/storage/backends/database/topology.py b/src/vfs/storage/backends/database/topology.py
+index 879729c6..a5b5e00f 100644
+--- a/src/vfs/storage/backends/database/topology.py
++++ b/src/vfs/storage/backends/database/topology.py
+@@ -94,6 +94,7 @@ from vfs.storage.backends.database.serialized import (
+ )
+ from vfs.storage.backends.database.session_changes import ChangeNote, notes_of
+ from vfs.storage.backends.database.session_folders import stamp_crossed
++from vfs.storage.backends.database.signatures import SignedText, drop_signatures, insert_signatures, signature_rows
+ from vfs.storage.backends.database.staging import occupant_exists, occupant_record, required_refusal
+ from vfs.storage.backends.database.trash import tombstone_roots
+ from vfs.storage.backends.database.trash_history import record_change
+@@ -1044,10 +1045,12 @@ async def _copy_bodies(
+     body_hashes: dict[str, str] = {}
+     for cut in byte_chunked(bearing, lambda row: cast("int", row["size_bytes"]), BLOB_PAGE_BYTES):
+         texts: list[dict[str, object]] = []
++        signed: list[SignedText] = []
+         binaries: list[dict[str, object]] = []
+         for ids in chunked([row["entry_id"] for row in cut], membership_budget):
+             stmt = (
+                 select(entry.c.entry_id, entry.c.version, entry.c.content_hash, content_col, blobs.c.data)
++                .add_columns(entry.c.render_generation)
+                 .select_from(joined)
+                 .where(membership(entry.c.entry_id, ids, profile))
+             )
+@@ -1057,6 +1060,7 @@ async def _copy_bodies(
+                 dest_id = id_map[row.entry_id]
+                 if row.content is not None:
+                     texts.append({"entry_id": dest_id, "created_at": now, "content": row.content})
++                    signed.append(SignedText(dest_id, row.content, row.content_hash, row.render_generation))
+                     if row.data is None:
+                         text_lines[dest_id] = diff_line_count(row.content)
+                         if row.content_hash is None:
+@@ -1075,6 +1079,7 @@ async def _copy_bodies(
+                 await session.execute(raw_insert, list(chunk))
+         else:
+             await bulk_insert(session, content, texts)
++        await insert_signatures(session, tables, await signature_rows(signed))
+         await bulk_insert(session, blobs, binaries)
+     return text_lines, body_hashes
+ 
+@@ -1200,7 +1205,10 @@ async def _execute_replace_copy(
+         )
+     await session.execute(delete(content).where(content.c.entry_id == occ_id))
+     await session.execute(delete(blobs).where(blobs.c.entry_id == occ_id))
++    await drop_signatures(session, tables, profile, call.membership_budget, [occ_id])
+     if src_content is not None:
++        signed = [SignedText(occ_id, src_content, src_full["content_hash"], src_full["render_generation"])]
++        await insert_signatures(session, tables, await signature_rows(signed))
+         if profile.content_bytes:
+             raw_insert = insert(content).values(
+                 entry_id=bindparam("entry_id"),
+diff --git a/src/vfs/storage/backends/database/trash.py b/src/vfs/storage/backends/database/trash.py
+index 11795e10..9f616be1 100644
+--- a/src/vfs/storage/backends/database/trash.py
++++ b/src/vfs/storage/backends/database/trash.py
+@@ -144,6 +144,7 @@ from vfs.storage.backends.database.serialized import (
+ )
+ from vfs.storage.backends.database.session_changes import ChangeNote, notes_of
+ from vfs.storage.backends.database.session_folders import folder_life, stamp_crossed
++from vfs.storage.backends.database.signatures import drop_signatures
+ from vfs.storage.backends.database.staging import occupant_exists, required_refusal
+ from vfs.storage.backends.database.trash_history import record_change
+ from vfs.storage.grants import LEVEL_RANK, ancestors_and_self
+@@ -1659,6 +1660,7 @@ async def _purge(
+                 raise StaleSnapshot(f"purge lost {len(chunk) - result.rowcount} collected row(s) mid-transaction")
+             await session.execute(delete(tables.content).where(membership(tables.content.c.entry_id, chunk, profile)))
+             await session.execute(delete(tables.blobs).where(membership(tables.blobs.c.entry_id, chunk, profile)))
++            await drop_signatures(session, tables, profile, membership_budget, chunk)
+             await session.execute(delete(tables.versions).where(membership(tables.versions.c.entry_id, chunk, profile)))
+             subjects = tables.version_subjects
+             await session.execute(delete(subjects).where(membership(subjects.c.entry_id, chunk, profile)))
+diff --git a/src/vfs/storage/backends/database/writes.py b/src/vfs/storage/backends/database/writes.py
+index f178ebdc..30f3c2e3 100644
+--- a/src/vfs/storage/backends/database/writes.py
++++ b/src/vfs/storage/backends/database/writes.py
+@@ -97,6 +97,7 @@ from vfs.storage.backends.database.seams import seam
+ from vfs.storage.backends.database.segments import insert_postings
+ from vfs.storage.backends.database.serialized import observe_settled, observe_staged
+ from vfs.storage.backends.database.session_changes import ChangeNote, notes_of
++from vfs.storage.backends.database.signatures import SignedText, drop_signatures, insert_signatures, signature_rows
+ from vfs.storage.backends.database.staging import (
+     RIVAL_COLUMNS,
+     StagedEntry,
+@@ -549,11 +550,12 @@ async def _finish(
+     plan.settle(proven=proven)
+     if plan.errors:
+         return refused(op, *await hinted(session, tables.entry, plan.errors, profile, membership_budget))
++    signed = await _signed_rows(plan)
+     # The guard's window: snapshot read and staging behind us, no
+     # mutation statement run yet. Tests stage rival commits here.
+     await seam("write:before-apply")
+     late, warnings = await _apply(
+-        session, tables, profile, parameter_budget, membership_budget, plan, overwrite=overwrite
++        session, tables, profile, parameter_budget, membership_budget, plan, overwrite=overwrite, signed=signed
+     )
+     if late:
+         return refused(op, *late)
+@@ -582,6 +584,7 @@ async def _apply(
+     plan: WritePlan,
+     *,
+     overwrite: bool,
++    signed: Mapping[str, dict[str, object]],
+ ) -> tuple[list[ResultError], list[ResultError]]:
+     """Run the pinned statement sequence; returns ``(fatal_errors, integrity_warnings)``."""
+     if not plan.staged:
+@@ -624,10 +627,25 @@ async def _apply(
+         )
+     page = _BlobPage(BLOB_PAGE_BYTES, _blob_row_size)
+     await _replace_bodies(session, tables, profile, membership_budget, ordered, now, page, fresh_ids=fresh_ids)
++    # An arbitration may have adopted another caller's row, whose text is not this batch's: its row is left out.
++    bearing = [s for s in ordered if s.kind in CONTENT_KINDS and s.persistence in ("insert", "update")]
++    replaced = [s.entry_id for s in bearing if s.entry_id not in fresh_ids]
++    await drop_signatures(session, tables, profile, membership_budget, replaced)
++    await insert_signatures(session, tables, [signed[s.entry_id] for s in bearing if s.entry_id in signed])
+     bump_errors = await _bump_parents(session, tables.entry, profile, parameter_budget, membership_budget, plan)
+     return bump_errors, ([] if bump_errors else warnings)
+ 
+ 
++async def _signed_rows(plan: WritePlan) -> dict[str, dict[str, object]]:
++    """The signature row of each text the plan stores, by entry, made off the loop past the measuring thresholds."""
++    texts = [
++        SignedText(s.entry_id, s.content, s.content_hash)
++        for s in plan.staged.values()
++        if s.kind in CONTENT_KINDS and s.data is None and s.content is not None
++    ]
++    return {str(row["entry_id"]): row for row in await signature_rows(texts)}
++
++
+ def _staged_notes(plan: WritePlan) -> list[ChangeNote]:
+     """A note for each row the applied *plan* made or wrote over, a parent before what was made beneath it.
+ 
+diff --git a/tests/storage/database/test_signatures.py b/tests/storage/database/test_signatures.py
+new file mode 100644
+index 00000000..46262350
+--- /dev/null
++++ b/tests/storage/database/test_signatures.py
+@@ -0,0 +1,242 @@
++"""The signature rows: grep reads a file awaiting the index only when its stored signature admits the pattern."""
++
++from __future__ import annotations
++
++from typing import TYPE_CHECKING, Any
++
++import pytest
++from sqlalchemy import event, func, select, text, update
++
++from tests.support.documents import pdf_bytes
++from tests.support.partial_callers import SYSTEM
++from tests.support.server_schemas import ENGINE_LEGS, server_storage
++from vfs.models import Entry
++from vfs.models.signatures import CAP_BITS, admits, pack_tests, signature_tests, signatures_of
++from vfs.paths import Path
++from vfs.pattern_matching import compile_verifier
++from vfs.storage.backends.database import grep as grep_module
++from vfs.storage.backends.database import maintenance as maintenance_module
++from vfs.storage.backends.sqlite import SQLiteStorage
++from vfs.storage.protocol import ResolvedPair
++from vfs.storage.replace import EditOperation
++
++if TYPE_CHECKING:
++    from collections.abc import AsyncIterator, Sequence
++
++    from vfs.storage.backends.database import DatabaseStorage
++
++LEGS = [pytest.param(None, id="sqlite"), *ENGINE_LEGS]
++
++
++@pytest.fixture(params=LEGS)
++async def storage(request: pytest.FixtureRequest, tmp_path: Any) -> AsyncIterator[DatabaseStorage]:
++    if request.param is None:
++        yield SQLiteStorage(path=tmp_path / "vfs.db")
++        return
++    async with server_storage(request.param) as made:
++        yield made
++
++
++@pytest.fixture
++def bodies(monkeypatch: pytest.MonkeyPatch) -> list[str]:
++    """The entry ids whose bodies grep fetched, in order."""
++    fetched: list[str] = []
++    inner = grep_module.content_for_entries
++
++    async def spied(session: Any, tables: Any, profile: Any, budget: int, ids: Sequence[str]) -> Any:
++        fetched.extend(ids)
++        return await inner(session, tables, profile, budget, ids)
++
++    monkeypatch.setattr(grep_module, "content_for_entries", spied)
++    return fetched
++
++
++async def _write(storage: DatabaseStorage, files: dict[str, str]) -> None:
++    entries = [Entry(path=Path(path), content=body) for path, body in files.items()]
++    written = await storage.write(entries=entries, parents=True, authority=SYSTEM)
++    assert written.success is True, written.errors
++
++
++async def _grep(storage: DatabaseStorage, pattern: str, **options: Any) -> list[str]:
++    found = await storage.grep(pattern=pattern, authority=SYSTEM)
++    assert found.success is True, found.errors
++    return [str(row.path) for row in found.rows]
++
++
++async def _signed(storage: DatabaseStorage) -> dict[str, str]:
++    """Each signed entry's path and the hash its row names."""
++    entry, rows = storage._host.tables.entry, storage._host.tables.signatures
++    stmt = select(entry.c.path, rows.c.body_hash).join(rows, rows.c.entry_id == entry.c.entry_id)
++    async with storage._host.engine.connect() as conn:
++        return dict((await conn.execute(stmt)).tuples().all())
++
++
++async def _rows(storage: DatabaseStorage) -> int:
++    async with storage._host.engine.connect() as conn:
++        return (await conn.execute(select(func.count()).select_from(storage._host.tables.signatures))).scalar_one()
++
++
++class TestFormat:
++    def test_every_pattern_a_body_matches_is_admitted(self) -> None:
++        body = "The Quick\r\nbrown \ufb01ox \u017ftra\u00dfe\rjumps\n"
++        (bits,) = signatures_of([body])
++        for pattern in ("Quick", "quick", "(brown|absent)", "jumps", "\ufb01ox", "[Tt]he"):
++            verifier = compile_verifier(pattern, fixed_strings=False, word_regexp=False, case_mode="insensitive")
++            tests = signature_tests(verifier.gram_plan())
++            assert tests is None or admits(bits, pack_tests(tests)), pattern
++
++    def test_the_bits_of_one_trigram_and_the_sizes(self) -> None:
++        one, none, some, many = signatures_of(
++            ["abc", "ab", *("".join(chr(0x4E00 + n) for n in range(k)) for k in (90, 20_000))]
++        )
++        assert {at: byte for at, byte in enumerate(one) if byte} == {3: 8, 19: 2, 34: 0x40} and len(one) == 64
++        assert none == bytes(64) and len(some) % 8 == 0 and len(some) > 64 and len(many) == CAP_BITS // 8
++
++    def test_a_plan_with_no_gram_is_not_tested_and_a_wide_branch_is_thinned(self) -> None:
++        assert signature_tests(None) is None
++        assert signature_tests([list(range(100))]) != signature_tests([list(range(99))])
++        assert [len(branch) for branch in signature_tests([list(range(100))]) or ()] == [16 * 3]
++        assert signature_tests([[6_382_179]]) == ((2337689775, 1285117646, 232545517),)
++
++    async def test_postgres_keeps_the_bits_in_the_row(self, storage) -> None:
++        if storage.engine.dialect.name != "postgresql":
++            return
++        kept = text(
++            "SELECT attstorage::text FROM pg_attribute JOIN pg_class ON pg_class.oid = attrelid "
++            "WHERE relname = 'vfs_signatures' AND attname = 'bits' ORDER BY pg_class.oid DESC LIMIT 1"
++        )
++        async with storage._host.engine.connect() as conn:
++            assert list((await conn.execute(kept)).scalars()) == ["m"]
++
++
++class TestGrepReadsOnlyWhatTheSignatureAdmits:
++    async def test_a_just_written_file_is_found_and_the_rest_are_not_read(self, storage, bodies: list[str]) -> None:
++        await _write(
++            storage, {f"/a/{n}.md": f"plain words number {n}\n" for n in range(20)} | {"/a/x.md": "zebracorn\n"}
++        )
++        assert await _grep(storage, "zebracorn") == ["/a/x.md"]
++        assert len(bodies) == 1
++
++    async def test_a_pattern_no_file_holds_reads_no_body(self, storage, bodies: list[str]) -> None:
++        await _write(storage, {f"/a/{n}.md": f"plain words number {n}\n" for n in range(20)})
++        assert await _grep(storage, "zebracorn") == []
++        assert bodies == []
++
++    @pytest.mark.parametrize("damage", ["missing", "stale", "tag"])
++    async def test_a_row_that_does_not_speak_for_the_text_is_ignored(
++        self, storage, bodies: list[str], damage: str
++    ) -> None:
++        await _write(storage, {"/a.md": "zebracorn\n", "/b.md": "plain words\n"})
++        rows = storage._host.tables.signatures
++        blank = bytes(64)
++        stmt = {
++            "missing": rows.delete(),
++            "stale": update(rows).values(body_hash="0" * 64, bits=blank),
++            "tag": update(rows).values(sig_tag=1, bits=blank),
++        }[damage]
++        async with storage._host.engine.begin() as conn:
++            await conn.execute(stmt)
++        assert await _grep(storage, "zebracorn") == ["/a.md"]
++        assert len(bodies) == 2
++
++    async def test_the_scan_budget_counts_bodies_and_not_files_pending(
++        self, storage, monkeypatch: pytest.MonkeyPatch
++    ) -> None:
++        monkeypatch.setattr(grep_module, "SCAN_TIER_BUDGET", 3)
++        await _write(storage, {f"/a/{n}.md": f"plain words number {n}\n" for n in range(20)} | {"/z.md": "zebracorn\n"})
++        found = await storage.grep(pattern="zebracorn", authority=SYSTEM)
++        assert ([str(row.path) for row in found.rows], found.errors) == (["/z.md"], [])
++
++
++class TestEveryChangeOfTextKeepsTheRowTrue:
++    async def test_an_edit_and_an_overwrite_replace_the_row(self, storage, bodies: list[str]) -> None:
++        await _write(storage, {"/a.md": "first words\n"})
++        before = (await _signed(storage))["/a.md"]
++        edit = EditOperation(old="first", new="zebracorn")
++        assert (await storage.edit(edits=[edit], path=Path("/a.md"), authority=SYSTEM)).success is True
++        after = await _signed(storage)
++        assert after["/a.md"] != before and await _rows(storage) == 1
++        assert await _grep(storage, "zebracorn") == ["/a.md"]
++        await _write(storage, {"/a.md": "third words\n"})
++        bodies.clear()
++        assert await _grep(storage, "zebracorn") == [] and bodies == [] and await _rows(storage) == 1
++
++    async def test_a_copy_a_move_a_delete_and_a_restore(self, storage, bodies: list[str]) -> None:
++        await _write(storage, {"/d/a.md": "zebracorn\n", "/d/b.md": "plain words\n"})
++        assert (await storage.copy(operations=[ResolvedPair(Path("/d"), Path("/e"))], authority=SYSTEM)).success is True
++        assert await _rows(storage) == 4
++        assert await _grep(storage, "zebracorn") == ["/d/a.md", "/e/a.md"] and len(bodies) == 2
++        assert (await storage.move(operations=[ResolvedPair(Path("/e"), Path("/f"))], authority=SYSTEM)).success is True
++        assert (await storage.delete(path=Path("/d"), authority=SYSTEM)).success is True
++        bodies.clear()
++        assert await _grep(storage, "zebracorn") == ["/f/a.md"] and len(bodies) == 1
++        assert (await storage.restore(path=Path("/d"), authority=SYSTEM)).success is True
++        bodies.clear()
++        assert await _grep(storage, "zebracorn") == ["/d/a.md", "/f/a.md"] and len(bodies) == 2
++
++    async def test_a_replacing_copy_signs_the_text_it_stores(self, storage, bodies: list[str]) -> None:
++        await _write(storage, {"/a.md": "zebracorn\n", "/b.md": "plain words\n"})
++        pairs = [ResolvedPair(Path("/a.md"), Path("/b.md"))]
++        assert (await storage.copy(operations=pairs, replace=True, authority=SYSTEM)).success is True
++        signed = await _signed(storage)
++        assert signed["/a.md"] == signed["/b.md"]
++        assert await _grep(storage, "zebracorn") == ["/a.md", "/b.md"]
++        bodies.clear()
++        assert await _grep(storage, "plain") == [] and bodies == []
++
++    async def test_a_landed_rendering_is_signed_under_its_own_identity(
++        self, storage, bodies: list[str], monkeypatch: pytest.MonkeyPatch
++    ) -> None:
++        async def unswept(*_args: Any, **_kwargs: Any) -> None:
++            return None
++
++        # The pass that lands a rendering indexes it too, so its row is seen only while the sweep is held off.
++        monkeypatch.setattr(maintenance_module, "_swept", unswept)
++        entry = Entry(path=Path("/a.pdf"), data=pdf_bytes(["zebracorn in a pdf"]))
++        assert (await storage.write(entries=[entry], parents=True, authority=SYSTEM)).success is True
++        assert await _rows(storage) == 0
++        assert (await storage.rebuild()).success is True
++        assert await _rows(storage) == 1
++        entries = storage._host.tables.entry
++        async with storage._host.engine.begin() as conn:
++            await conn.execute(update(entries).where(entries.c.kind == "file").values(encoded=False))
++        bodies.clear()
++        assert await _grep(storage, "zebracorn") == ["/a.pdf"] and len(bodies) == 1
++        bodies.clear()
++        assert await _grep(storage, "quaggaling") == [] and bodies == []
++
++
++class TestReclaim:
++    async def test_a_rebuild_and_a_refresh_leave_no_row_of_an_indexed_file(self, storage, bodies: list[str]) -> None:
++        await _write(storage, {"/a.md": "zebracorn\n", "/b.md": "plain words\n"})
++        assert (await storage.rebuild()).success is True
++        assert await _rows(storage) == 0
++        await _write(storage, {"/c.md": "zebracorn again\n"})
++        assert list(await _signed(storage)) == ["/c.md"]
++        assert (await storage.refresh()).success is True
++        assert await _rows(storage) == 0
++        assert await _grep(storage, "zebracorn") == ["/a.md", "/c.md"]
++
++    async def test_a_file_the_index_refuses_keeps_its_row(self, storage, bodies: list[str]) -> None:
++        await _write(storage, {"/a.md": "plain words\n", "/big.txt": "plain words " * 200_000})
++        assert (await storage.rebuild()).success is True
++        assert list(await _signed(storage)) == ["/big.txt"]
++        assert await _grep(storage, "zebracorn") == [] and bodies == []
++
++
++class TestBatch:
++    @pytest.mark.slow
++    async def test_ten_thousand_files_write_their_rows_inside_the_caps(self, storage, bodies: list[str]) -> None:
++        widest = 0
++
++        @event.listens_for(storage._host.engine.sync_engine, "before_cursor_execute")
++        def widen(conn: Any, cursor: Any, sql: str, parameters: Any, context: Any, executemany: bool) -> None:
++            nonlocal widest
++            widest = max(widest, 0 if executemany else len(parameters or ()))
++
++        files = {f"/a/{n % 100}/{n}.md": f"plain words number {n}\n" for n in range(10_000)}
++        await _write(storage, files)
++        assert await _rows(storage) == 10_000
++        await _write(storage, {path: body + "zebracorn\n" for path, body in files.items()})
++        assert await _rows(storage) == 10_000 and widest <= 32_700
++        assert await _grep(storage, "quaggaling") == [] and bodies == []
