@@ -188,6 +188,16 @@ Inside a credentialed connection the records of `httpx2`, `httpcore2` and the MC
 
 Upgrade every process on a store before you run `rebuild`. A process older than this rule has no refusal. Beside an index a newer process has rebuilt, it plans with the old fold and can leave a file out without a signal, and a `rebuild` it runs puts the old index back.
 
+An upgrade can also change how files are split for `search`. The `rebuild` after such an upgrade splits every file again, which at ten million files is about four hours of work on four cores. Until it publishes, `refresh` is refused. `grep` and `search` still answer, and they answer in full while no more than 25,000 written files await the index. Past that they answer in part, and the answer says so. So start this `rebuild` when few files are being written, and start no large batch until it publishes.
+
+### Let an Index Pass Start Processes
+
+**An index pass starts up to four short-lived Python processes, and each may take up to 400 MB.** A file is parsed in one of them and never in your application, so a file that makes a parser crash costs that process and not yours. They end with the pass. They are counted for each pass, so a host that runs the passes of two file systems side by side needs memory for eight. Give a container that much memory, and the right to start processes.
+
+A host that cannot start one still builds the index. It splits its files as plain text and reads no reference out of a Markdown file. A limit on processes that is always met, a sandbox that forbids them, and an application frozen into one program all end this way. The pass answers one warning whose `data` holds `"leg": "grammar"`, a count as `unparsed` and the `reason`, and the logger `vfs.storage.backends.database.engine` writes one `WARNING` for each storage. The next `rebuild` on a host that can start a process splits those files again. **Where several hosts share a database, run the passes on those that can start processes.** Otherwise each such file is split twice, and may be embedded twice.
+
+A process that is ended from outside for memory, or that takes over ten seconds because the machine is overloaded, leaves its file split as plain text as well. That file stays so until its text changes, and `rebuild` does not mend it. The pass counts it in a record whose `data` holds `failed`, and `by` with a key such as `python:died` or `python:deadline`. If such a record names a language that gave none before, on a pass that ran while the machine was busy, look at the load and the memory of that host.
+
 ## Step 10: Give the Application Its Programs
 
 VFS installs wasiverse, the library that runs programs such as Python and `jq` in a sandbox, and no program. **A program's files are put on the host when the application is built, and no call of VFS downloads one.** A program that is not there when a file system starts is not offered.

@@ -257,6 +257,11 @@ None
 
 `rebuild` and `refresh` are the two index passes of a storage backend, and each returns a `Maintenance`. Its `rendering` is a `RenderingReport`: how many files that are not text the pass rendered to text, counted by how each rendering ended. Its `embedding` is an `EmbeddingReport`: how many chunks the pass turned into vectors, and with which model. Its `retention` is a `RetentionReport`: how many expired deleted roots, orphaned entries, and expired trash-history file rows a completed `rebuild` removed, and when the pass ran (`None` on `refresh`). `rendering` is `None` when the pass found nothing to render. `embedding` is `None` when the storage has no embedder, or when the pass did not reach that step. A `Maintenance` holds no rows and has no length.
 
+A pass that had trouble with a parse says so in one record among its `errors`, whose `data` holds `"leg": "grammar"`. The pass still succeeds, and every file is still found by `grep` and `search`. The record is one of two.
+
+- **Some parses failed.** The kind is `budget_exhausted` and the severity `info`. `failed` counts them, and `by` counts them by language and cause, as in `{"yaml:died": 2, "links:reads": 1}`. The language is `links` for the references of a Markdown file and `notebook` for a notebook. A file whose parse failed is split as plain text, or gives no references, until its text changes.
+- **The host could start no process to parse in.** The kind is `unavailable` and the severity `warning`. `unparsed` counts the files split as plain text without references, and `reason` says why no process started. The next `rebuild` on a host that can start one splits them again.
+
 ```python
 from vfs import (
     EmbeddingReport,
