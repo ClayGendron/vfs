@@ -1,0 +1,114 @@
+{
+ "words alone, no bits": {
+  "median file": {
+   "WAL": 1591,
+   "writes counted": 198,
+   "bits": 0,
+   "words": 1441
+  },
+  "any file": {
+   "WAL": 3279,
+   "writes counted": 198,
+   "bits": 0,
+   "words": 3289
+  }
+ },
+ "round one: pow2 2.5, k1": {
+  "median file": {
+   "WAL": 2046,
+   "writes counted": 198,
+   "bits": 497,
+   "words": 1441
+  },
+  "any file": {
+   "WAL": 3954,
+   "writes counted": 198,
+   "bits": 677,
+   "words": 3289
+  }
+ },
+ "fixed 4096, k1": {
+  "median file": {
+   "WAL": 2061,
+   "writes counted": 198,
+   "bits": 512,
+   "words": 1441
+  },
+  "any file": {
+   "WAL": 3776,
+   "writes counted": 198,
+   "bits": 512,
+   "words": 3289
+  }
+ },
+ "fixed 8192, k1": {
+  "median file": {
+   "WAL": 2618,
+   "writes counted": 198,
+   "bits": 1024,
+   "words": 1441
+  },
+  "any file": {
+   "WAL": 4311,
+   "writes counted": 198,
+   "bits": 1024,
+   "words": 3289
+  }
+ },
+ "fixed 8192, k2": {
+  "median file": {
+   "WAL": 2618,
+   "writes counted": 198,
+   "bits": 1024,
+   "words": 1441
+  },
+  "any file": {
+   "WAL": 4311,
+   "writes counted": 198,
+   "bits": 1024,
+   "words": 3289
+  }
+ },
+ "4 bits, k3": {
+  "median file": {
+   "WAL": 2123,
+   "writes counted": 198,
+   "bits": 569,
+   "words": 1441
+  },
+  "any file": {
+   "WAL": 4045,
+   "writes counted": 198,
+   "bits": 771,
+   "words": 3289
+  }
+ },
+ "6 bits, k3": {
+  "median file": {
+   "WAL": 2424,
+   "writes counted": 198,
+   "bits": 853,
+   "words": 1441
+  },
+  "any file": {
+   "WAL": 4414,
+   "writes counted": 199,
+   "bits": 1153,
+   "words": 3289
+  }
+ },
+ "8 bits, k3": {
+  "median file": {
+   "WAL": 2727,
+   "writes counted": 198,
+   "bits": 1135,
+   "words": 1441
+  },
+  "any file": {
+   "WAL": 4791,
+   "writes counted": 199,
+   "bits": 1536,
+   "words": 3289
+  }
+ }
+}

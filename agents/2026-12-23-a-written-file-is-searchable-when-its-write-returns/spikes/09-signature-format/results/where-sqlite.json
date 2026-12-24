@@ -1,0 +1,964 @@
+{
+ "1 trigram": {
+  "arms": 1,
+  "trigrams": [
+   1
+  ],
+  "100": {
+   "sql, 16 a group": {
+    "ms": 0.227,
+    "pass": 81,
+    "terms": 3,
+    "text": 6849
+   },
+   "sql, first hash 16 a group": {
+    "ms": 0.188,
+    "pass": 87,
+    "terms": 1,
+    "text": 2441
+   },
+   "function, Python": {
+    "ms": 0.263,
+    "pass": 81
+   },
+   "function, compiled": {
+    "ms": 0.262,
+    "pass": 81
+   },
+   "fetched, compiled": {
+    "ms": 0.16,
+    "pass": 81
+   }
+  },
+  "1000": {
+   "sql, 16 a group": {
+    "ms": 2.551,
+    "pass": 796,
+    "terms": 3,
+    "text": 6849
+   },
+   "sql, first hash 16 a group": {
+    "ms": 2.26,
+    "pass": 852,
+    "terms": 1,
+    "text": 2441
+   },
+   "function, Python": {
+    "ms": 3.096,
+    "pass": 796
+   },
+   "function, compiled": {
+    "ms": 3.059,
+    "pass": 796
+   },
+   "fetched, compiled": {
+    "ms": 2.026,
+    "pass": 796
+   }
+  },
+  "2500": {
+   "sql, 16 a group": {
+    "ms": 7.774,
+    "pass": 2006,
+    "terms": 3,
+    "text": 6849
+   },
+   "sql, first hash 16 a group": {
+    "ms": 6.302,
+    "pass": 2130,
+    "terms": 1,
+    "text": 2441
+   },
+   "function, Python": {
+    "ms": 7.915,
+    "pass": 2006
+   },
+   "function, compiled": {
+    "ms": 8.369,
+    "pass": 2006
+   },
+   "fetched, compiled": {
+    "ms": 6.773,
+    "pass": 2006
+   }
+  },
+  "10000": {
+   "sql, 16 a group": {
+    "ms": 38.441,
+    "pass": 8009,
+    "terms": 3,
+    "text": 6849
+   },
+   "sql, first hash 16 a group": {
+    "ms": 28.946,
+    "pass": 8529,
+    "terms": 1,
+    "text": 2441
+   },
+   "function, Python": {
+    "ms": 40.751,
+    "pass": 8009
+   },
+   "function, compiled": {
+    "ms": 37.95,
+    "pass": 8009
+   },
+   "fetched, compiled": {
+    "ms": 34.953,
+    "pass": 8009
+   }
+  },
+  "25000": {
+   "sql, 16 a group": {
+    "ms": 86.154,
+    "pass": 19916,
+    "terms": 3,
+    "text": 6849
+   },
+   "sql, first hash 16 a group": {
+    "ms": 77.374,
+    "pass": 21287,
+    "terms": 1,
+    "text": 2441
+   },
+   "function, Python": {
+    "ms": 97.581,
+    "pass": 19916
+   },
+   "function, compiled": {
+    "ms": 97.359,
+    "pass": 19916
+   },
+   "fetched, compiled": {
+    "ms": 92.931,
+    "pass": 19916
+   }
+  }
+ },
+ "identifier": {
+  "arms": 1,
+  "trigrams": [
+   10
+  ],
+  "100": {
+   "sql, 16 a group": {
+    "ms": 0.086,
+    "pass": 1,
+    "terms": 30,
+    "text": 66335
+   },
+   "sql, first hash 16 a group": {
+    "ms": 0.083,
+    "pass": 3,
+    "terms": 10,
+    "text": 22269
+   },
+   "function, Python": {
+    "ms": 0.101,
+    "pass": 1
+   },
+   "function, compiled": {
+    "ms": 0.118,
+    "pass": 1
+   },
+   "fetched, compiled": {
+    "ms": 0.137,
+    "pass": 1
+   }
+  },
+  "1000": {
+   "sql, 16 a group": {
+    "ms": 0.845,
+    "pass": 14,
+    "terms": 30,
+    "text": 66335
+   },
+   "sql, first hash 16 a group": {
+    "ms": 0.72,
+    "pass": 25,
+    "terms": 10,
+    "text": 22269
+   },
+   "function, Python": {
+    "ms": 1.044,
+    "pass": 14
+   },
+   "function, compiled": {
+    "ms": 1.28,
+    "pass": 14
+   },
+   "fetched, compiled": {
+    "ms": 1.778,
+    "pass": 14
+   }
+  },
+  "2500": {
+   "sql, 16 a group": {
+    "ms": 2.287,
+    "pass": 30,
+    "terms": 30,
+    "text": 66335
+   },
+   "sql, first hash 16 a group": {
+    "ms": 1.845,
+    "pass": 63,
+    "terms": 10,
+    "text": 22269
+   },
+   "function, Python": {
+    "ms": 2.709,
+    "pass": 30
+   },
+   "function, compiled": {
+    "ms": 3.256,
+    "pass": 30
+   },
+   "fetched, compiled": {
+    "ms": 5.022,
+    "pass": 30
+   }
+  },
+  "10000": {
+   "sql, 16 a group": {
+    "ms": 12.173,
+    "pass": 123,
+    "terms": 30,
+    "text": 66335
+   },
+   "sql, first hash 16 a group": {
+    "ms": 10.775,
+    "pass": 256,
+    "terms": 10,
+    "text": 22269
+   },
+   "function, Python": {
+    "ms": 13.747,
+    "pass": 123
+   },
+   "function, compiled": {
+    "ms": 16.476,
+    "pass": 123
+   },
+   "fetched, compiled": {
+    "ms": 29.402,
+    "pass": 123
+   }
+  },
+  "25000": {
+   "sql, 16 a group": {
+    "ms": 30.812,
+    "pass": 285,
+    "terms": 30,
+    "text": 66335
+   },
+   "sql, first hash 16 a group": {
+    "ms": 27.769,
+    "pass": 602,
+    "terms": 10,
+    "text": 22269
+   },
+   "function, Python": {
+    "ms": 34.637,
+    "pass": 285
+   },
+   "function, compiled": {
+    "ms": 41.194,
+    "pass": 285
+   },
+   "fetched, compiled": {
+    "ms": 75.11,
+    "pass": 285
+   }
+  }
+ },
+ "phrase": {
+  "arms": 1,
+  "trigrams": [
+   25
+  ],
+  "100": {
+   "sql, 16 a group": {
+    "ms": 0.093,
+    "pass": 0,
+    "terms": 48,
+    "text": 106009
+   },
+   "sql, first hash 16 a group": {
+    "ms": 0.087,
+    "pass": 0,
+    "terms": 16,
+    "text": 35495
+   },
+   "function, Python": {
+    "ms": 0.102,
+    "pass": 0
+   },
+   "function, compiled": {
+    "ms": 0.121,
+    "pass": 0
+   },
+   "fetched, compiled": {
+    "ms": 0.128,
+    "pass": 0
+   }
+  },
+  "1000": {
+   "sql, 16 a group": {
+    "ms": 0.793,
+    "pass": 0,
+    "terms": 48,
+    "text": 106009
+   },
+   "sql, first hash 16 a group": {
+    "ms": 0.774,
+    "pass": 0,
+    "terms": 16,
+    "text": 35495
+   },
+   "function, Python": {
+    "ms": 1.058,
+    "pass": 0
+   },
+   "function, compiled": {
+    "ms": 1.256,
+    "pass": 0
+   },
+   "fetched, compiled": {
+    "ms": 1.789,
+    "pass": 0
+   }
+  },
+  "2500": {
+   "sql, 16 a group": {
+    "ms": 2.018,
+    "pass": 0,
+    "terms": 48,
+    "text": 106009
+   },
+   "sql, first hash 16 a group": {
+    "ms": 1.973,
+    "pass": 0,
+    "terms": 16,
+    "text": 35495
+   },
+   "function, Python": {
+    "ms": 2.752,
+    "pass": 0
+   },
+   "function, compiled": {
+    "ms": 3.191,
+    "pass": 0
+   },
+   "fetched, compiled": {
+    "ms": 4.835,
+    "pass": 0
+   }
+  },
+  "10000": {
+   "sql, 16 a group": {
+    "ms": 12.048,
+    "pass": 1,
+    "terms": 48,
+    "text": 106009
+   },
+   "sql, first hash 16 a group": {
+    "ms": 11.393,
+    "pass": 14,
+    "terms": 16,
+    "text": 35495
+   },
+   "function, Python": {
+    "ms": 14.329,
+    "pass": 1
+   },
+   "function, compiled": {
+    "ms": 16.224,
+    "pass": 1
+   },
+   "fetched, compiled": {
+    "ms": 27.652,
+    "pass": 1
+   }
+  },
+  "25000": {
+   "sql, 16 a group": {
+    "ms": 33.853,
+    "pass": 3,
+    "terms": 48,
+    "text": 106009
+   },
+   "sql, first hash 16 a group": {
+    "ms": 29.806,
+    "pass": 31,
+    "terms": 16,
+    "text": 35495
+   },
+   "function, Python": {
+    "ms": 34.797,
+    "pass": 3
+   },
+   "function, compiled": {
+    "ms": 40.23,
+    "pass": 3
+   },
+   "fetched, compiled": {
+    "ms": 72.779,
+    "pass": 3
+   }
+  }
+ },
+ "5 arms": {
+  "arms": 5,
+  "trigrams": [
+   14,
+   16,
+   13,
+   15,
+   17
+  ],
+  "100": {
+   "sql, 16 a group": {
+    "ms": 0.288,
+    "pass": 0,
+    "terms": 222,
+    "text": 489389
+   },
+   "sql, first hash 16 a group": {
+    "ms": 0.26,
+    "pass": 1,
+    "terms": 74,
+    "text": 163315
+   },
+   "function, Python": {
+    "ms": 0.242,
+    "pass": 0
+   },
+   "function, compiled": {
+    "ms": 0.125,
+    "pass": 0
+   },
+   "fetched, compiled": {
+    "ms": 0.134,
+    "pass": 0
+   }
+  },
+  "1000": {
+   "sql, 16 a group": {
+    "ms": 3.068,
+    "pass": 2,
+    "terms": 222,
+    "text": 489389
+   },
+   "sql, first hash 16 a group": {
+    "ms": 2.681,
+    "pass": 15,
+    "terms": 74,
+    "text": 163315
+   },
+   "function, Python": {
+    "ms": 2.587,
+    "pass": 2
+   },
+   "function, compiled": {
+    "ms": 1.323,
+    "pass": 2
+   },
+   "fetched, compiled": {
+    "ms": 1.728,
+    "pass": 2
+   }
+  },
+  "2500": {
+   "sql, 16 a group": {
+    "ms": 7.974,
+    "pass": 6,
+    "terms": 222,
+    "text": 489389
+   },
+   "sql, first hash 16 a group": {
+    "ms": 7.147,
+    "pass": 35,
+    "terms": 74,
+    "text": 163315
+   },
+   "function, Python": {
+    "ms": 6.393,
+    "pass": 6
+   },
+   "function, compiled": {
+    "ms": 3.279,
+    "pass": 6
+   },
+   "fetched, compiled": {
+    "ms": 4.999,
+    "pass": 6
+   }
+  },
+  "10000": {
+   "sql, 16 a group": {
+    "ms": 36.026,
+    "pass": 26,
+    "terms": 222,
+    "text": 489389
+   },
+   "sql, first hash 16 a group": {
+    "ms": 31.917,
+    "pass": 130,
+    "terms": 74,
+    "text": 163315
+   },
+   "function, Python": {
+    "ms": 28.465,
+    "pass": 26
+   },
+   "function, compiled": {
+    "ms": 16.364,
+    "pass": 26
+   },
+   "fetched, compiled": {
+    "ms": 28.631,
+    "pass": 26
+   }
+  },
+  "25000": {
+   "sql, 16 a group": {
+    "ms": 91.026,
+    "pass": 60,
+    "terms": 222,
+    "text": 489389
+   },
+   "sql, first hash 16 a group": {
+    "ms": 81.474,
+    "pass": 291,
+    "terms": 74,
+    "text": 163315
+   },
+   "function, Python": {
+    "ms": 72.039,
+    "pass": 60
+   },
+   "function, compiled": {
+    "ms": 41.75,
+    "pass": 60
+   },
+   "fetched, compiled": {
+    "ms": 77.608,
+    "pass": 60
+   }
+  }
+ },
+ "12 arms": {
+  "arms": 12,
+  "trigrams": [
+   5,
+   5,
+   5,
+   5,
+   6,
+   6,
+   6,
+   6,
+   5,
+   5,
+   5,
+   5
+  ],
+  "100": {
+   "sql, 16 a group": {
+    "ms": 0.686,
+    "pass": 12,
+    "terms": 192,
+    "text": 423328
+   },
+   "sql, 1024 terms": {
+    "ms": 0.79,
+    "pass": 12,
+    "terms": 192,
+    "text": 423328
+   },
+   "sql, 384 terms": {
+    "ms": 0.734,
+    "pass": 12,
+    "terms": 192,
+    "text": 423328
+   },
+   "sql, first hash 16 a group": {
+    "ms": 0.522,
+    "pass": 36,
+    "terms": 64,
+    "text": 141272
+   },
+   "function, Python": {
+    "ms": 0.529,
+    "pass": 12
+   },
+   "function, compiled": {
+    "ms": 0.138,
+    "pass": 12
+   },
+   "fetched, compiled": {
+    "ms": 0.135,
+    "pass": 12
+   }
+  },
+  "1000": {
+   "sql, 16 a group": {
+    "ms": 6.582,
+    "pass": 102,
+    "terms": 192,
+    "text": 423328
+   },
+   "sql, 1024 terms": {
+    "ms": 6.61,
+    "pass": 102,
+    "terms": 192,
+    "text": 423328
+   },
+   "sql, 384 terms": {
+    "ms": 6.55,
+    "pass": 102,
+    "terms": 192,
+    "text": 423328
+   },
+   "sql, first hash 16 a group": {
+    "ms": 5.043,
+    "pass": 269,
+    "terms": 64,
+    "text": 141272
+   },
+   "function, Python": {
+    "ms": 5.309,
+    "pass": 102
+   },
+   "function, compiled": {
+    "ms": 1.569,
+    "pass": 102
+   },
+   "fetched, compiled": {
+    "ms": 1.879,
+    "pass": 102
+   }
+  },
+  "2500": {
+   "sql, 16 a group": {
+    "ms": 19.28,
+    "pass": 271,
+    "terms": 192,
+    "text": 423328
+   },
+   "sql, 1024 terms": {
+    "ms": 19.035,
+    "pass": 271,
+    "terms": 192,
+    "text": 423328
+   },
+   "sql, 384 terms": {
+    "ms": 18.673,
+    "pass": 271,
+    "terms": 192,
+    "text": 423328
+   },
+   "sql, first hash 16 a group": {
+    "ms": 13.676,
+    "pass": 680,
+    "terms": 64,
+    "text": 141272
+   },
+   "function, Python": {
+    "ms": 13.991,
+    "pass": 271
+   },
+   "function, compiled": {
+    "ms": 4.421,
+    "pass": 271
+   },
+   "fetched, compiled": {
+    "ms": 5.238,
+    "pass": 271
+   }
+  },
+  "10000": {
+   "sql, 16 a group": {
+    "ms": 75.119,
+    "pass": 1130,
+    "terms": 192,
+    "text": 423328
+   },
+   "sql, 1024 terms": {
+    "ms": 75.222,
+    "pass": 1130,
+    "terms": 192,
+    "text": 423328
+   },
+   "sql, 384 terms": {
+    "ms": 74.464,
+    "pass": 1130,
+    "terms": 192,
+    "text": 423328
+   },
+   "sql, first hash 16 a group": {
+    "ms": 57.286,
+    "pass": 2650,
+    "terms": 64,
+    "text": 141272
+   },
+   "function, Python": {
+    "ms": 57.445,
+    "pass": 1130
+   },
+   "function, compiled": {
+    "ms": 20.069,
+    "pass": 1130
+   },
+   "fetched, compiled": {
+    "ms": 29.58,
+    "pass": 1130
+   }
+  },
+  "25000": {
+   "sql, 16 a group": {
+    "ms": 185.868,
+    "pass": 2700,
+    "terms": 192,
+    "text": 423328
+   },
+   "sql, 1024 terms": {
+    "ms": 185.415,
+    "pass": 2700,
+    "terms": 192,
+    "text": 423328
+   },
+   "sql, 384 terms": {
+    "ms": 198.424,
+    "pass": 2700,
+    "terms": 192,
+    "text": 423328
+   },
+   "sql, first hash 16 a group": {
+    "ms": 144.271,
+    "pass": 6541,
+    "terms": 64,
+    "text": 141272
+   },
+   "function, Python": {
+    "ms": 145.545,
+    "pass": 2700
+   },
+   "function, compiled": {
+    "ms": 50.554,
+    "pass": 2700
+   },
+   "fetched, compiled": {
+    "ms": 81.126,
+    "pass": 2700
+   }
+  }
+ },
+ "64 arms": {
+  "arms": 64,
+  "trigrams": [
+   10,
+   11,
+   10,
+   8,
+   6,
+   9,
+   14,
+   9,
+   9,
+   9,
+   17,
+   15
+  ],
+  "100": {
+   "sql, 16 a group": {
+    "ms": 4.055,
+    "pass": 34,
+    "terms": 2022,
+    "text": 4455768
+   },
+   "sql, 1024 terms": {
+    "ms": 2.837,
+    "pass": 65,
+    "terms": 960,
+    "text": 2115650
+   },
+   "sql, 384 terms": {
+    "ms": 0.936,
+    "pass": 95,
+    "terms": 384,
+    "text": 846434
+   },
+   "sql, first hash 16 a group": {
+    "ms": 5.867,
+    "pass": 57,
+    "terms": 674,
+    "text": 1485506
+   },
+   "function, Python": {
+    "ms": 2.165,
+    "pass": 34
+   },
+   "function, compiled": {
+    "ms": 0.252,
+    "pass": 34
+   },
+   "fetched, compiled": {
+    "ms": 0.202,
+    "pass": 34
+   }
+  },
+  "1000": {
+   "sql, 16 a group": {
+    "ms": 39.333,
+    "pass": 268,
+    "terms": 2022,
+    "text": 4455768
+   },
+   "sql, 1024 terms": {
+    "ms": 25.948,
+    "pass": 594,
+    "terms": 960,
+    "text": 2115650
+   },
+   "sql, 384 terms": {
+    "ms": 9.444,
+    "pass": 903,
+    "terms": 384,
+    "text": 846434
+   },
+   "sql, first hash 16 a group": {
+    "ms": 24.275,
+    "pass": 548,
+    "terms": 674,
+    "text": 1485506
+   },
+   "function, Python": {
+    "ms": 22.425,
+    "pass": 268
+   },
+   "function, compiled": {
+    "ms": 2.5,
+    "pass": 268
+   },
+   "fetched, compiled": {
+    "ms": 2.54,
+    "pass": 268
+   }
+  },
+  "2500": {
+   "sql, 16 a group": {
+    "ms": 98.73,
+    "pass": 702,
+    "terms": 2022,
+    "text": 4455768
+   },
+   "sql, 1024 terms": {
+    "ms": 66.656,
+    "pass": 1529,
+    "terms": 960,
+    "text": 2115650
+   },
+   "sql, 384 terms": {
+    "ms": 23.804,
+    "pass": 2250,
+    "terms": 384,
+    "text": 846434
+   },
+   "sql, first hash 16 a group": {
+    "ms": 67.515,
+    "pass": 1387,
+    "terms": 674,
+    "text": 1485506
+   },
+   "function, Python": {
+    "ms": 56.281,
+    "pass": 702
+   },
+   "function, compiled": {
+    "ms": 7.498,
+    "pass": 702
+   },
+   "fetched, compiled": {
+    "ms": 7.416,
+    "pass": 702
+   }
+  },
+  "10000": {
+   "sql, 16 a group": {
+    "ms": 400.86,
+    "pass": 2844,
+    "terms": 2022,
+    "text": 4455768
+   },
+   "sql, 1024 terms": {
+    "ms": 255.258,
+    "pass": 6099,
+    "terms": 960,
+    "text": 2115650
+   },
+   "sql, 384 terms": {
+    "ms": 97.545,
+    "pass": 9031,
+    "terms": 384,
+    "text": 846434
+   },
+   "sql, first hash 16 a group": {
+    "ms": 254.713,
+    "pass": 5623,
+    "terms": 674,
+    "text": 1485506
+   },
+   "function, Python": {
+    "ms": 226.252,
+    "pass": 2844
+   },
+   "function, compiled": {
+    "ms": 30.96,
+    "pass": 2844
+   },
+   "fetched, compiled": {
+    "ms": 42.224,
+    "pass": 2844
+   }
+  },
+  "25000": {
+   "sql, 16 a group": {
+    "ms": 1047.291,
+    "pass": 7004,
+    "terms": 2022,
+    "text": 4455768
+   },
+   "sql, 1024 terms": {
+    "ms": 658.632,
+    "pass": 15137,
+    "terms": 960,
+    "text": 2115650
+   },
+   "sql, 384 terms": {
+    "ms": 260.175,
+    "pass": 22499,
+    "terms": 384,
+    "text": 846434
+   },
+   "sql, first hash 16 a group": {
+    "ms": 640.031,
+    "pass": 14022,
+    "terms": 674,
+    "text": 1485506
+   },
+   "function, Python": {
+    "ms": 610.47,
+    "pass": 7004
+   },
+   "function, compiled": {
+    "ms": 78.519,
+    "pass": 7004
+   },
+   "fetched, compiled": {
+    "ms": 101.776,
+    "pass": 7004
+   }
+  }
+ }
+}

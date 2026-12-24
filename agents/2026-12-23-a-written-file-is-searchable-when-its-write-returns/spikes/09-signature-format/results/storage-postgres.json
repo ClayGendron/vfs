@@ -1,0 +1,152 @@
+{
+ "rows": 10000,
+ "bits MB": 11.63,
+ "words MB": 26.28,
+ "default_toast_compression": "lz4",
+ "defaults": {
+  "load_ms": 205,
+  "fresh": {
+   "heap_pages": 1344,
+   "toast_pages": 3245,
+   "index_pages": 30
+  },
+  "bits out of line": 1730,
+  "bits compressed": 0,
+  "words out of line": 5189,
+  "words stored MB": 22.1,
+  "nominate pages": 29295,
+  "nominate ms": 29.545,
+  "nominated": 123,
+  "read all words ms": 56.46,
+  "insert WAL": 4555,
+  "insert ms": 0.375,
+  "replace WAL": 4728,
+  "replace ms": 0.228
+ },
+ "bits MAIN, words default": {
+  "load_ms": 258,
+  "fresh": {
+   "heap_pages": 2048,
+   "toast_pages": 2539,
+   "index_pages": 30
+  },
+  "bits out of line": 7,
+  "bits compressed": 0,
+  "words out of line": 5230,
+  "words stored MB": 22.1,
+  "nominate pages": 2720,
+  "nominate ms": 7.332,
+  "nominated": 123,
+  "read all words ms": 64.725,
+  "insert WAL": 4505,
+  "insert ms": 0.414,
+  "replace WAL": 4662,
+  "replace ms": 0.21
+ },
+ "bits MAIN, words EXTERNAL": {
+  "load_ms": 159,
+  "fresh": {
+   "heap_pages": 1984,
+   "toast_pages": 3131,
+   "index_pages": 30
+  },
+  "bits out of line": 7,
+  "bits compressed": 0,
+  "words out of line": 5500,
+  "words stored MB": 26.3,
+  "nominate pages": 2657,
+  "nominate ms": 9.832,
+  "nominated": 123,
+  "read all words ms": 60.766,
+  "insert WAL": 4921,
+  "insert ms": 0.334,
+  "replace WAL": 5062,
+  "replace ms": 0.41
+ },
+ "bits EXTERNAL, words default": {
+  "load_ms": 231,
+  "fresh": {
+   "heap_pages": 1344,
+   "toast_pages": 3245,
+   "index_pages": 30
+  },
+  "bits out of line": 1730,
+  "bits compressed": 0,
+  "words out of line": 5189,
+  "words stored MB": 22.1,
+  "nominate pages": 29294,
+  "nominate ms": 27.076,
+  "nominated": 123,
+  "read all words ms": 48.551,
+  "insert WAL": 4555,
+  "insert ms": 0.212,
+  "replace WAL": 4739,
+  "replace ms": 0.223
+ },
+ "bits MAIN, words lz4": {
+  "load_ms": 202,
+  "fresh": {
+   "heap_pages": 2048,
+   "toast_pages": 2539,
+   "index_pages": 30
+  },
+  "bits out of line": 7,
+  "bits compressed": 0,
+  "words out of line": 5230,
+  "words stored MB": 22.1,
+  "nominate pages": 2720,
+  "nominate ms": 12.769,
+  "nominated": 123,
+  "read all words ms": 59.843,
+  "insert WAL": 4505,
+  "insert ms": 0.213,
+  "replace WAL": 4331,
+  "replace ms": 0.222
+ },
+ "bits MAIN, words out at 256": {
+  "load_ms": 202,
+  "fresh": {
+   "heap_pages": 1984,
+   "toast_pages": 2574,
+   "index_pages": 30
+  },
+  "bits out of line": 7,
+  "bits compressed": 0,
+  "words out of line": 5500,
+  "words stored MB": 22.1,
+  "nominate pages": 2696,
+  "nominate ms": 12.261,
+  "nominated": 123,
+  "read all words ms": 81.314,
+  "insert WAL": 4509,
+  "insert ms": 0.278,
+  "replace WAL": 4601,
+  "replace ms": 0.412
+ },
+ "two tables": {
+  "load_ms": 167,
+  "fresh": {
+   "heap_pages": 1664,
+   "toast_pages": 11,
+   "index_pages": 30
+  },
+  "fresh_words": {
+   "heap_pages": 896,
+   "toast_pages": 2184,
+   "index_pages": 30
+  },
+  "bits out of line": 7,
+  "bits compressed": 0,
+  "words out of line": 3254,
+  "words stored MB": 22.4,
+  "nominate pages": 2165,
+  "nominate ms": 7.262,
+  "nominated": 123,
+  "read all words ms": 60.367,
+  "insert WAL": 4680,
+  "insert ms": 0.265,
+  "replace WAL": 3934,
+  "replace ms": 0.366
+ },
+ "PLAIN, 9000 bytes": "row is too big: size 9056, maximum size 8160"
+}
