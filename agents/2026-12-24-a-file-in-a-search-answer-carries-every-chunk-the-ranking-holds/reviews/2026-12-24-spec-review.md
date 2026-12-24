@@ -106,3 +106,30 @@ Not yet: M1, a lone answer that was asked for the depth passes the total by up t
 - L3: accepted. Scope.
 - L4: accepted. Builds on.
 - L5: accepted. Not checked.
+
+## Re-read
+
+2026-12-24, on `b55b1743`, the amended spec in full through its difference from `f4fa2d07`. New probes, all EXECUTED: (8) a body with a lone surrogate offered to `write`, `edit` and the storage's own `write`, then its encoded form set in the table and read by `search` and `grep`, pending and after a rebuild, with words and without, with `_text` as it is and as the spec has it; (9) the amended shortening rule with 0 to 200 error lines sharing the text budget; (10) the same rule on 800 hits whose projection draws no regions.
+
+- **M1**: READ, confirmed. The total is a constant, `_sole_answer` always cuts, and no setting of the total is left in the surface, the diagram, the tests or the pages. The named test can pass without the cut (L6).
+- **M2**: READ, confirmed. Decision 7 says what is hashed, what is decoded and how, for bodies with words and without, and a test holds each.
+- **M3**: READ, confirmed. The total is scaled, no marker is drawn for regions alone, a hit with no count is given one, and Cost names the fits. The figures are those of the probes. Two write-ins remain (L7, L8).
+- **L1** to **L5**: READ, confirmed. Each text is in the spec where its finding asked.
+
+The three tightenings:
+
+- **`drawn` is the whole text's length.** READ: it is the length `fit` holds against the budget, `render.py:747`. EXECUTED, probe 9: it is safe and slower where errors take much of the budget, since only the regions shrink (L8).
+- **The structured record alone speaks for a table.** It holds on the revisions that carry structure. On the text-only ones there is no such record (L7).
+- **The repair sits in `_text`.** Its three callers are all in `search.py` (`:807`, `:845`, `:870`), and `grep` decodes on its own. EXECUTED, probe 8: no public door stores a lone surrogate as text; `write`, `edit` and the model refuse it as `invalid`, and bytes that hold one are stored as a binary. Set in the table, its encoded form gives a preview with three replacement marks where today's preview holds the surrogate, with words; without words `search` raises `UnicodeEncodeError` today and answers under the repair. A body of accents, Chinese characters, an emoji and `\r\n` beside it gave the same answer both ways, and `grep` gave the same lines both ways, pending and after the rebuild was tried. So no answer changes for a body the store's own doors wrote.
+
+New findings:
+
+1. **L6. The end-to-end test of a lone answer can pass without the cut** (Tests, `test_a_mount_asked_alone_for_the_depth_answers_within_the_total`). `/x/f1.md` is the only file the glob reaches, and the storage's own total for the 6 rows asked is 36, so the answer passes 12 only where the file has at least 13 matching chunks. The test names no body. Fix text: "`/x/f1.md` holds at least 13 chunks with the word, so the storage answers with more than 12 regions and the merge cuts them to 12."
+2. **L7. A text that draws no regions is shortened for nothing, and a table on a text-only revision is shortened with no record** (Decision 8). EXECUTED, probe 10: 800 hits of 6 regions drawn as path, rank and score kept 657 files and 3,942 regions in one fit, and by the rule took 11 fits, kept the same 657 files and left 657 regions in the structured rows. A caller reaches this through `columns` and a high limit. On `2024-11-05` and `2025-03-26` a table's `regions` cell would lose spans with no header, no marker and no `vfs.elided`. Fix text, before rule 1: "Where the text passed its budget and the projection draws no regions, nothing is shortened and the answer is fitted as today, since fewer regions free no text. A table on a text-only revision is not shortened either, since nothing there could say so." With a test of each: one fit, and the rows and regions as today.
+3. **L8. The count of fits is higher where errors share the text** (Cost). EXECUTED, probe 9: with about 100 error lines, 17,000 characters, the rule took up to 8 fits, and every file stayed. The most is still small, since the fitter clips errors past that size. Fix text, in the bullet on the reply's fits: "Errors take part of the text and do not shrink with the regions: with 17,000 characters of them it took up to 8."
+
+Note, outside this work: one row whose body is not UTF-8 also fails a whole rebuild, "Could not decode to UTF-8 column 'content'" (EXECUTED, probe 8). It is so today, and this spec neither causes nor repairs it.
+
+The amendment broke nothing else found: the surface table, the diagram, the decisions, the tests, the scope and the pages agree with one another. Postgres was not run.
+
+2026-12-24, re-read on `b55b1743`: Fit to build. Nothing High or Medium stands. L6 to L8 are write-ins and do not hold the verdict.
