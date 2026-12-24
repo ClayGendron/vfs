@@ -38,7 +38,9 @@ from its pool, or for its turn on a database that lives in one
 connection, is refused when it gets one, and its caller is back then and
 not before. On a pool that is the pool's timeout at the latest. An
 attempt that waits on a worker thread, as a grep does, ends when the
-thread has.
+thread has. Where that thread can be told to stop, as the thread that
+waits for the grammar workers can, the attempt says so with
+``ended_with_the_caller``, and a cancellation tells it at once.
 
 The refusals are two listeners, each put in place once. One is on the
 storage's own engine and reads the mark before each statement. The other
@@ -63,7 +65,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, TypeVar
 
@@ -72,7 +74,7 @@ from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import Session
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Generator
 
     from sqlalchemy import Engine
     from sqlalchemy.engine import Connection
@@ -84,9 +86,16 @@ CANCELLED_ATTEMPT = "the caller of this attempt was cancelled, so the attempt se
 
 
 class _Mark:
-    """Whether the caller of one attempt has been cancelled."""
+    """Whether the caller of one attempt has been cancelled, and what to end when it is."""
 
-    cancelled = False
+    def __init__(self) -> None:
+        self.cancelled = False
+        self.ends: list[Callable[[], None]] = []
+
+    def cancel(self) -> None:
+        self.cancelled = True
+        for end in self.ends:
+            end()
 
 
 # The mark of the attempt that the running task belongs to, or None outside any attempt.
@@ -166,6 +175,28 @@ async def run_to_its_end(attempt: Callable[[], Awaitable[T]]) -> T:
     return await _wait_out(asyncio.ensure_future(unmarked()), None)
 
 
+@contextmanager
+def ended_with_the_caller(end: Callable[[], None]) -> Generator[None]:
+    """Call ``end`` as soon as the caller of the running attempt is cancelled, for as long as the block runs.
+
+    ``end`` runs on the event loop, so it must not block, and it can be
+    called more than once. If the caller is already cancelled, ``end`` is
+    called at once. Outside an attempt that a cancellation does not reach,
+    nothing is called: the cancellation enters the block itself.
+    """
+    mark = _MARK.get()
+    if mark is None:
+        yield
+        return
+    mark.ends.append(end)
+    try:
+        if mark.cancelled:
+            end()
+        yield
+    finally:
+        mark.ends.remove(end)
+
+
 # ---------------------------------------------------------------------------
 # Refusing a marked attempt
 # ---------------------------------------------------------------------------
@@ -213,7 +244,7 @@ async def _wait_out(task: asyncio.Future[T], mark: _Mark | None) -> T:
             await asyncio.wait({task})
         except asyncio.CancelledError as raised:
             if mark is not None:
-                mark.cancelled = True
+                mark.cancel()
             # A scope cancels again at every turn of the loop, so one cancellation is kept for each message.
             if all(raised.args != kept.args for kept in cancellations):
                 cancellations.append(raised)

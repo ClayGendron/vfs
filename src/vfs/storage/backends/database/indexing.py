@@ -59,26 +59,30 @@ the live pointer.
 from __future__ import annotations
 
 import hashlib
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
-from typing import TYPE_CHECKING, Annotated, Any, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, NamedTuple, cast
 
 from sqlalchemy import and_, bindparam, case, column, delete, func, insert, literal, or_, select, tuple_, update, values
 from sqlalchemy.exc import IntegrityError
 
-from vfs.batching import ByteBatcher, byte_chunked
+from vfs.batching import ByteBatcher
+from vfs.deadline import Deadline
+from vfs.grammar import Fault, WorkerShortage
 from vfs.models.chunk import Chunk
 from vfs.models.chunking import chunk_generation
 from vfs.models.code_grams import GRAM_SIZE, distinct_gram_count, folded_bytes, gram_fold_digest, normalize_content
 from vfs.models.lexical import options_fingerprint
-from vfs.models.links import link_generation
+from vfs.models.links import link_generation, plan_links
 from vfs.models.postings import postings_builder
 from vfs.models.rows import ENCODING_DELTA_VARINT
 from vfs.native import extension
 from vfs.offload import call_offloaded
 from vfs.paths import Path, beneath_tmp
 from vfs.results import ErrorKind, Maintenance, ResultError, Severity, classified, refused
+from vfs.storage.backends.database.attempts import ended_with_the_caller
 from vfs.storage.backends.database.bulk import bulk_insert, bulk_insert_tuples
 from vfs.storage.backends.database.dialects import (
     StaleSnapshot,
@@ -88,7 +92,7 @@ from vfs.storage.backends.database.dialects import (
     supports_values_update,
 )
 from vfs.storage.backends.database.lexical import build_lexical_delta, build_lexical_epoch
-from vfs.storage.backends.database.links import LinkOutcome, LinkWork, extract_link_work, publish_links
+from vfs.storage.backends.database.links import LinkOutcome, LinkWork, needs_links, publish_links
 from vfs.storage.backends.database.membership import live_chunks, membership, rare
 from vfs.storage.backends.database.reads import kind_membership
 from vfs.storage.backends.database.seams import seam
@@ -101,6 +105,9 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import CursorResult
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from vfs.grammar import GrammarPool, Request
+    from vfs.models.chunking import SplitPlan
+    from vfs.models.links import ReferencePlan
     from vfs.models.postings import PostingsBuilder
     from vfs.models.rows import VFSTables
     from vfs.storage.backends.database.dialects import DialectProfile
@@ -131,10 +138,6 @@ _POSTING_BATCH_BYTES: Final = 1 << 20
 # copies across the seam, independent of corpus size.
 _EXTRACT_BATCH_BYTES: Final = 32 * 1024 * 1024
 
-# One split call's content payload, the extract budget's twin: bounds the
-# batch encode's transient (~0.4x content measured) — never a corpus cap.
-_SPLIT_BATCH_BYTES: Final = 32 * 1024 * 1024
-
 # The most entries one chunk-pass transaction holds: it bounds a foreground
 # write's wait behind the pass and the slice's locks, never the dirty set.
 CHUNK_SLICE_ENTRIES: Final = 256
@@ -142,6 +145,10 @@ CHUNK_SLICE_ENTRIES: Final = 256
 # The most stored body one slice splits: encoding bytes on Postgres (exact where UTF-8), characters on SQLite,
 # within a factor of four on both; past it an entry is a slice of one.
 CHUNK_SLICE_BYTES: Final = 1 << 20
+
+# The seconds after which a slice hands no further body to a grammar worker: on SQLite a slice holds the
+# one writer while it splits. The entries left over are the next slice's, and no file is cut differently for it.
+SLICE_SECONDS: Final = 1.0
 
 # The build scan's rows carry whole bodies and a page is held at once, before the extract budget
 # meters it: a page is at most this many rows times the largest indexable body.
@@ -205,13 +212,20 @@ class DeltaState:
 
 
 class _ChunkWork(NamedTuple):
-    """One chunk pass's CPU product: flag pairs, resplit ids, fresh rows."""
+    """One slice's CPU product: flag pairs, resplit ids, fresh rows, and what its parses met.
+
+    ``cut`` is the row id of the first entry whose bodies were not all handed out, which with every entry past it
+    waits for the next slice. ``slow`` is whether the parses outlasted :data:`SLICE_SECONDS`.
+    """
 
     eligible: list[tuple[str, int]]
     ineligible: list[tuple[str, int]]
     resplit_ids: list[str]
     chunk_rows: list[dict[str, object]]
     links: list[LinkWork]
+    faults: Counter[str]
+    cut: int | None
+    slow: bool
 
 
 # A pass's link counts before its first slice commits.
@@ -222,29 +236,38 @@ _NO_LINKS: Final = LinkOutcome(0, 0, 0)
 class ChunkCursor:
     """Where the sliced chunk pass stands between its slices' transactions.
 
-    ``pending`` carries the candidates an earlier byte cut left, with their meters, at most one read's worth
-    (fewer than :data:`CHUNK_SLICE_ENTRIES`), so each is measured once a pass; ``links`` sums the committed
-    slices' link counts. A slice writes the ``next_*`` values, adopted once it commits, so a redrive re-reads
-    from the same place. ``resplit`` holds every entry a committed slice split, a new file's first chunking
-    among them: one 26-character id a split entry, held until the embed step, so it grows with the pass's
-    dirty set; the direction is to embed each committed slice's ids as that slice commits.
+    ``pending`` carries the candidates an earlier slice left, cut by its bytes or by its second, with their
+    meters, at most one read's worth (fewer than :data:`CHUNK_SLICE_ENTRIES`), so each is measured once a pass;
+    ``links`` sums the committed slices' link counts and ``faults`` their failed parses, by grammar and kind. A
+    slice writes the ``next_*`` values, adopted once it commits, so a redrive re-reads from the same place.
+    ``resplit`` holds every entry a committed slice split, a new file's first chunking among them: one
+    26-character id a split entry, held until the embed step, so it grows with the pass's dirty set; the direction
+    is to embed each committed slice's ids as that slice commits.
     """
 
     stale: bool = False
     after: int = 0
     pending: list[Row[Any]] = field(default_factory=list)
     links: LinkOutcome = _NO_LINKS
+    faults: Counter[str] = field(default_factory=Counter)
     resplit: list[str] = field(default_factory=list)
     done: bool = False
     next_after: int = 0
     next_pending: list[Row[Any]] = field(default_factory=list)
     next_links: LinkOutcome = _NO_LINKS
+    next_faults: Counter[str] = field(default_factory=Counter)
     next_resplit: list[str] = field(default_factory=list)
+    next_slow: bool = False
 
     def adopt(self) -> None:
-        """Take the committed slice's place, carried candidates, link counts and split entries as the pass's own."""
+        """Take the committed slice's place, carried candidates, counts and split entries as the pass's own."""
         self.after, self.pending, self.links = self.next_after, self.next_pending, self.next_links
+        self.faults.update(self.next_faults)
         self.resplit.extend(self.next_resplit)
+
+    def records(self) -> list[ResultError]:
+        """What the committed slices have to say: at most one record of links and one of grammars."""
+        return [*self.links_record(), *self.grammar_record()]
 
     def links_record(self) -> list[ResultError]:
         """The pass's one info record of extracted references that name no live entry, when there are any."""
@@ -254,6 +277,16 @@ class ChunkCursor:
         detail = f"{unresolved} markdown references across {sources} documents name no live entry"
         data = {"leg": "links", "sources": sources, "edges": edges, "unresolved": unresolved}
         return [classified(ErrorKind.not_found, severity=Severity.info, detail=detail, data=data)]
+
+    def grammar_record(self) -> list[ResultError]:
+        """The pass's one info record of the parses that failed, by ``grammar:kind``, when there are any."""
+        failed = self.faults.total()
+        if not failed:
+            return []
+        rule = "a file whose parse fails is split as plain text or gives no references"
+        detail = f"{failed} {'parse' if failed == 1 else 'parses'} failed; {rule}"
+        data = {"leg": "grammar", "failed": failed, "by": dict(sorted(self.faults.items()))}
+        return [classified(ErrorKind.budget_exhausted, severity=Severity.info, detail=detail, data=data)]
 
 
 async def stale_generation(session: AsyncSession, tables: VFSTables) -> bool:
@@ -273,8 +306,9 @@ async def chunk_dirty(
     executor: Executor,
     *,
     cursor: ChunkCursor,
+    grammars: GrammarPool,
     carry_embeddings: bool = True,
-    verb: str = "rebuild",
+    verb: Literal["rebuild", "refresh"] = "rebuild",
     seek: bool = False,
     keeps_folders: bool = False,
 ) -> Maintenance:
@@ -311,6 +345,16 @@ async def chunk_dirty(
     link. A grep reaches such a row by its path and never by the rows
     awaiting the index.
 
+    Every body that needs a parse goes to the workers of *grammars* in one
+    call, an entry's chunks and then its references, in id order. After
+    :data:`SLICE_SECONDS` no other is handed out: the entries whose bodies
+    were not all parsed leave the slice unwritten and are carried like a
+    byte cut's, and the first that needs a parse is always kept, so each
+    slice moves the pass on. A body whose parse failed is split plainly, or
+    gives no reference, under the ordinary stamps, so it is not tried again
+    until it changes. A pool that had a worker and can start no other
+    answers ``unavailable``, retryable, and the slice rolls back.
+
     The CPU runs on the offload pool (:func:`~vfs.offload.call_offloaded`),
     inline only across a shutdown of the captured pool. Residency,
     honestly: a slice peaks at ~6.1x its content on the measured shapes
@@ -330,10 +374,9 @@ async def chunk_dirty(
     fresh = (await session.execute(_size_read(tables, profile, terms, past=past, wanted=wanted, seek=seek))).all()
     candidates = [*cursor.pending, *fresh]
     kept = _slice_ids(candidates)
-    cursor.next_after, cursor.next_pending = kept[-1] if kept else cursor.after, candidates[len(kept) :]
-    cursor.next_resplit = []
-    cursor.done, cursor.next_links = len(fresh) < wanted and not cursor.next_pending, cursor.links
+    cursor.next_links, cursor.next_faults, cursor.next_resplit, cursor.next_slow = cursor.links, Counter(), [], False
     if not kept:
+        cursor.next_after, cursor.next_pending, cursor.done = cursor.after, [], True
         return Maintenance(ops=(verb,))
     dirty = (
         select(
@@ -358,8 +401,17 @@ async def chunk_dirty(
     # A keeper's rows beneath /tmp are stamped as bodies the index does not take, and are never parsed.
     kept_out = [row for row in rows if beneath_tmp(row.path)] if keeps_folders else []
     taken = [row for row in rows if not beneath_tmp(row.path)] if kept_out else rows
-    work = await call_offloaded(executor, partial(_assess_and_split, taken, generation, links_generation))
-    left_out = [(row.entry_id, row.version) for row in kept_out]
+    split = partial(_assess_and_split, taken, generation, links_generation, grammars)
+    try:
+        with ended_with_the_caller(grammars.stop):
+            work = await call_offloaded(executor, split)
+    except WorkerShortage as shortage:
+        detail = f"a grammar worker ended and no other could be started: {shortage}"
+        return refused(verb, classified(ErrorKind.unavailable, retryable=True, detail=detail))
+    ends = len(kept) if work.cut is None else kept.index(work.cut)
+    cursor.next_after, cursor.next_pending = kept[ends - 1], candidates[ends:]
+    cursor.done = len(fresh) < wanted and not cursor.next_pending
+    left_out = [(row.entry_id, row.version) for row in kept_out if row.id <= cursor.next_after]
     await seam(f"{verb}:before-chunk-flip")
     provenance = {
         "chunk_source_hash": entry.c.content_hash,
@@ -393,7 +445,7 @@ async def chunk_dirty(
         await _carry_embeddings(session, chunks, work, carried)
     links = await publish_links(session, tables, profile, membership_budget, work.links)
     cursor.next_links = LinkOutcome(*(total + count for total, count in zip(cursor.links, links, strict=True)))
-    cursor.next_resplit = work.resplit_ids
+    cursor.next_faults, cursor.next_resplit, cursor.next_slow = work.faults, work.resplit_ids, work.slow
     return Maintenance(ops=(verb,))
 
 
@@ -734,37 +786,66 @@ def _slice_ids(candidates: Sequence[Any]) -> list[int]:
     return kept
 
 
-def _assess_and_split(rows: Sequence[Any], generation: str, links_generation: str) -> _ChunkWork:
+class _PlannedEntry(NamedTuple):
+    """One entry of a slice before its parses: what it asks for, and whether its chunk rows are replaced."""
+
+    row: Any
+    indexable: bool
+    resplit: bool
+    split: SplitPlan | None
+    links: ReferencePlan | None
+
+    @property
+    def requests(self) -> list[Request[Any]]:
+        """The entry's requests in the order its answers are read back: its chunks, then its references."""
+        return [plan.request for plan in (self.split, self.links) if plan is not None and plan.request is not None]
+
+
+def _assess_and_split(rows: Sequence[Any], generation: str, links_generation: str, grammars: GrammarPool) -> _ChunkWork:
     """The chunk pass's CPU pipeline, whole — runs on the offload pool.
 
-    Assess eligibility and the fingerprint skip per row, split the
-    remainder in byte-bounded batches, assemble the fresh chunk rows,
-    and extract the markdown references the link stamps do not cover.
-    Pure over its inputs: no session, no shared state.
+    Assess eligibility and the fingerprint skip per row, ask *grammars* once
+    for every parse the slice needs, and assemble the fresh chunk rows and
+    the references the link stamps do not cover, up to the first entry
+    whose bodies were not all handed out. It holds no session and no state
+    but the pool's.
     """
-    eligible: list[tuple[str, int]] = []
-    ineligible: list[tuple[str, int]] = []
-    resplit_ids: list[str] = []
-    split_targets: list[Any] = []
-    for row in rows:
-        body_ok = row.content is not None and _indexable(row.content)
-        (eligible if body_ok else ineligible).append((row.entry_id, row.version))
-        skipped = (
-            row.content_hash is not None
-            and row.content_hash == row.chunk_source_hash
-            and row.chunk_generation == generation
-        )
-        if skipped:
-            continue
-        resplit_ids.append(row.entry_id)
-        if body_ok:
-            split_targets.append(row)
-    chunk_rows: list[dict[str, object]] = []
-    # Content length in characters is the byte proxy — exact in the
-    # ASCII-dominant regime; boundaries change nothing the splitter emits.
-    for batch in byte_chunked(split_targets, _row_content_size, _SPLIT_BATCH_BYTES):
-        batches = Chunk.split_batch([(Path(row.path), row.content, row.ext) for row in batch])
-        chunk_rows.extend(
+    planned = [_plan_entry(row, generation, links_generation) for row in rows]
+    asked = [entry.requests for entry in planned]
+    first = next((len(requests) for requests in asked if requests), 0)
+    second = Deadline.after(SLICE_SECONDS)
+    answers = iter(grammars.ask([each for requests in asked for each in requests], seconds=SLICE_SECONDS, first=first))
+    slow = second.remaining() == 0.0
+    work = _ChunkWork([], [], [], [], [], Counter(), None, slow)
+    for entry, requests in zip(planned, asked, strict=True):
+        given = [next(answers) for _request in requests]
+        if any(answer is None for answer in given):
+            return work._replace(cut=entry.row.id)
+        _gather(work, entry, given)
+    return work
+
+
+def _plan_entry(row: Any, generation: str, links_generation: str) -> _PlannedEntry:
+    """Assess *row* and plan its parses: none for chunks its stamps cover, nor for a body the index never takes."""
+    indexable = row.content is not None and _indexable(row.content)
+    same = row.content_hash is not None and row.content_hash == row.chunk_source_hash
+    resplit = not (same and row.chunk_generation == generation)
+    split = Chunk.plan(row.content, row.ext) if resplit and indexable else None
+    links = plan_links(row.content) if needs_links(row, links_generation) else None
+    return _PlannedEntry(row, indexable, resplit, split, links)
+
+
+def _gather(work: _ChunkWork, entry: _PlannedEntry, given: list[Any]) -> None:
+    """Add *entry*'s share to *work* from the answers its requests were given, in their order."""
+    row = entry.row
+    (work.eligible if entry.indexable else work.ineligible).append((row.entry_id, row.version))
+    if entry.resplit:
+        work.resplit_ids.append(row.entry_id)
+    if entry.split is not None:
+        answer = given.pop(0) if entry.split.request is not None else None
+        _count_fault(work.faults, entry.split.label, answer)
+        pieces = Chunk.of_pieces(Path(row.path), entry.split.pieces(answer))
+        work.chunk_rows.extend(
             {
                 "entry_id": row.entry_id,
                 "chunk_index": piece.chunk_index,
@@ -774,10 +855,17 @@ def _assess_and_split(rows: Sequence[Any], generation: str, links_generation: st
                 "encoded": False,
                 "content": piece.content,
             }
-            for row, pieces in zip(batch, batches, strict=True)
             for piece in pieces
         )
-    return _ChunkWork(eligible, ineligible, resplit_ids, chunk_rows, extract_link_work(rows, links_generation))
+    if entry.links is not None:
+        answer = given.pop(0) if entry.links.request is not None else None
+        _count_fault(work.faults, "links", answer)
+        work.links.append(LinkWork(row.entry_id, Path(row.path), entry.links.refs(answer)))
+
+
+def _count_fault(faults: Counter[str], label: str, answer: Any) -> None:
+    if isinstance(answer, Fault):
+        faults[f"{label}:{answer.why}"] += 1
 
 
 async def _carried_embeddings(
@@ -819,11 +907,6 @@ async def _carry_embeddings(
     )
     params = [{"b_entry": entry_id, "b_hash": digest, "b_vec": carried[digest]} for entry_id, digest in sorted(targets)]
     await session.execute(stmt, params)
-
-
-def _row_content_size(row: Any) -> int:
-    """The split batcher's metering: content length, chars as byte proxy."""
-    return len(row.content)
 
 
 def _doc_size(doc: tuple[int, str]) -> int:

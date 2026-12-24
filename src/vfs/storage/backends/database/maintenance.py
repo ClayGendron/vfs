@@ -19,6 +19,7 @@ from sqlalchemy import or_, select, update
 from ulid import ULID
 
 from vfs.batching import byte_chunked
+from vfs.grammar import GrammarPool
 from vfs.offload import call_offloaded, offload_pool
 from vfs.paths import Path
 from vfs.rendering.seam import failure
@@ -99,6 +100,10 @@ T = TypeVar("T")
 # interval, so the TTL tolerates four missed beats plus clock skew.
 INDEX_LEASE_TTL_MS: Final = 5 * 60 * 1000
 INDEX_LEASE_HEARTBEAT_SECONDS: Final = 60.0
+
+# The seconds the chunk pass leaves SQLite's writer free after a slice whose parses outlasted their second: a
+# writer that waits asks again at most 100 ms apart, and a pass that goes straight on takes the writer back first.
+WRITER_TURN: Final = 0.15
 
 # The lease-lost verdict's machine-readable mark on its ``ResultError``.
 LEASE_LOST_DATA: Final = {"index_lease": "lost"}
@@ -649,10 +654,30 @@ async def _refresh_phases(
 async def _chunk_pass(
     context: MaintenanceContext, tables: VFSTables, lost: asyncio.Event, token: str, cursor: ChunkCursor | None = None
 ) -> Maintenance:
-    """The chunk pass, one leased and fenced slice a transaction; the committed slices' link counts make one
-    record, which rides on the pass's answer or on the first failing one. Given the refresh's *cursor* the pass
-    skips the generation probe and its slices seek the rows not yet chunked, so a new generation waits for a
-    rebuild, and the cursor keeps the entries its slices split."""
+    """The chunk pass, one leased and fenced slice a transaction; what the committed slices met makes at most one
+    record of links and one of grammars, which ride on the pass's answer or on the first failing one. Given the
+    refresh's *cursor* the pass skips the generation probe and its slices seek the rows not yet chunked, so a new
+    generation waits for a rebuild, and the cursor keeps the entries its slices split.
+
+    The pass's grammar workers live as long as this call: however it ends, they are ended without blocking the
+    loop and then waited for on the offload pool."""
+    grammars = GrammarPool()
+    try:
+        return await _chunk_slices(context, tables, lost, token, cursor, grammars)
+    finally:
+        grammars.stop()
+        await call_offloaded(offload_pool(), grammars.close)
+
+
+async def _chunk_slices(
+    context: MaintenanceContext,
+    tables: VFSTables,
+    lost: asyncio.Event,
+    token: str,
+    cursor: ChunkCursor | None,
+    grammars: GrammarPool,
+) -> Maintenance:
+    """The slices of one chunk pass, one after another; a slow one is followed by a turn for a waiting writer."""
     host = context.host
     regenerate = cursor is None
     if cursor is None:
@@ -660,7 +685,7 @@ async def _chunk_pass(
         cursor = ChunkCursor(stale=stale)
     while not cursor.done:
         if lost.is_set():
-            return with_notes(lease_lost_result(), cursor.links_record())
+            return with_notes(lease_lost_result(), cursor.records())
         work = partial(
             chunk_dirty,
             tables=tables,
@@ -669,6 +694,7 @@ async def _chunk_pass(
             membership_budget=host.membership_budget,
             executor=offload_pool(),
             cursor=cursor,
+            grammars=grammars,
             carry_embeddings=not host.embedding_stale,
             verb=context.verb,
             seek=not regenerate,
@@ -676,9 +702,11 @@ async def _chunk_pass(
         )
         sliced = await context.execute_leased(context.verb, lease_fenced(tables, token, work), Maintenance)
         if not sliced.success:
-            return with_notes(sliced, cursor.links_record())
+            return with_notes(sliced, cursor.records())
         cursor.adopt()
-    return Maintenance(ops=(context.verb,), errors=cursor.links_record())
+        if cursor.next_slow:
+            await asyncio.sleep(WRITER_TURN)
+    return Maintenance(ops=(context.verb,), errors=cursor.records())
 
 
 async def _embedded(

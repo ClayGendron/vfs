@@ -53,6 +53,7 @@ from vfs.kernel_store.store import KernelStore
 from vfs.programs.store import PROGRAM_WORDS, downloaded_programs
 from vfs.rendering import RenderLimits
 from vfs.storage.backends.database import DatabaseStorage
+from vfs.storage.backends.database import indexing as indexing_module
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.postgres import PostgresStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
@@ -181,7 +182,7 @@ async def _dispose_test_local_storages(monkeypatch: pytest.MonkeyPatch) -> Async
 
 @pytest.fixture(scope="session", autouse=True)
 def _unbounded_budgets() -> Iterator[None]:
-    """Leave every budget a test does not name unbounded: each stage wall, a render, a parse, a close, a start's wait.
+    """Leave every budget a test does not name unbounded: a stage's wall, a render, a parse, a close, a start's wait.
 
     A shipped budget of seconds fires on a machine slow enough, in a test
     that tests no budget, and fails it for the machine's speed. A test of a
@@ -198,6 +199,7 @@ def _unbounded_budgets() -> Iterator[None]:
             patch.setattr(module, "WALL_TIME_BUDGET", math.inf)
         patch.setattr(base_module, "TOOLS_START_WAIT_MS", math.inf)
         patch.setattr(grammar_module, "DEADLINE_SECONDS", math.inf)
+        patch.setattr(indexing_module, "SLICE_SECONDS", math.inf)
         render = RenderLimits.__init__
         shipped = render.__defaults__
         assert shipped is not None

@@ -44,5 +44,5 @@ READS_ON: Final = Hostile("lua", prose(16 * KB))
 # A parse of seconds, for a worker that is ended while it is in one.
 STALLS: Final = Hostile("rst", "a<" * (6 * KB))
 
-# A Markdown body whose links are read again for every quote it opens.
-LINKS_READ_ON: Final = "[a](b.md) " + "*a_ " * (64 * KB)
+# Each emphasis this Markdown opens and never closes forks the parse of its one paragraph.
+LINKS_FILL_THE_HEAP: Final = "[a](b.md) " + "*a_ " * (64 * KB)
