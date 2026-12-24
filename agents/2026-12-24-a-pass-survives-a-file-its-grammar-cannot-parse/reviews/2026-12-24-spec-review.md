@@ -236,6 +236,16 @@ Written on 2026-12-24, after the amendment of [the spec](../spec.md). Nothing he
 - **L9, accepted.** "Cost", "A mixed fleet", and the production page.
 - **L10, accepted.** Decision 5, below the table of bounds.
 
+Written on the same day, after the re-read, before the first step of the build.
+
+- **R1, accepted.** Decision 3, "The row of an import", with the layout of the fix text. The operation stays, since three files use it, and no parity test is deleted.
+- **R2, accepted.** Decision 3, "The worker is not believed", with a stand-in in `test_an_answer_that_does_not_cut_the_body_is_garbled`. The check needs the chunk size, so `cut_spans` takes it.
+- **R3, accepted.** Decision 9, "What changes in the cuts, exactly".
+- **R4, accepted.** Decision 9, "What a reader sees while it runs", and the production page under "What the docs must say".
+- **R5, accepted.** "Tests", "Support".
+- **R6, accepted.** "Tests": the `memory` case on the shipped heap, and `test_the_shipped_bounds_reach_a_worker`.
+- **R7, accepted.** Decision 5 and "Accepted limits", in the same words.
+
 ## Re-read
 
 2026-12-24, re-read on `5cfd8ece`: **Fit to build.** M1 to M7 and L1 to L10 are closed. Seven Lows are new, each with its fix text, and none needs a round. EXECUTED below means run on Linux on this checkout; nothing was run on macOS or Windows.
