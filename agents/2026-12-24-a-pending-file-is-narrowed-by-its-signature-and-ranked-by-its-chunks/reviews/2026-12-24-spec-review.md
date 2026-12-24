@@ -131,8 +131,46 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-Every finding was taken into the spec on 2026-12-24, as its fix text or a stated variant. H1 is decision 22a. H2 and M4 are decisions 12 and 12a. H3 is decisions 16 and 27a. M1 is the `words_ext` column and decision 3. M2 is decision 17. M3 is decisions 7, 10 and 23. M5 is decisions 30 and 31. M6 is decision 20, with one statement shape for every site in place of the two the fix text offered. M7 is the Tests section. L1 and L5 are the term Valid and decision 2; L2 is decisions 22 and 24; L3 is decision 34; L4 is decision 12a and Left as it is. The verdict stands on `07cef84a` and was not asked for again; the code review reads the build against the revised spec.
+The fifteen findings above were answered in the spec at `525e2e7a`; the numbered findings under New findings on the re-read were made against that text.
+
+1. **H1**: fixed: decision 22a pages a filtered scan 25,000 pending rows at a time in path order, reads the deadline between pages and records the wall, with a counted test. READ, confirmed; how a page tells the next one where to start is M8.
+2. **H2**: fixed: decision 12 adds a total of 1 MiB a call beside the two limits, and past any of the three no file of the call gets words. READ, confirmed.
+3. **H3**: fixed: decision 16 gives the kernel each row's first id and has it return `OverlayPostings`, and decision 27a numbers documents from 0 across the call, drops the surrogate ids and scores every document. READ, confirmed.
+4. **M1**: fixed: decisions 1 and 3 and the term Valid hold the entry's raw `ext` in `words_ext`, and words are valid only while it equals the entry's. READ, confirmed. The departure is sound: equal extensions give equal grammars, so no stale words pass; two extensions of one grammar, as `.yml` and `.yaml`, cost one body read; and the test is a comparison of two stored values.
+5. **M2**: fixed: decision 17 deletes the row at every site that leaves an entry with no text, names the four, and the overwrite has a test. READ, confirmed.
+6. **M3**: fixed: decision 7 cites section 3, decision 10 names its departure, and decision 23 takes the spread of 16 with first hashes first. READ, confirmed.
+7. **M4**: fixed: decision 12a gives a landing and a body that is not valid UTF-8 a signature alone and counts a copy as one operation, and decision 19 and Cost name what an edit, an append and a copy derive inside the transaction. READ, confirmed.
+8. **M5**: fixed: decision 30 has a refresh delete after its flips only the rows whose entry is now encoded, and leaves a rebuild to the walk of decision 31, with a test at the publish seam. READ, confirmed.
+9. **M6**: fixed: decision 20 chooses one multi-row `ON CONFLICT` upsert at every site, with its builder, its two budgets and its row order. READ, confirmed. The departure is sound: one shape is right for a created and a replaced row alike, stays inside both caps, and adds one statement to a single write. Its cost for a batch is not the one the spec quotes, which is L6.
+10. **M7**: fixed: each of the ten decisions has a test, the count of false candidates is exact on a fixed corpus, and the batch criterion is twice the statements within both budgets. READ, confirmed.
+11. **L1**: fixed: the term Valid and decision 2 compare the generation null-safe. READ, confirmed.
+12. **L2**: fixed: decisions 22, 23 and 24 give the two engines' forms, the bind spend, the uncacheable element and the compiled test not built. READ, confirmed.
+13. **L3**: fixed: decision 34 names the overlay's pins in `test_search.py`. READ, confirmed.
+14. **L4**: fixed: decision 12a and Left as it is agree on a refused file's words. READ, confirmed.
+15. **L5**: fixed: the term Valid refuses an empty `bits`. READ, confirmed.
+
+### New findings on the re-read
+
+1. **M8. A page whose rows are all rejected gives the reader no place to go on from** (Decision 22a). The outer select returns only the rows whose bodies must be read. When every row of a page is rejected, which is the common case for a rare word, nothing comes back: neither the last path of the page nor whether the page was full. The spec does not say how either is learned. Consequence if built: a reader that takes the last path it saw, or that takes an empty answer for the end, stops early and loses matches in later pages with no record, or repeats a page. The test named, one statement a page, does not place a match past a rejected page. Fix text: "Each statement also returns the page's edge: its last path and the number of rows the inner select held, whether or not that row is admitted. The next page starts past the edge, and the scan ends when a page held fewer rows than its size. A scan that runs as several statements, one for each group of arms or rights, pages each of them on its own." With: "with the page lowered, the only match stands past two pages whose every row is rejected, and it is found."
+2. **L6. The batch's cost is quoted from another statement** (Cost, per batch; Decision 20). The 33 to 35 statements and 11,321 parameters of study 10 are a delete and a bulk insert. EXECUTED, on a bare table of the row's shape: 10,000 rows of 1,150 bytes at 900 a statement are 12 upserts and 0.65 to 0.71 s on SQLite, and one such statement takes 66 ms to compile for Postgres, on the event loop, since a multi-row `VALUES` is compiled each time. One single-row upsert run by the driver's executemany took 46 ms for the same rows on SQLite. Fix text: "A 10,000-file batch writes its rows in about 12 upserts, bounded by the 1 MiB of blobs; study 10's counts are for a delete and a bulk insert. Compiling them takes about 0.7 s a batch, inside the write's transaction. An executemany of one single-row upsert is the direction if that is felt."
+3. **L7. A rebuild that publishes nothing has no publish to walk after** (Decision 31). `_gram_phases` returns early when no epoch was built (READ `maintenance.py`). Fix text: "The walk runs in every rebuild, after the publish where there is one."
+4. **L8. A binary written over a file adds a statement decision 34 does not count** (Decisions 17 and 34). Fix text: "A write that replaces a stored text with a binary rises by one as well, for the delete of its fresh row; a created binary adds none."
+5. **L9. Two lines are behind the decisions** (Choices to confirm, Not checked). Fix text: "the limits of 100 files, 256 KiB and 1 MiB" in the choice on decision 12; and the line on whether the splitter and tokenizer can be called for one file leaves Not checked, since the review ran them so.
+
+M8 and L6 to L9 await their answers.
 
 ## Verdict
 
 Not yet: H1, the scan examines pending rows with no bound and no deadline; H2, the limits on words allow a call of about three seconds; H3, the overlay's document ids and the scorer's cut are left to the build; and M1 to M7. On `07cef84a`.
+
+2026-12-24, re-read on 525e2e7a: Not yet: M8, a page whose rows are all rejected gives no place to go on from. Every one of the fifteen first findings is confirmed fixed; L6 to L9 are write-ins and do not hold the verdict.
+
+## Disposition of the re-read's findings
+
+1. **M8**: fixed: decision 22a returns each page's edge, its last path and its row count, ends on a short page, and pages each statement of a split scan on its own; the test of a match past two rejected pages is named.
+2. **L6**: fixed, by the direction the finding names and not its fix text: decision 20 is a single-row upsert run by the driver's executemany, bounded by a row count and a byte budget, and the Cost line no longer quotes study 10's statement. Whether asyncpg's executemany is reached is under Not checked and is the build's to show.
+3. **L7**: fixed: decision 31 says every rebuild walks, after its publish where it has one, with a test.
+4. **L8**: fixed: decision 34 counts the delete when a binary replaces a text.
+5. **L9**: fixed: the choice on decision 12 names three limits, and the answered line left Not checked.
+
+These five lines were not re-read by the reviewer. The code review reads the build against the spec as it stands.
