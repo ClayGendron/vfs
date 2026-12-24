@@ -130,3 +130,18 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 ## Verdict
 
 Does not land yet: M1, which closes with the two assertions it names, for the reserve of the warning's `regions` key and for the total taken from the text's length. No wrong answer was found: the law, the order of files, the pending regions, the merge and both budgets held on every probe, on SQLite and on Postgres. On `b1f501cd`.
+
+## Re-read
+
+2026-12-24. The change judged is `git diff b1f501cd..c5a2460d`, whose code and tests are `00af99fb`; the tree was clean at `c5a2460d`. Run again: `test_fresh.py` of the storage and of the models, `test_search.py`, `test_reply.py` and `test_docs_export.py`, with the Postgres 19 leg on asyncpg, 657 passed; `ruff check`, `ruff format --check` and `ty check` at zero.
+
+- **M1: closed.** EXECUTED, in a copy of the tree outside the checkout: with the reserve deleted, `test_a_shortened_search_reply_reserves_room_for_its_count_of_regions` fails in all five cases; with `aim = held // 2` always, `test_a_search_reply_loses_regions_before_a_file` fails. On the code as written all six pass.
+- **L1: closed.** READ: the docstrings of `SearchRegion` and `_answered` and the results page name the signals and the fusion by rank, which are the two causes the first round executed on one leg.
+- **L2: closed.** READ: the first line of `SearchRegion` is the fix text.
+- **L3: closed.** READ: `chunk_pieces` in `src/vfs/models/fresh.py` is the only call of the plain splitter for a pending chunk's place; the count of the words and the search both go through it, and `search.py` no longer names the splitter. EXECUTED: 320 answers over 60 indexed and 30 pending files on SQLite, with one leg and with both, are byte for byte those of `b1f501cd`.
+- **L4: closed as accepted, and the acceptance is sound.** Each fit holds fewer regions than the last, so the loop ends; the most seen is 57 fits and the longest 0.21 s, the case needs errors that nearly fill the text, and both budgets hold in it. The figures in "As built" are the ones measured.
+- **L5: closed.** EXECUTED: 1,500 random answers, 799 of them shortened, give the same replies and the same regions at every fit on `b1f501cd` and on `c5a2460d`, and every one passes the first round's checks of the budgets, the law and the count of regions gone.
+
+New findings: none. The rest of `00af99fb` was read and breaks nothing: the tests' spy follows the renamed call and still sees every split.
+
+2026-12-24, re-read on `c5a2460d`: Lands. No High or Medium stands, and every Low is closed. The whole suite, `scripts/ci.sh`, `scripts/docs.sh check` and Postgres 15 to 18 were not run here, and the pull request's CI holds them.
