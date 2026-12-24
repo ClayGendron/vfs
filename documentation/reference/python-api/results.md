@@ -36,7 +36,7 @@ Each verb answers with one type, and the type says what the answer holds. The fi
 | `write`, `edit`, `chmod`, `mkdir`, `move`, `copy`, `delete`, `restore`, `destroy` | `Rows[Change]` | one row for each entry changed: an entry row and the `status` of the change |
 | `mkedge`, `rmedge` | `Rows[EdgeChange]` | one row for each edge: the edge, and the `status` of the change |
 | `grep` | `Rows[GrepHit]` | one row for each entry matched: an entry row and the lines the pattern matched, or their count |
-| `search` | `Ranking`, an answer of `SearchHit` rows | one row for each entry ranked: an entry row, its score and the regions that earned it |
+| `search` | `Ranking`, an answer of `SearchHit` rows | one row for each entry ranked: an entry row, its score, the best of the regions that earned it, and how many were ranked |
 | `traverse` | `Graph` | the nodes a walk reached and the edges among them |
 | `grant`, `revoke`, `grants`, `set_posture`, `add_member`, `remove_member` | `Grants` | the grants or the memberships the call wrote, removed or listed |
 | `cli`, `exec` | `Run` | what a program printed and how it exited |
@@ -94,6 +94,10 @@ print([(str(hit.path), hit.count) for hit in counted.rows])
 A `search` answers a `Ranking`. A `Ranking` is a `Rows` whose rows are `SearchHit` rows, best first.
 
 A hit's `score` is how well the entry answers the query, and higher is better. Its `regions` are the parts of the entry that earned the score, best first. Each is a `SearchRegion`: the `start` and `end` lines of the part, its own `score`, and a `preview`, a few lines of it with the words of the query in bold.
+
+A hit carries every region of its file that ranks among the best of the whole answer. One answer holds at most six regions for each row asked for, and any file may hold most of them. Every file keeps its best region. The hit's `region_count` says how many of the file's regions were ranked, so it is higher than the number of `regions` when some were left out. Printed as text, such a hit ends its first line with both numbers, as in `regions=5/12`.
+
+A region's `score` is on the scale of its hit's score, and even the best region may show less than the hit. That is no error. An entry can earn its score by its words in one part and by its meaning in another, and no single region then has the whole of it.
 
 The `Ranking` holds two fields of its own, and both describe the one search that made it.
 

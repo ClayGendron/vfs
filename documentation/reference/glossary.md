@@ -176,13 +176,13 @@ A hit is a [row](#row) of `grep` or of `search`. It is one [entry](#entry) the v
 | Hit | Verb | What it adds to the row of the entry |
 |---|---|---|
 | `GrepHit` | `grep` | `lines`, the lines the pattern matched, or `count`, how many lines matched |
-| `SearchHit` | `search` | `score`, how well the entry fits the query, and `regions`, the parts of the entry that earned the score |
+| `SearchHit` | `search` | `score`, how well the entry fits the query, `regions`, the best of the parts that earned the score, and `region_count`, how many parts were ranked |
 
 What a `GrepHit` holds follows the `output_mode` of the call. In the mode `lines`, the default, `lines` holds one `GrepLine` for each matching line, with the `number` of the line and its `content`. In the mode `count`, `count` holds how many lines matched. In the mode `files` the hit holds neither. That the hit is there says the file matched.
 
 For example, the file `/notes/a.md` has `refund in 30 days` as its second line. `fs.grep("refund")` returns one hit at `/notes/a.md`. Its `lines` holds one line, with the `number` 2 and the `content` `refund in 30 days`. With `output_mode="count"` the same hit has a `count` of 1 and no `lines`.
 
-A `SearchHit` has a `score`, and higher is better. Its `regions` are in order, best first. Each is a `SearchRegion`: the `start` and `end` lines of the part, its own `score`, and a `preview` of a few lines. `search` returns its hits best first, in a `Ranking`.
+A `SearchHit` has a `score`, and higher is better. Its `regions` are in order, best first. Each is a `SearchRegion`: the `start` and `end` lines of the part, its own `score`, and a `preview` of a few lines. A file carries as many regions as rank among the best of the whole answer, and `region_count` says how many of its regions were ranked. `search` returns its hits best first, in a `Ranking`.
 
 **A hit is a row. A line and a region are not.** A hit has a path and stands for a whole entry. A line or a region is one part of one hit and has no path of its own.
 

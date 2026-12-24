@@ -22,6 +22,9 @@ a leg whose score is not comparable, with a small per-leg ``k``. Fusion
 is arithmetic over two short lists and runs in Python inside the
 backend; the same seam merges nothing across mounts — the router's
 cross-mount merge is a different decision.
+
+A file carries every chunk of it that ranks among the best of the answer,
+under one total for the whole answer (:func:`chunks_within`).
 """
 
 from __future__ import annotations
@@ -457,7 +460,13 @@ class Signal:
 
 
 class Ranker:
-    """A mount's ranking declaration: its signals, its fusion, and its chunk-to-entry aggregate."""
+    """A mount's ranking declaration: its signals, its fusion, and its chunk-to-entry aggregate.
+
+    The aggregate, a :class:`MaxP`, may bound the regions a file carries.
+    With none bounded, an answer holds at most six regions for each file
+    asked for: every file keeps its best, and the rest go to the regions
+    with the highest scores in the whole answer.
+    """
 
     __slots__ = ("aggregate", "fusion", "signals")
 

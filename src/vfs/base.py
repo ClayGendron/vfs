@@ -3441,6 +3441,12 @@ class AsyncVirtualFileSystem(Kernel):
         never changes the order a mount gave its own rows, so each mount contributes the first rows of
         its own answer. The merged scores are scaled to lie between 0 and 1.
 
+        An answer carries at most ``6 * limit`` regions, whichever rows they are in. Every row keeps its
+        best region, and the rest go to the regions with the highest scores in the whole answer, so one
+        file may carry many. A mount whose ranker declares a number of chunks for each file cuts every
+        file to that number first. An answer merged from several mounts is held to the same total.
+        ``region_count`` on a :class:`SearchHit` says how many of the file's regions were ranked.
+
         To rank only what an earlier answer found, pass its ``paths`` as ``paths``. Each is a root, as
         it is for :meth:`glob`. An empty ``paths`` is a hand-off of nothing, and the call answers no
         row; ``None`` reaches every mount.

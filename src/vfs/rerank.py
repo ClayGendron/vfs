@@ -12,6 +12,12 @@ interleave; within a mount the rows keep the order the mount gave them.
 Isotonic repair along each mount's list makes that well defined, and it
 follows that every mount contributes a prefix of its own answer.
 
+The regions of a row are put in order again by the scores the stages gave
+them, best first, since a mount's order was made by its own legs. The
+merged answer then carries at most six regions for each row asked for,
+as one mount's does: every row keeps its best region, and the rest go to
+the highest scores of the whole answer.
+
 A file system takes its stages as ``rerankers``, and runs them in order.
 
 ```python
