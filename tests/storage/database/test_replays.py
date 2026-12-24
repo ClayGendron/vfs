@@ -884,7 +884,7 @@ _OUTCOME_RULES = {"ops": "text list", "errors": "ResultError list", "(extras)": 
 _ROWS_RULES = _OUTCOME_RULES | {"next_after": "text"}
 # The rule of every field of a search's answer, which names its own fields, and of the hit it holds.
 _RANKING_RULES = _ROWS_RULES | {"rows": "SearchHit list", "legs": "free-form", "lexical_stats": "free-form"}
-_SEARCH_HIT_RULES = _ENTRY_ROW_RULES | {"score": "float", "regions": "SearchRegion list"}
+_SEARCH_HIT_RULES = _ENTRY_ROW_RULES | {"score": "float", "regions": "SearchRegion list", "region_count": "integer"}
 _VERSIONS_RULES = _ROWS_RULES | {"rows": "VersionRow list", "next_versions": "text map"}
 _VERSION_ROW_RULES = _ENTRY_ROW_RULES | {
     "actor": "text",

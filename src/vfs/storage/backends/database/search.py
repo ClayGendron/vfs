@@ -39,19 +39,22 @@ A pending file has a fresh row, and the row of a file written in a small
 enough call holds the file's words: its terms counted a chunk at a time
 (:func:`~vfs.storage.backends.database.fresh.words_for_entries`). Such a
 file is counted from them, a document a chunk, and none of its text is
-read; any other's live body is fetched and counted as one document
+read until it answers; any other's live body is fetched and counted as one document
 (tokenized with the index's own rules, the query terms counted in place,
 no body kept past its batch). The postings are encoded as blocks at
 query time and scored by the same engine with the epoch's statistics, so
 the two sides share one formula, one accumulation order and one scale,
 and a file takes the score of its best chunk as an indexed one does. A pending
 binary the gates admit is counted on one retryable record, never scored. The
-previews of the overlay entries that answer come from one bounded read
-of those entries' live bodies after the order is settled. The generation
+regions of the overlay entries that answer come from one bounded read
+of those entries' live bodies after the order is settled. A body that
+hashes to what its words name is split again as the write split it, in
+one hop on the offload pool, and carries its ranked chunks; any other
+answers as one whole document. The generation
 read is advisory and re-issued after the fetch (the two-read protocol);
 a moved generation raises :class:`StaleSnapshot` for the backend to
 redrive. A carried chunk the text read no longer finds answers from its
-entry's live body in the overlay's whole-document shape; an entry whose
+entry's live body as one whole document; an entry whose
 body is gone too raises :class:`StaleSnapshot`.
 
 The **vector leg** is one in-engine statement on every supported
@@ -69,13 +72,19 @@ and is normalised to the unit interval by its own law — cosine by its
 theoretical range, BM25 by min-max over the candidate union — then the
 mount's :class:`~vfs.storage.ranking.Fusion` combines the legs; the
 fused scores are min-max scaled, rounded, ordered ``score DESC, path
-ASC``; each entry's top chunks from either leg ride as its ``regions``
-with their line bounds and text.
+ASC``. Every chunk either leg ranked of an answering entry may ride as
+one of its ``regions``, with its line bounds and text. The answer holds
+one total of them, :data:`~vfs.storage.ranking.CHUNK_FACTOR` for each
+entry asked for: every entry keeps its best chunk, and the rest go to the
+highest scores of the whole answer
+(:func:`~vfs.storage.ranking.chunks_within`). The cut is made on scores
+alone, so only the chunks the answer carries have their texts read.
 """
 
 from __future__ import annotations
 
 import math
+from enum import IntEnum
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
@@ -85,7 +94,7 @@ from sqlalchemy import LargeBinary, cast, select, text
 from vfs.batching import byte_chunked
 from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline
 from vfs.models import SearchHit, SearchRegion
-from vfs.models.fresh import WordsRow, overlay_words
+from vfs.models.fresh import WordsRow, chunk_pieces, overlay_words
 from vfs.models.lexical import (
     BLOCK_SIZE,
     ScoreBlock,
@@ -96,6 +105,7 @@ from vfs.models.lexical import (
     term_weight,
     tokenize,
 )
+from vfs.models.version import content_digest
 from vfs.offload import CONTENT_BYTE_BUDGET, call_offloaded, judge_rows, wall_truncation
 from vfs.paths import Path
 from vfs.pattern_matching import PatternError, compile_gates
@@ -147,10 +157,18 @@ from vfs.storage.backends.database.scope import (
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.signals import signal_factors
 from vfs.storage.backends.database.slices import SQL_INT_MAX
-from vfs.storage.ranking import REFINE_GUIDANCE, SCORE_DECIMALS, TOP_CHUNKS, Ranker, min_max, unit_cosine
+from vfs.storage.ranking import (
+    CHUNK_FACTOR,
+    REFINE_GUIDANCE,
+    SCORE_DECIMALS,
+    Ranker,
+    chunks_within,
+    min_max,
+    unit_cosine,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
     from concurrent.futures import Executor
 
     from sqlalchemy import ColumnElement
@@ -226,19 +244,86 @@ class VectorLeg(NamedTuple):
     prelude: str | None
 
 
+class PartKind(IntEnum):
+    """Where the text of a ranked part of an entry is found."""
+
+    indexed = 0
+    pending = 1
+    whole = 2
+
+
+class ChunkPart(NamedTuple):
+    """One ranked part of an entry, which is one region where the answer carries it.
+
+    ``number`` is the row id of an indexed chunk, the place of a pending
+    chunk among the chunks of its body, counted from 0, and 0 for a whole
+    body.
+    """
+
+    kind: PartKind
+    number: int
+
+
+_WHOLE: Final = ChunkPart(PartKind.whole, 0)
+
+
 class _Hit(NamedTuple):
-    """One entry's raw leg score and its best chunks ``(chunk_id, score)``, best first."""
+    """One entry's raw leg score and every part of it the leg ranked, ``(part, score)``, best first."""
 
     score: float
-    chunks: list[tuple[ChunkId, float]]
+    chunks: list[tuple[ChunkPart, float]]
+
+
+class _Answered(NamedTuple):
+    """One entry of the answer: its score, the parts it carries, best first, and the number that were ranked.
+
+    The scores are the ones the hit shows.
+    """
+
+    score: float
+    chunks: list[tuple[ChunkPart, float]]
+    ranked: int
+
+    def numbers(self, kind: PartKind) -> list[int]:
+        """The numbers of the parts of *kind* the entry carries."""
+        return [part.number for part, _ in self.chunks if part.kind is kind]
+
+    def whole(self) -> _Answered:
+        """The entry answering as one whole document, at its best chunk's score."""
+        return _Answered(self.score, [(_WHOLE, self.chunks[0][1])], 1)
+
+
+class _Piece(NamedTuple):
+    """One region's text and its first and last line, whichever part it came from."""
+
+    content: str
+    start: int
+    end: int
 
 
 class _Sources(NamedTuple):
-    """The text a region is cut from: chunk rows by id, overlay bodies by entry, the query's terms."""
+    """The text a region is cut from: pieces by entry and part, whole bodies by entry, the query's terms."""
 
-    chunks: dict[ChunkId, RowMapping]
+    pieces: dict[tuple[EntryId, ChunkPart], _Piece]
     bodies: dict[EntryId, str]
     terms: Sequence[str]
+
+
+class _PendingEntry(NamedTuple):
+    """What cuts one answering overlay entry again: the hash its words name, and the places it carries."""
+
+    content_hash: str | None
+    places: list[int]
+
+
+class _PendingTexts(NamedTuple):
+    """The overlay entries' texts: each body decoded, the pieces cut from them, the entries that carry places
+    and were not cut, which answer whole, and whether the wall let every one be reached."""
+
+    bodies: dict[EntryId, str]
+    pieces: dict[tuple[EntryId, ChunkPart], _Piece]
+    uncut: list[EntryId]
+    completed: bool
 
 
 class _OverlayCount(NamedTuple):
@@ -482,30 +567,43 @@ async def search_rows(
     for entry_id, factor in signals.factors.items():
         fused.entries[entry_id] *= factor
     ordered = _order(fused.entries, rows)[:limit]
-    wanted = [chunk_id for entry_id, _ in ordered for chunk_id, _ in fused.chunks[entry_id]]
+    answered = _answered(fused, ordered, ranker.aggregate.chunks_per_entry, CHUNK_FACTOR * limit)
+    wanted = [chunk_id for entry in answered.values() for chunk_id in entry.numbers(PartKind.indexed)]
     await seam("search:before-chunk-texts")
     texts = await _chunk_texts(session, tables, wanted, profile, membership_budget)
     # An entry whose ranked chunk is gone was re-split or purged: its live body answers it whole, or it redrives.
-    gone = [eid for eid, _ in ordered if any(cid >= 0 and cid not in texts for cid, _ in fused.chunks[eid])]
+    gone = [eid for eid, held in answered.items() if any(n not in texts for n in held.numbers(PartKind.indexed))]
     resplit = await _resplit_bodies(session, tables, profile, membership_budget, gone, view)
     if len(resplit) < len(gone):
         raise StaleSnapshot("an entry the answer carries is gone since it was ranked")
-    fused.chunks.update({entry_id: [(-1, fused.chunks[entry_id][0][1])] for entry_id in resplit})
-    answering = [entry_id for entry_id, _ in ordered if entry_id in overlay]
-    bodies = {**await _overlay_bodies(session, tables, profile, membership_budget, answering), **resplit}
+    answered.update({entry_id: answered[entry_id].whole() for entry_id in resplit})
+    answering = [entry_id for entry_id in answered if entry_id in overlay]
+    pending_bodies = await _overlay_bodies(session, tables, profile, membership_budget, answering)
+    asked = {
+        eid: _PendingEntry(rows[eid]["content_hash"], answered[eid].numbers(PartKind.pending))
+        for eid in pending_bodies
+        if eid not in resplit
+    }
+    pending_texts = _PendingTexts({}, {}, [], completed=True)
+    if asked:
+        pending_texts = await call_offloaded(executor, partial(_pending_pieces, pending_bodies, asked, deadline))
+        if not pending_texts.completed:
+            _record_wall(truncations)
+    answered.update({entry_id: answered[entry_id].whole() for entry_id in pending_texts.uncut})
+    bodies = {**pending_texts.bodies, **resplit}
     # An overlay body that did not come back was purged between the count and
     # the preview read: absent, as grep leaves a body that did not come back.
-    ordered = [(entry_id, score) for entry_id, score in ordered if entry_id not in overlay or entry_id in bodies]
-    mask = frozenset(fetched | {"score", "regions"})
+    answered = {eid: held for eid, held in answered.items() if eid not in overlay or eid in bodies}
+    mask = frozenset(fetched | {"score", "regions", "region_count"})
     projected = tuple(fetched - {"content"} - DERIVED_FIELDS)
-    sources = _Sources(texts, bodies, terms)
-    carried = ranker.aggregate.chunks_per_entry
-    observed = [
-        _observe(
-            rows[eid], _Hit(fused.entries[eid], fused.chunks[eid][:carried]), score, sources, projected, mask, mint
-        )
-        for eid, score in ordered
-    ]
+    stored = {
+        (eid, part): texts[part.number]
+        for eid, held in answered.items()
+        for part, _ in held.chunks
+        if part.kind is PartKind.indexed
+    }
+    sources = _Sources({**stored, **pending_texts.pieces}, bodies, terms)
+    observed = [_observe(rows[eid], held, sources, projected, mask, mint) for eid, held in answered.items()]
     errors = [
         *records,
         *signals.records,
@@ -548,8 +646,8 @@ async def _entries_for_chunks(
     One join per id chunk — ``lex_docs`` names the chunk's entry and the
     entry row supplies the facts — carrying the content-kind gate,
     ``encoded`` and the scope's pushdown; the authoritative gate then
-    runs on every fetched entry, judged in one hop. Each entry keeps its
-    best :data:`TOP_CHUNKS` chunks; its score is the best one's. The
+    runs on every fetched entry, judged in one hop. Each entry keeps
+    every chunk of it that was ranked; its score is the best one's. The
     flag says whether every entry was judged before the wall.
     """
     entry, docs = tables.entry, tables.lex_docs
@@ -559,7 +657,6 @@ async def _entries_for_chunks(
     ]
     kinds = kind_membership(entry)
     per_chunk = max(1, membership_budget - scope.pushdown.binds - kinds.binds)
-    score_of = dict(ranking)
     owner: dict[ChunkId, EntryId] = {}
     rows: dict[EntryId, RowMapping] = {}
     found: list[RowMapping] = []
@@ -590,11 +687,7 @@ async def _entries_for_chunks(
         entry_id = owner.get(chunk_id)
         if entry_id is None:
             continue
-        hit = hits.get(entry_id)
-        if hit is None:
-            hits[entry_id] = _Hit(score_of[chunk_id], [(chunk_id, score)])
-        elif len(hit.chunks) < TOP_CHUNKS:
-            hit.chunks.append((chunk_id, score))
+        hits.setdefault(entry_id, _Hit(score, [])).chunks.append((ChunkPart(PartKind.indexed, chunk_id), score))
     return hits, {entry_id: rows[entry_id] for entry_id in hits}, completed
 
 
@@ -707,12 +800,9 @@ async def _vector_leg(
         if entry_id not in rows and not passes(mapping):
             continue
         similarity = 1.0 - float(mapping["distance"])
-        hit = hits.get(entry_id)
-        if hit is None:
-            hits[entry_id] = _Hit(similarity, [(mapping["chunk_id"], similarity)])
-            rows[entry_id] = mapping
-        else:
-            hit.chunks.append((mapping["chunk_id"], similarity))
+        rows.setdefault(entry_id, mapping)
+        part = ChunkPart(PartKind.indexed, mapping["chunk_id"])
+        hits.setdefault(entry_id, _Hit(similarity, [])).chunks.append((part, similarity))
     return hits, rows, finished
 
 
@@ -766,16 +856,19 @@ async def _overlay(
     inside a batch stops there: what was counted so far is scored, the
     rest are absent, and the flag says so.
 
-    Hits only come back; the preview of an overlay entry that answers is
-    a read of its live body (:func:`_overlay_bodies`), so a write landing
-    between the count and that read yields a preview from the newer body.
-    An entry with words is ranked by the text its row names, so a body
-    altered behind the store changes its preview and not its rank.
+    Hits only come back, and no text. A document counted from words is a
+    chunk of its entry, named by its place in the body, and one counted
+    from a body is that body whole. The text of an entry that answers is
+    a second read of its live body (:func:`_overlay_bodies`), cut again
+    there (:func:`_pending_pieces`), so a write landing between the count
+    and that read answers whole, from the newer body. An entry with words
+    is ranked by the text its row names, so a body altered behind the
+    store changes its region and not its rank.
     """
     if not admitted:
         return {}, True
     counted = _OverlayCount([[] for _ in terms], 0, 0)
-    owners: list[EntryId] = []
+    owners: list[tuple[EntryId, ChunkPart]] = []
     completed = True
     for batch in byte_chunked(admitted, stored_size, CONTENT_BYTE_BUDGET):
         if deadline.expired():
@@ -783,10 +876,10 @@ async def _overlay(
             break
         held = await words_for_entries(session, tables, profile, membership_budget, batch)
         rows: list[WordsRow] = []
-        worded: list[EntryId] = []
+        worded: list[tuple[EntryId, ChunkPart]] = []
         for entry_id, words in held.items():
             rows.append(WordsRow(len(owners) + len(worded) + 1, *words))
-            worded.extend([entry_id] * words.chunks)
+            worded.extend((entry_id, ChunkPart(PartKind.pending, place)) for place in range(words.chunks))
         outcome = await call_offloaded(executor, partial(_count_words, rows, terms, deadline)) if rows else None
         if outcome is None:
             held = {}
@@ -806,7 +899,7 @@ async def _overlay(
         present = [entry_id for entry_id in bare if entry_id in bodies]
         docs = [(at, _text(bodies[entry_id])) for at, entry_id in enumerate(present, len(owners) + 1)]
         outcome = await call_offloaded(executor, partial(_count_overlay, docs, terms, deadline))
-        owners.extend(present)
+        owners.extend((entry_id, _WHOLE) for entry_id in present)
         counted = counted.plus(outcome)
         if not outcome.completed:
             completed = False
@@ -833,16 +926,46 @@ async def _overlay_bodies(
     profile: DialectProfile,
     membership_budget: int,
     entry_ids: Sequence[EntryId],
-) -> dict[EntryId, str]:
-    """The live bodies of the overlay entries in the ordered answer, for their previews.
+) -> dict[EntryId, Body]:
+    """The live bodies of the overlay entries in the ordered answer, as read, for their regions.
 
     The caller passes at most its ``limit`` of them; no statement runs
     when no overlay entry answers.
     """
     if not entry_ids:
         return {}
-    bodies = await content_for_entries(session, tables, profile, membership_budget, entry_ids)
-    return {entry_id: _text(body) for entry_id, body in bodies.items()}
+    return await content_for_entries(session, tables, profile, membership_budget, entry_ids)
+
+
+def _pending_pieces(
+    bodies: Mapping[EntryId, Body], asked: Mapping[EntryId, _PendingEntry], deadline: Deadline
+) -> _PendingTexts:
+    """The texts of the *asked* entries' *bodies*, each cut again where its words name it — the offloaded CPU.
+
+    The words of a fresh row are counted over the chunks of the plain
+    splitter, so the same split of the same text finds the text of a
+    place. A body that does not hash to what the words name, or that has
+    no chunk at a place, is not cut: its scores were earned on another
+    text. The deadline is consulted before each cut.
+    """
+    texts: dict[EntryId, str] = {}
+    pieces: dict[tuple[EntryId, ChunkPart], _Piece] = {}
+    uncut: list[EntryId] = []
+    completed = True
+    for entry_id, (content_hash, places) in asked.items():
+        body = bodies[entry_id]
+        texts[entry_id] = _text(body)
+        if not places:
+            continue
+        reached = not deadline.expired()
+        completed = completed and reached
+        named = reached and content_digest(body) == content_hash
+        held = chunk_pieces(texts[entry_id]) if named else []
+        if max(places) >= len(held):
+            uncut.append(entry_id)
+            continue
+        pieces.update({(entry_id, ChunkPart(PartKind.pending, place)): _Piece(*held[place]) for place in places})
+    return _PendingTexts(texts, pieces, uncut, completed)
 
 
 async def _resplit_bodies(
@@ -872,17 +995,22 @@ async def _resplit_bodies(
 
 
 def _text(body: Body) -> str:
-    return body if isinstance(body, str) else body.decode("utf-8", "surrogatepass")
+    """*body* as text, each byte that is not UTF-8 replaced: one damaged row must not end the call."""
+    return body if isinstance(body, str) else body.decode("utf-8", "replace")
 
 
 def _overlay_hits(
-    counted: _OverlayCount, owners: Sequence[EntryId], terms: Sequence[str], stats: TermStatistics
+    counted: _OverlayCount, owners: Sequence[tuple[EntryId, ChunkPart]], terms: Sequence[str], stats: TermStatistics
 ) -> dict[EntryId, _Hit]:
-    """Each entry that matched, by its best document's score — the offloaded CPU. *owners* names each document's."""
+    """Each entry that matched, by its best document's score, with every document of it that did — the offloaded CPU.
+
+    *owners* names each document's entry, and the part of it the document is.
+    """
     blocks, idfs, avg_dl = _overlay_blocks(counted, terms, stats)
     hits: dict[EntryId, _Hit] = {}
     for doc_id, score in score_blocks(blocks, idfs, avg_dl, len(owners)):  # best first
-        hits.setdefault(owners[doc_id - 1], _Hit(score, [(-1, score)]))
+        entry_id, part = owners[doc_id - 1]
+        hits.setdefault(entry_id, _Hit(score, [])).chunks.append((part, score))
     return hits
 
 
@@ -918,10 +1046,10 @@ def _overlay_blocks(
 
 
 class _Fused(NamedTuple):
-    """The fused entry scores and, per entry, its chunks ``(chunk_id, fused score)`` best first."""
+    """The fused entry scores and, per entry, its parts ``(part, fused score)`` best first."""
 
     entries: dict[EntryId, float]
-    chunks: dict[EntryId, list[tuple[ChunkId, float]]]
+    chunks: dict[EntryId, list[tuple[ChunkPart, float]]]
 
 
 def _fuse(ranker: Ranker, lexical: dict[EntryId, _Hit], vector: dict[EntryId, _Hit]) -> _Fused:
@@ -932,34 +1060,32 @@ def _fuse(ranker: Ranker, lexical: dict[EntryId, _Hit], vector: dict[EntryId, _H
     by its theoretical range. A leg with no hits is absent, and the
     fusion's weights renormalise over the legs present; an entry the
     fusion did not score (its only leg carries no weight) is dropped
-    with its chunks. Chunk keys are ``(entry, chunk)``: the overlay's
-    whole-document chunk shares one id across entries.
+    with its chunks. Chunk keys are ``(entry, part)``: a pending chunk's
+    place and a whole document name a part of one entry only.
     """
     legs: dict[str, dict[EntryId, float]] = {}
-    chunk_legs: dict[str, dict[tuple[EntryId, ChunkId], float]] = {}
+    chunk_legs: dict[str, dict[tuple[EntryId, ChunkPart], float]] = {}
     if lexical:
         raw = {entry_id: hit.score for entry_id, hit in lexical.items()}
         low, high = min(raw.values()), max(raw.values())
         span = high - low
         legs["lexical"] = min_max(raw)
         chunk_legs["lexical"] = {
-            (entry_id, chunk_id): (1.0 if span == 0.0 else max(0.0, (score - low) / span))
+            (entry_id, part): (1.0 if span == 0.0 else max(0.0, (score - low) / span))
             for entry_id, hit in lexical.items()
-            for chunk_id, score in hit.chunks
+            for part, score in hit.chunks
         }
     if vector:
         legs["vector"] = {entry_id: unit_cosine(hit.score) for entry_id, hit in vector.items()}
         chunk_legs["vector"] = {
-            (entry_id, chunk_id): unit_cosine(score)
-            for entry_id, hit in vector.items()
-            for chunk_id, score in hit.chunks
+            (entry_id, part): unit_cosine(score) for entry_id, hit in vector.items() for part, score in hit.chunks
         }
     entries = ranker.fusion.fuse(legs)
     fused_chunks = ranker.fusion.fuse(chunk_legs)
-    chunks: dict[EntryId, list[tuple[ChunkId, float]]] = {entry_id: [] for entry_id in entries}
-    for (entry_id, chunk_id), score in fused_chunks.items():
+    chunks: dict[EntryId, list[tuple[ChunkPart, float]]] = {entry_id: [] for entry_id in entries}
+    for (entry_id, part), score in fused_chunks.items():
         if entry_id in chunks:
-            chunks[entry_id].append((chunk_id, score))
+            chunks[entry_id].append((part, score))
     for scored in chunks.values():
         scored.sort(key=lambda item: (-item[1], item[0]))
     return _Fused(entries, chunks)
@@ -971,71 +1097,92 @@ def _order(scores: dict[EntryId, float], rows: dict[EntryId, RowMapping]) -> lis
     return sorted(scaled.items(), key=lambda item: (-item[1], rows[item[0]]["path"]))
 
 
+def _answered(
+    fused: _Fused, ordered: Sequence[tuple[EntryId, float]], per_entry: int | None, total: int
+) -> dict[EntryId, _Answered]:
+    """The *ordered* entries with the chunks the answer carries of each: *per_entry* at most, *total* in all.
+
+    A chunk is shown on the scale of its entry's score. The best chunk may
+    show less than the entry: the entry's score can come from its words in
+    one chunk and its meaning in another, and signals and a fusion by rank
+    raise the entry alone. The cut is made on the shown scores, before any
+    text is read.
+    """
+    shown: list[_Answered] = []
+    for entry_id, score in ordered:
+        best = fused.entries[entry_id]
+        ratio = score / best if best else 0.0
+        ranked = fused.chunks[entry_id]
+        held = [(part, round(raw * ratio, SCORE_DECIMALS)) for part, raw in ranked[:per_entry]]
+        shown.append(_Answered(score, held, len(ranked)))
+    kept = chunks_within([[raw for _, raw in entry.chunks] for entry in shown], total)
+    return {
+        entry_id: entry._replace(chunks=entry.chunks[:count])
+        for (entry_id, _), entry, count in zip(ordered, shown, kept, strict=True)
+    }
+
+
 async def _chunk_texts(
     session: AsyncSession,
     tables: VFSTables,
     chunk_ids: Sequence[ChunkId],
     profile: DialectProfile,
     membership_budget: int,
-) -> dict[ChunkId, RowMapping]:
-    """The winning chunks' line bounds and text — only what the answer carries."""
+) -> dict[ChunkId, _Piece]:
+    """The winning chunks' text and line bounds — only what the answer carries."""
     chunks = tables.chunks
-    wanted = sorted({chunk_id for chunk_id in chunk_ids if chunk_id >= 0})
-    out: dict[ChunkId, RowMapping] = {}
-    for page in chunked(wanted, membership_budget):
-        stmt = select(chunks.c.id, chunks.c.line_start, chunks.c.line_end, chunks.c.content).where(
+    out: dict[ChunkId, _Piece] = {}
+    for page in chunked(sorted(chunk_ids), membership_budget):
+        stmt = select(chunks.c.id, chunks.c.content, chunks.c.line_start, chunks.c.line_end).where(
             membership(chunks.c.id, page, profile)
         )
-        out.update({mapping["id"]: mapping for mapping in (await session.execute(stmt)).mappings()})
+        out.update({chunk_id: _Piece(*piece) for chunk_id, *piece in await session.execute(stmt)})
     return out
 
 
 def _observe(
     mapping: RowMapping,
-    hit: _Hit,
-    score: float,
+    held: _Answered,
     sources: _Sources,
     projected: tuple[str, ...],
     mask: frozenset[str],
     mint: VidMint,
 ) -> SearchHit:
-    """One entry row with its best chunks as its ``regions``, chunk scores on the entry's scale.
+    """One entry row with the chunks the answer carries of it as its ``regions``, best first.
 
     Every region carries its preview, cut from text already in hand: a
-    chunk's own row, or a live body as a bounded read returned it. An
-    overlay entry, or one whose chunks are gone, answers as one whole
-    document — bounds over the whole body, no ``content`` (a file is
-    not a chunk), the preview alone.
+    chunk's own row, a pending chunk's piece of its live body, or that
+    body itself. An overlay entry counted from its body or not cut again,
+    and an entry whose chunks are gone, answer as one whole document —
+    bounds over the whole body, no ``content`` (a file is not a chunk),
+    the preview alone.
     """
     values: dict[str, Any] = {field: mapping[field] for field in projected}
     values["path"] = Path._brand(mapping["path"])
-    # Chunks ride on the entry's scale: the best chunk carries the entry's score.
-    ratio = score / hit.score if hit.score else 0.0
     regions: list[SearchRegion] = []
-    for chunk_id, chunk_score in hit.chunks:
-        chunk_scaled = round(chunk_score * ratio, SCORE_DECIMALS)
-        if chunk_id < 0:
+    for part, score in held.chunks:
+        if part.kind is PartKind.whole:
             body = sources.bodies[mapping["entry_id"]]
             start, end, content = 1, max(1, len(split_lines(body))), None
             excerpt = select_preview(body, 1, sources.terms)
         else:
-            chunk = sources.chunks[chunk_id]
-            start, end, content = chunk["line_start"], chunk["line_end"], chunk["content"]
+            content, start, end = sources.pieces[mapping["entry_id"], part]
             excerpt = select_preview(content, start, sources.terms)
         regions.append(
             SearchRegion.model_construct(
                 _fields_set=set(_SEARCH_REGION_FIELDS),
                 start=start,
                 end=end,
-                score=chunk_scaled,
+                score=score,
                 content=content,
                 preview=excerpt.text,
                 preview_start=excerpt.start,
                 preview_end=excerpt.end,
             )
         )
-    values["score"] = score
+    values["score"] = held.score
     values["regions"] = tuple(regions)
+    values["region_count"] = held.ranked
     if "vid" in mask:
         values["vid"] = vid_of(mint, mapping)
     values["populated"] = mask

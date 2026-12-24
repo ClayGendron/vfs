@@ -667,6 +667,31 @@ class TestSearchRendering:
         assert result.to_str(projection=("path", "score")) == "/z.md  score=0.9000"
         assert result.to_str(projection=("default", "score")) == "/z.md  #1  score=0.9000"
 
+    def test_the_header_counts_regions_only_when_some_are_left_out(self) -> None:
+        """Guards: a cut nothing says, and a count beside a hit that carries all of its regions."""
+        cut, whole, unsaid = (
+            _search_hit(path, score, self.HIT).model_copy(update={"region_count": count})
+            for path, score, count in (("/z.md", 0.9, 12), ("/y.md", 0.5, 1), ("/x.md", 0.4, None))
+        )
+        shown = "10-30\n> **needle** here\n> more"
+        result = Ranking(ops=("search",), rows=[cut, whole, unsaid])
+        assert str(result) == (
+            f"/z.md  #1  regions=1/12\n/z.md:{shown}\n/y.md  #2\n/y.md:{shown}\n/x.md  #3\n/x.md:{shown}"
+        )
+        assert result.to_str(projection=("path", "score", "regions")).startswith("/z.md  score=0.9000  regions=1/12\n")
+
+    def test_no_region_count_is_drawn_without_regions(self) -> None:
+        """Guards: ``regions=0/12`` read as a file with no region, where the caller asked for none."""
+        hit = _search_hit("/z.md", 0.9, self.HIT).model_copy(update={"region_count": 12})
+        result = Ranking(ops=("search",), rows=[hit])
+        assert result.to_str(projection=("path", "score")) == "/z.md  score=0.9000"
+
+    def test_the_region_count_asked_for_by_name_is_a_column_of_numbers(self) -> None:
+        hit = _search_hit("/z.md", 0.9, self.HIT).model_copy(update={"region_count": 12})
+        out = Ranking(ops=("search",), rows=[hit]).to_str(projection=("path", "region_count"))
+        lines = out.split("\n")
+        assert lines[1].rstrip("| ").endswith(":") and lines[2].split("|")[2].strip() == "12"
+
     def test_rank_in_a_table_and_on_an_unranked_op(self) -> None:
         hits = [
             SearchHit(path=Path("/z.md"), score=0.9, size_bytes=7),
@@ -1542,6 +1567,21 @@ class TestRenderBudget:
             assert rolled[1].endswith("[+4 more rolled up]")
             assert len([line for line in answer.to_str().split("\n") if "WARNING" in line]) == 5
             assert len(answer.errors) == len(warnings) + (0 if answer.success else 1)
+
+
+def test_a_fit_reports_the_length_it_was_measured_by() -> None:
+    """Guards: a length of the text as cut, or one that leaves out the errors the budget also pays for."""
+    region = SearchRegion(start=1, end=1, score=1.0, preview="w" * 400, preview_start=1, preview_end=1)
+    result = Ranking(ops=("search",), rows=[_search_hit(f"/{n}.md", 1.0, region) for n in range(20)])
+    whole = f"{result}\n\nWARNING: one"
+    fitted = fit_result(result, errors_text="WARNING: one")
+    assert (fitted.text, fitted.drawn, fitted.truncated) == (whole, len(whole), False)
+    cut = fit_result(result, budget=2_000, errors_text="WARNING: one")
+    assert cut.truncated and len(cut.text) <= 2_000 and cut.drawn == len(whole)
+    bare = fit_result(result, budget=5, errors_text="WARNING: one", clip_errors=lambda text, room: text[:room])
+    assert (bare.text, bare.drawn) == ("WARNI", len(whole))
+    refused_rows = fit_result(result, errors_text="WARNING: one", accept=lambda _block: False)
+    assert refused_rows.truncated and refused_rows.drawn == len(whole)
 
 
 def test_fit_result_reports_exact_kept_indices_across_arrangements() -> None:

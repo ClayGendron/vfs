@@ -60,8 +60,8 @@
   },
   "merge/rerank": {
    "mrr@10": 0.9833,
-   "ndcg@10": 0.7531,
-   "recall@10": 0.4076,
+   "ndcg@10": 0.7544,
+   "recall@10": 0.409,
    "recall@50": 0.7875
   },
   "merge/round_robin": {

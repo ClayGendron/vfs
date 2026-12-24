@@ -2679,6 +2679,26 @@ class StorageContract:
         assert len(bounds) >= 2 and len(set(bounds)) == len(bounds)
 
     @needs("write", "search")
+    async def test_an_answer_holds_at_most_six_regions_a_file_asked_for(self, storage: ConformanceBackend) -> None:
+        """Guards: an answer as long as its files, or a region named at lines that do not hold the word."""
+        rebuilder = _rebuilder_of(storage)
+        files = {
+            "/long.md": "".join(f"Part {n} holds the lantern. {'other words ' * 150}\n\n" for n in range(30)),
+            "/short.md": "one lantern here\n",
+        }
+        await storage.write(entries=[Entry(path=Path(path), content=body) for path, body in files.items()])
+        for _world in ("overlay", "indexed"):
+            found = await storage.search(query="lantern", limit=2)
+            assert found.success is True, found.errors
+            held = {str(row.path): row.regions for row in found.rows}
+            assert {path: len(regions) for path, regions in held.items()} == {"/long.md": 11, "/short.md": 1}
+            for path, regions in held.items():
+                lines = files[path].splitlines()
+                assert all("lantern" in "\n".join(lines[region.start - 1 : region.end]) for region in regions)
+                assert len({(region.start, region.end) for region in regions}) == len(regions)
+            assert (await rebuilder.rebuild()).success is True
+
+    @needs("write", "search")
     async def test_search_scores_are_unit_scaled_best_first_with_path_ties(self, storage: ConformanceBackend) -> None:
         rebuilder = _rebuilder_of(storage)
         files = {"/b.txt": "same words here", "/a.txt": "same words here", "/c.txt": "same words, same words"}
