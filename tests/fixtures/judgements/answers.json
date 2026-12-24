@@ -1653,7 +1653,7 @@
           "kind": "vfs.invalid",
           "path": "/work/a.md",
           "severity": "error",
-          "message": "Invalid: destroy acts on the trash: delete the entry, then destroy `/.vfs/trash/<path>`",
+          "message": "Invalid: destroy acts on the trash: delete the entry, then destroy `/trash/<path>`",
           "retryable": false,
           "vfs_target": null,
           "data_keys": []

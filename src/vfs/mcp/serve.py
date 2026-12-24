@@ -79,6 +79,7 @@ from vfs.authority import (
 )
 from vfs.base import AsyncVirtualFileSystem
 from vfs.call_ids import client_scope
+from vfs.credentials import inbound_token
 from vfs.mcp.auth import TokenVerifier
 from vfs.mcp.budgets import DEFAULT_BUDGETS, WireBudgets
 from vfs.mcp.line_tool import CLI_TOOL_NAME, call_cli, cli_tool_definition
@@ -108,6 +109,8 @@ MAX_SESSIONS_PER_OWNER: Final[int] = 64
 
 _SHIELDED_OPS: Final[frozenset[Op]] = WRITE_GATED_OPS | EXEC_OPS
 _SCOPE_AUTH_KEY: Final[str] = "vfs.mcp.request_auth"
+# Maximum callable tool paths named in a refusal message and emitted per allow_open warning record.
+_TOOL_NAME_LIMIT: Final[int] = 20
 
 _CACHE_HINTS: Final[dict[CacheableMethod, CacheHint]] = {
     "tools/list": CacheHint(ttl_ms=0, scope="private"),
@@ -251,9 +254,15 @@ async def serve(
 
     Accepts either a validated :class:`StdioTransport` / :class:`HttpTransport`
     value as *transport* or the legacy ``"stdio"`` / ``"http"`` string plus
-    keyword settings. Validates all settings and inspects every mounted storage
-    for anonymously writable postures before binding a socket or reading stdin.
-    Never closes the host-owned *fs*.
+    keyword settings. Validates all settings, then inspects every mounted
+    storage for anonymously writable postures and every registered or
+    connected-server tool for one a caller with no name could call, before
+    binding a socket or reading stdin. An open or unverified mount refuses the
+    start, and so does such a tool by itself, where no mount is open. The
+    refusal names the mounts and up to the first 20 of the tools (and the
+    count of the rest). ``allow_open=True`` serves all the same, and logs each
+    mount and every such tool in warnings, twenty tools a record. Never closes
+    the host-owned *fs*.
 
     Each keyword is a setting of one or both transports, the fields of the
     two values: ``stdio`` takes *authority*, *tools*, *allow_open* and
@@ -459,16 +468,28 @@ async def _check_open_postures(fs: AsyncVirtualFileSystem, *, allow_open: bool) 
         )
         for opened in await fs.open_mounts()
     ]
-    if not findings:
+    callable_tools = await fs._callable_tools(Authority.anonymous())
+    if not findings and not callable_tools:
         return
 
     if not allow_open:
         details = "; ".join(f"{binding} ({detail})" for binding, detail in findings)
-        msg = f"refusing to serve anonymously writable mount(s): {details}; pass allow_open=True to override"
-        raise ValueError(msg)
+        refused = [f"refusing to serve anonymously writable mount(s): {details}"] if findings else ["refusing to serve"]
+        if callable_tools:
+            shown = ", ".join(str(path) for path in callable_tools[:_TOOL_NAME_LIMIT])
+            extra = len(callable_tools) - _TOOL_NAME_LIMIT
+            refused.append(
+                f"a caller with no name could call: {shown}, and {extra} more"
+                if extra > 0
+                else f"a caller with no name could call: {shown}"
+            )
+        raise ValueError("; ".join([*refused, "pass allow_open=True to override"]))
 
     for binding, detail in findings:
         _log.warning("serving anonymously writable mount %s (%s) because allow_open=True", binding, detail)
+    for start in range(0, len(callable_tools), _TOOL_NAME_LIMIT):
+        chunk = ", ".join(str(path) for path in callable_tools[start : start + _TOOL_NAME_LIMIT])
+        _log.warning("serving tools a caller with no name could call (%s) because allow_open=True", chunk)
 
 
 def _resolve_stdio_authority(authority: Authority) -> Authority:
@@ -624,6 +645,7 @@ class _HTTPAuthMiddleware:
             return
 
         auth_headers = [val for name, val in scope.get("headers", ()) if name.lower() == b"authorization"]
+        verified_token: str | None = None
         if len(auth_headers) == 0:
             if not self._allow_anonymous:
                 await _send_json_error(send, 401, _unauthenticated_payload(), www_authenticate="Bearer")
@@ -641,6 +663,7 @@ class _HTTPAuthMiddleware:
             if req_auth_or_sent is None:
                 return
             req_auth = req_auth_or_sent
+            verified_token = token
 
         if _declared_content_length_exceeds(scope, self._max_request_bytes):
             await _send_json_error(send, 413, _payload_too_large_payload())
@@ -650,7 +673,9 @@ class _HTTPAuthMiddleware:
         if not req_auth.authority.is_anonymous:
             scope["user"] = _session_owner(req_auth.authority)
         try:
-            await self._app(scope, receive, send)
+            # Held for the comparison alone, so a connected server is never sent the caller's own token.
+            with inbound_token(verified_token):
+                await self._app(scope, receive, send)
         finally:
             scope.pop(_SCOPE_AUTH_KEY, None)
 

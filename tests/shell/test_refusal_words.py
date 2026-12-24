@@ -216,7 +216,7 @@ async def test_search_prints_each_warning_of_its_answer_once_and_exits_as_before
         return result.model_copy(update={"errors": [*result.errors, warning, warning]})
 
     monkeypatch.setattr(fs, "search", warned)
-    result = await fs.cli("search note; echo status=$?", authority=ADA)
+    result = await fs.cli("search note /a; echo status=$?", authority=ADA)
     assert result.stdout == "/a/note.md\nstatus=0\n"
     assert result.stderr == f"search: warning: {PENDING}\n"
     assert [e.kind for e in result.errors] == [ErrorKind.unavailable]
@@ -241,6 +241,7 @@ REPORTING = [
     ("edit", "edit", "edit /g/a.md alpha ALPHA"),
     ("mkedge", "mkedge", "mkedge -t links /g/b.md /g/a.md"),
     ("rmedge", "rmedge", "rmedge -t links /g/a.md /g/b.md"),
+    ("skills", "glob", "skills /g"),
 ]
 """Each program whose verb answer passes through ``report``, its verb, and a line that runs it."""
 

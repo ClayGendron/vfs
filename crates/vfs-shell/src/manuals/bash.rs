@@ -33,6 +33,28 @@ Example:
         tail: "",
     },
     Manual {
+        name: "bash",
+        follows: "",
+        text: r#"Usage: bash FILE [WORD]...
+Run FILE as a bash script in a new shell, at read alone.
+
+No executable bit and no #! line are required. FILE is resolved from
+the current directory and PATH is not searched. -c and -s are refused.
+
+Options:
+      --help             print this manual and exit 2
+
+  Any option not listed here is refused.
+
+Exit status: the script's exit status; 127 when FILE is missing; 126
+for a directory or binary body; 137 past source_bytes; 2 on misuse.
+
+Example:
+  bash notes.sh arg1
+"#,
+        tail: "",
+    },
+    Manual {
         name: "break",
         follows: "",
         text: r#"Usage: break [N]
@@ -116,12 +138,13 @@ Example:
         name: "command",
         follows: "",
         text: r#"Usage: command [-pvV] NAME [ARG]...
-Run NAME with ARGs as a builtin, never as a function.
+Run NAME with ARGs as a builtin or file, never as a function.
 
 Options:
-  -v                     print each NAME the shell can run
-  -V                     say what each NAME is: function, keyword or builtin
-  -p                     accepted and has no effect
+  -v                     print each NAME or its runnable path on PATH
+  -V                     say what each NAME is: function, keyword,
+                         builtin or file
+  -p                     search the default PATH instead of PATH
       --help             print this manual and exit 2
 
   Any option not listed here is refused.
@@ -130,7 +153,7 @@ Exit status: the status of NAME; 127 when it is not found; with -v or -V,
 0 when any NAME is found and 1 when none is; 2 an invalid option.
 
 Example:
-  command -v rg >/dev/null && rg needle
+  command -v deploy && deploy
 "#,
         tail: "",
     },
@@ -313,21 +336,25 @@ Example:
         name: "hash",
         follows: "",
         text: r#"Usage: hash [-dlrt] [-p FILE] [NAME]...
-Do nothing; no command is found on PATH, so none is remembered.
+Look up each NAME on PATH without remembering paths.
 
-Each NAME is accepted and ignored.
+Nothing is cached, so every lookup reads PATH fresh. Alone, prints
+'hash: hash table empty' on standard output. Builtins and functions
+are passed over with status 0.
 
 Options:
-  -d, -l, -r, -t         accepted and has no effect
+  -t                     print the runnable path found for each NAME
+  -r                     clear remembered paths (no effect, status 0)
+  -d, -l                 accepted and has no effect
   -p FILE                accepted and has no effect
       --help             print this manual and exit 2
 
   Any option not listed here is refused.
 
-Exit status: 0; 2 an invalid option.
+Exit status: 0 every NAME found; 1 a NAME not found; 2 an invalid option.
 
 Example:
-  hash -r   # does nothing
+  hash -t deploy
 "#,
         tail: "",
     },
@@ -663,6 +690,28 @@ Example:
         tail: "",
     },
     Manual {
+        name: "sh",
+        follows: "",
+        text: r#"Usage: sh FILE [WORD]...
+Run FILE as a script in a new shell, at read alone, as bash does.
+
+No executable bit and no #! line are required. FILE is resolved from
+the current directory and PATH is not searched. -c and -s are refused.
+
+Options:
+      --help             print this manual and exit 2
+
+  Any option not listed here is refused.
+
+Exit status: the script's exit status; 127 when FILE is missing; 126
+for a directory or binary body; 137 past source_bytes; 2 on misuse.
+
+Example:
+  sh notes.sh arg1
+"#,
+        tail: "",
+    },
+    Manual {
         name: "shift",
         follows: "",
         text: r#"Usage: shift [N]
@@ -763,16 +812,17 @@ Example:
         name: "type",
         follows: "",
         text: r#"Usage: type [-afptP] NAME...
-Say how the shell runs each NAME: keyword, function or builtin.
+Report whether each NAME is a keyword, function, builtin or file.
 
-No command is found at a path, so -p prints nothing and -P finds
-nothing. The first word that is not an option ends the options.
+Searches PATH (or a slash path) for runnable files when NAME is not a
+keyword, function or builtin, or when -a or -P is given. The first word
+that is not an option ends the options.
 
 Options:
-  -t, -type              print one word: keyword, function or builtin
+  -t, -type              print one word: keyword, function, builtin or file
   -a, -all               print every way NAME is run, not only the first
-  -p, -path              print nothing, and succeed for a NAME found
-  -P                     look for NAME only as a file, which fails
+  -p, -path              print the path if NAME resolves to a file
+  -P                     look for NAME only as a runnable file on PATH
   -f                     pass over functions
       --help             print this manual and exit 2
 
@@ -781,7 +831,7 @@ Options:
 Exit status: 0 every NAME found; 1 a NAME not found; 2 an invalid option.
 
 Example:
-  type -t cd
+  type -t deploy
 "#,
         tail: "",
     },

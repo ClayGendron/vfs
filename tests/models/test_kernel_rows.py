@@ -66,11 +66,12 @@ def test_the_family_takes_its_schema_and_names_its_tables_to_drop() -> None:
         "vfs_call_losses",
         "vfs_call_writers",
         "vfs_call_subjects",
+        "vfs_call_claims",
         "vfs_calls",
         "vfs_kernel_meta",
     )
     assert build_kernel_tables(schema="tenant_a") is tables
-    assert KERNEL_FORMAT_VERSION == 7
+    assert KERNEL_FORMAT_VERSION == 8
 
 
 def test_the_call_tables_keep_all_columns_types_and_five_indexes() -> None:

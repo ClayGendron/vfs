@@ -35,7 +35,7 @@ SYSTEM = Authority.system()
 ANN = Authority.of(Principal("ann"))
 BOB = Authority.of(Principal("bob"))
 DAY = 24 * 3600.0
-TRASH = "/.vfs/trash"
+TRASH = "/trash"
 
 
 async def _kernel(**options: Any) -> tuple[AsyncVirtualFileSystem, SteppedClock]:

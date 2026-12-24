@@ -56,7 +56,7 @@ METACHAR_FILES = ("a1.txt", "b2.py", "c3.md")
 # Directories of the root entry, deleted whole, so they answer under its trash view.
 TRASHED: tuple[str, ...] = tuple(f"/t{i:03}" for i in range(250))
 TRASHED_FILES = ("x.txt", "y.py")
-TRASH_ROOTS: tuple[str, ...] = tuple(f"/.vfs/trash{path}" for path in TRASHED)
+TRASH_ROOTS: tuple[str, ...] = tuple(f"/trash{path}" for path in TRASHED)
 
 # A directory under the meta root and a live one a wildcard reads alike, each holding one file:
 # a wildcard-headed pattern serves the second and never the first.

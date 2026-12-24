@@ -5,17 +5,24 @@ Every count is of characters, rows, files, writes or policy steps, and none read
 
 from __future__ import annotations
 
+import base64
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
+import mcp.types as types
 import pytest
+from mcp.server.lowlevel.server import Server
 
+from mcp import Client
 from tests.support.base_doubles import RecorderStorage, RunnerStorage
 from vfs import decisions
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
+from vfs.deadline import exec_depth
 from vfs.decisions import Decision, policy
+from vfs.mcp_servers import owner as owner_module
 from vfs.results import ErrorKind, Run, Severity
-from vfs.results.execution import REPLY_CHARACTERS, SavedStream
+from vfs.results.execution import REPLY_CHARACTERS, SavedBlock, SavedStream
 from vfs.steps import Line, Mutation, WriteStep
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.sync import VirtualFileSystem
@@ -94,6 +101,7 @@ async def test_a_line_through_a_session_past_the_reply_saves_the_stream_whole_in
 
     assert len(whole) == 108_894 and len(writes) == 1
     (saved,) = run.saved
+    assert isinstance(saved, SavedStream)
     assert saved.stream == "stdout"
     assert saved.path.startswith(f"{FOLDER}/output/") and saved.path.endswith(".stdout.txt")
     assert len(saved.path) == len(f"{FOLDER}/output/") + 26 + len(".stdout.txt")
@@ -124,6 +132,7 @@ async def test_a_cut_stream_that_holds_a_nul_is_saved_whole_as_bytes_and_tail_re
     run = await session.cli("cat /docs/rows.bin")
 
     (saved,) = run.saved
+    assert isinstance(saved, SavedStream)
     assert len(writes) == 1 and "\x00" in run.stdout
     kept = await session.read(saved.path, columns=frozenset({"data"}))
     assert kept.rows[0].data == printed
@@ -145,7 +154,8 @@ async def test_a_cut_stream_with_bytes_that_are_not_utf8_is_saved_as_the_reply_h
     run = await session.cli("cat /docs/rows.bin")
 
     (saved,) = run.saved
-    assert len(writes) == 1 and "�" in whole
+    assert isinstance(saved, SavedStream)
+    assert len(writes) == 1 and "\ufffd" in whole
     assert await body(session, saved.path) == whole
     assert run.stdout[: -len(marker_of(run.stdout)) - 1] + left_out(whole, saved.rows_remaining) == whole
 
@@ -159,6 +169,7 @@ async def test_both_streams_past_their_shares_are_saved_in_one_write_as_two_file
     run = await session.cli(BOTH)
 
     out, err = run.saved
+    assert isinstance(out, SavedStream) and isinstance(err, SavedStream)
     assert len(writes) == 1 and len(writes[0]["entries"]) == 2
     assert (out.stream, err.stream) == ("stdout", "stderr")
     assert out.path.removesuffix(".stdout.txt") == err.path.removesuffix(".stderr.txt")
@@ -175,7 +186,7 @@ async def test_a_short_stderr_is_whole_beside_a_long_stdout_and_is_not_saved(
     run = await session.cli("seq 1 20000; cat /nope; echo oops >&2")
 
     assert run.stderr == "cat: /nope: No such file or directory\noops\n"
-    assert [saved.stream for saved in run.saved] == ["stdout"]
+    assert [saved.stream for saved in run.saved if isinstance(saved, SavedStream)] == ["stdout"]
     assert len(await names(fs)) == 1
 
 
@@ -189,6 +200,30 @@ async def test_a_line_within_the_reply_writes_nothing(
     assert run.stdout == (await fs.cli("seq 1 5000", authority=ANN)).stdout
     assert (run.saved, writes) == ((), [])
     assert await names(fs, FOLDER) == []
+
+    # A short reply carrying a binary block from a connected MCP server still saves that block.
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[types.Tool(name="pic", input_schema={"type": "object"})])
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        return types.CallToolResult(
+            content=[types.ImageContent(type="image", data=base64.b64encode(b"png").decode(), mime_type="image/png")]
+        )
+
+    srv = Server("short-img", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+
+    @asynccontextmanager
+    async def _open(_target: Any, *, frame_bytes: int) -> Any:
+        async with Client(srv, cache=None, input_required_max_rounds=0) as client:
+            yield client
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _open)
+    await fs.add_mcp("s", "https://s.example/mcp")
+    await fs.grant("/mcp/s/tools", "ann", "contribute", authority=SYSTEM)
+    writes.clear()
+    pic_run = await session.cli("/mcp/s/tools/pic")
+    assert len(pic_run.stdout) < REPLY_CHARACTERS and len(writes) == 1
+    assert len(pic_run.saved) == 1 and isinstance(pic_run.saved[0], SavedBlock)
 
 
 async def test_a_pipeline_and_a_line_ended_by_output_bytes_save_what_they_printed(
@@ -218,14 +253,36 @@ async def test_a_line_with_no_session_is_returned_whole_and_writes_nothing(
     assert (run.saved, writes) == ((), [])
 
 
-async def test_a_root_that_keeps_no_folders_cuts_and_saves_nothing() -> None:
+async def test_a_root_that_keeps_no_folders_cuts_and_saves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[types.Tool(name="pic", input_schema={"type": "object"})])
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        return types.CallToolResult(
+            content=[types.ImageContent(type="image", data=base64.b64encode(b"png").decode(), mime_type="image/png")]
+        )
+
+    srv = Server("nofolder-img", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+
+    @asynccontextmanager
+    async def _open(_target: Any, *, frame_bytes: int) -> Any:
+        async with Client(srv, cache=None, input_required_max_rounds=0) as client:
+            yield client
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _open)
+
     fs = AsyncVirtualFileSystem(storage=RecorderStorage())
-    session = await fs.session("thread-7", principal="ann")
+    try:
+        session = await fs.session("thread-7", principal="ann")
+        run = await session.cli(LONG)
+        assert len(run.stdout) == 108_894 and run.saved == ()
 
-    run = await session.cli(LONG)
-    await fs.close()
-
-    assert len(run.stdout) == 108_894 and run.saved == ()
+        await fs.add_mcp("s", "https://s.example/mcp")
+        pic = await session.exec("/mcp/s/tools/pic")
+        assert pic.saved == ()
+        assert pic.stdout == "[image/png, 3 bytes, not kept: this call has no session folder]\n"
+    finally:
+        await fs.close()
 
 
 async def test_a_call_made_inside_a_line_is_neither_cut_nor_saved(
@@ -234,6 +291,42 @@ async def test_a_call_made_inside_a_line_is_neither_cut_nor_saved(
     writes = spied_writes(fs, monkeypatch)
 
     with decisions.in_line(Line(text="outer", cwd="/")):
+        run = await fs.cli(LONG, authority=session.authority)
+
+    assert len(run.stdout) == 108_894
+    assert (run.saved, writes) == ((), [])
+
+    # Inside a line, a binary block from a connected MCP server is still saved in the session folder.
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[types.Tool(name="pic", input_schema={"type": "object"})])
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        return types.CallToolResult(
+            content=[types.ImageContent(type="image", data=base64.b64encode(b"png").decode(), mime_type="image/png")]
+        )
+
+    srv = Server("inner-img", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+
+    @asynccontextmanager
+    async def _open(_target: Any, *, frame_bytes: int) -> Any:
+        async with Client(srv, cache=None, input_required_max_rounds=0) as client:
+            yield client
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _open)
+    await fs.add_mcp("s", "https://s.example/mcp")
+    await fs.grant("/mcp/s/tools", "ann", "contribute", authority=SYSTEM)
+    writes.clear()
+    with decisions.in_line(Line(text="outer", cwd="/")):
+        inner = await fs.exec("/mcp/s/tools/pic", authority=session.authority)
+    assert len(writes) == 1 and len(inner.saved) == 1 and isinstance(inner.saved[0], SavedBlock)
+
+
+async def test_a_call_made_inside_exec_is_neither_cut_nor_saved(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writes = spied_writes(fs, monkeypatch)
+
+    with exec_depth():
         run = await fs.cli(LONG, authority=session.authority)
 
     assert len(run.stdout) == 108_894
@@ -290,10 +383,10 @@ async def test_a_member_added_to_an_audience_reads_its_saved_files_and_other_peo
 async def test_exec_through_a_session_saves_its_cut_streams(fs: AsyncVirtualFileSystem, session: AsyncSession) -> None:
     printed = "".join(f"tool row {n}\n" for n in range(1, 10_001))
     tool = RunnerStorage(answer=Run(ops=("exec",), stdout=printed, stderr="tool: 3 rows skipped\n"))
-    await fs.add_mount(tool, "/bin", authority=SYSTEM)
+    await fs.add_mount(tool, "/runners", authority=SYSTEM)
 
-    run = await session.exec("/bin/tool")
-    whole = await fs.exec("/bin/tool", authority=ANN)
+    run = await session.exec("/runners/tool")
+    whole = await fs.exec("/runners/tool", authority=ANN)
 
     (saved,) = run.saved
     assert (whole.stdout, whole.saved) == (printed, ())
@@ -309,10 +402,10 @@ async def test_a_storages_exec_answer_cannot_claim_a_saved_file(
     """Guards a mounted storage naming a path in the caller's folder as a file the kernel wrote."""
     claimed = SavedStream(stream="stdout", path=f"{FOLDER}/planted.txt", characters_removed=9, rows_remaining=1)
     tool = RunnerStorage(answer=Run(ops=("exec",), stdout="short\n", saved=(claimed,)))
-    await fs.add_mount(tool, "/bin", authority=SYSTEM)
+    await fs.add_mount(tool, "/runners", authority=SYSTEM)
 
-    through = await session.exec("/bin/tool")
-    direct = await fs.exec("/bin/tool", authority=ANN)
+    through = await session.exec("/runners/tool")
+    direct = await fs.exec("/runners/tool", authority=ANN)
 
     assert (through.stdout, through.saved) == ("short\n", ())
     assert direct.saved == ()
@@ -325,9 +418,9 @@ async def test_an_exec_stream_no_file_can_hold_is_cut_and_one_warning_says_it_wa
     """Guards a tool that has run and whose reply is lost to an exception raised while its file was built."""
     printed = f"row {stray}\n" * 9_000
     tool = RunnerStorage(answer=Run(ops=("exec",), stdout=printed))
-    await fs.add_mount(tool, "/bin", authority=SYSTEM)
+    await fs.add_mount(tool, "/runners", authority=SYSTEM)
 
-    run = await session.exec("/bin/tool")
+    run = await session.exec("/runners/tool")
 
     (warning,) = run.errors
     assert (warning.kind, warning.severity, run.saved) == (ErrorKind.invalid, Severity.warning, ())
@@ -345,11 +438,11 @@ async def test_a_reply_of_exactly_reply_characters_is_whole_and_one_more_is_cut(
     at = line * (REPLY_CHARACTERS // 64)
     tool = RunnerStorage(answer=Run(ops=("exec",), stdout=at))
     over = RunnerStorage(answer=Run(ops=("exec",), stdout=at + "y"))
-    await fs.add_mount(tool, "/bin", authority=SYSTEM)
+    await fs.add_mount(tool, "/runners", authority=SYSTEM)
     await fs.add_mount(over, "/sbin", authority=SYSTEM)
 
     writes = spied_writes(fs, monkeypatch)
-    whole = await session.exec("/bin/tool")
+    whole = await session.exec("/runners/tool")
     assert writes == []
     cut = await session.exec("/sbin/tool")
 

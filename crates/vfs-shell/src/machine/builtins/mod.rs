@@ -4,8 +4,10 @@
 use std::collections::BTreeMap;
 
 use super::exec::{
-    self, Ctx, Expanded, Flow, Index, Status, absolute, assign_array, assign_element,
-    assign_scalar, call_function, resolve_nameref, run_program, set_value, subscript, write_or_die,
+    self, Ctx, ExecOutcome, Expanded, Flow, Index, Runnable, Status, absolute, assign_array,
+    assign_element, assign_scalar, call_function, execute_request, lookup_all_runnable,
+    lookup_first_runnable, resolve_nameref, run_program, run_program_with_path,
+    run_refused_builtin, set_value, subscript, write_or_die,
 };
 use super::expand::{self, Mode, expand_single, split_read};
 use super::files::FileReader;
@@ -24,6 +26,7 @@ const BUILTINS: &[&str] = &[
     ".",
     "[",
     "alias",
+    "bash",
     "bg",
     "bind",
     "break",
@@ -66,6 +69,7 @@ const BUILTINS: &[&str] = &[
     "readonly",
     "return",
     "set",
+    "sh",
     "shift",
     "shopt",
     "source",
@@ -99,8 +103,13 @@ pub fn builtin_names() -> &'static [&'static str] {
 
 /// A builtin of the shell: one of bash's own, or a name the line's table runs.
 /// Either is a command word the shell runs itself, at no path.
-fn is_shell_builtin(sh: &Shell, name: &str) -> bool {
-    is_builtin(name) || sh.programs.contains_key(name)
+pub(crate) fn is_shell_builtin(sh: &Shell, name: &str) -> bool {
+    is_held_builtin(sh, name) || sh.programs.contains_key(name)
+}
+
+/// A builtin of bash this shell's caller may run: one its line was not handed as refused.
+pub(crate) fn is_held_builtin(sh: &Shell, name: &str) -> bool {
+    is_builtin(name) && !sh.refused_builtins.contains(name)
 }
 
 pub fn is_special(name: &str) -> bool {
@@ -113,9 +122,7 @@ async fn out(sh: &mut Shell, text: &str) -> Result<(), Flow> {
 }
 
 async fn err(sh: &mut Shell, name: &str, message: &str) -> Result<(), Flow> {
-    let line = sh.lineno;
-    sh.error_text(&format!("bash: line {line}: {name}: {message}\n"))
-        .await?;
+    sh.error_line(&format!("{name}: {message}")).await?;
     Ok(())
 }
 
@@ -262,6 +269,9 @@ pub async fn run(
             let Some(target) = rest.first().cloned() else {
                 return Ok(0);
             };
+            if sh.refused_builtins.contains(&target) {
+                return run_refused_builtin(ctx, sh, &target, rest.clone()).await;
+            }
             if !is_shell_builtin(sh, &target) {
                 err(sh, "builtin", &format!("{target}: not a shell builtin")).await?;
                 return Ok(1);
@@ -273,18 +283,13 @@ pub async fn run(
             let args = words.iter().map(|w| Expanded::Field(w.clone())).collect();
             Box::pin(run(ctx, sh, &target, words, args)).await
         }
+        "bash" | "sh" => bash_builtin(sh, name, &rest).await,
         "wait" => wait(sh, &rest).await,
         "kill" => {
             err(sh, "kill", "signals are not supported").await?;
             Ok(1)
         }
-        "hash" => Ok(
-            if options(sh, name, &HASH_OPTIONS, &rest).await?.is_some() {
-                0
-            } else {
-                2
-            },
-        ),
+        "hash" => hash_builtin(sh, &rest).await,
         "umask" => umask(sh, &rest).await,
         "times" => {
             if options(sh, name, &TIMES_OPTIONS, &rest).await?.is_none() {
@@ -828,3 +833,188 @@ pub(super) const SHOPT_OPTIONS: OptionTable = OptionTable {
     valued: "",
     usage: "[-pqsu] [-o] [optname ...]",
 };
+
+/// `bash FILE [WORD...]` and `sh FILE [WORD...]`: run a file the caller may read, with no
+/// executable bit or `#!` required. Every other form (`-c`, `-s`, options before `FILE`, or no
+/// file) is refused with status 2 and words that say what to type instead.
+async fn bash_builtin(sh: &mut Shell, name: &str, args: &[String]) -> Status {
+    let mut rest = args;
+    if let Some(first) = rest.first() {
+        if first == "--" {
+            rest = rest.get(1..).unwrap_or_default();
+        } else if first == "-c"
+            || (first.starts_with('-')
+                && first.len() > 1
+                && first.contains('c')
+                && !first.starts_with("--"))
+        {
+            err(sh, name, "-c: not taken; type the line itself").await?;
+            return Ok(2);
+        } else if first == "-s" || first == "-" {
+            err(
+                sh,
+                name,
+                &format!("{first}: not taken; pass a file or type the line itself"),
+            )
+            .await?;
+            return Ok(2);
+        } else if first.starts_with('-') {
+            err(
+                sh,
+                name,
+                &format!("{first}: invalid option; set options inside the file with set"),
+            )
+            .await?;
+            return Ok(2);
+        }
+    }
+    let Some((file_arg, script_args)) = rest.split_first() else {
+        err(sh, name, "a file is required; type the line itself").await?;
+        return Ok(2);
+    };
+    if file_arg.is_empty() {
+        err(sh, name, ": No such file or directory").await?;
+        return Ok(127);
+    }
+    let full = absolute(sh, file_arg);
+    if file_arg.len() > 1 && file_arg.ends_with('/') {
+        return match sh.stat_path(&full).await? {
+            Reply::Stat {
+                kind: EntryKind::File,
+                ..
+            } => {
+                err(sh, name, &format!("{file_arg}: Not a directory")).await?;
+                Ok(126)
+            }
+            Reply::Stat {
+                kind: EntryKind::Directory,
+                ..
+            } => {
+                err(sh, name, &format!("{file_arg}: Is a directory")).await?;
+                Ok(126)
+            }
+            Reply::Error(HostError::NotFound) => {
+                err(sh, name, &format!("{file_arg}: No such file or directory")).await?;
+                Ok(127)
+            }
+            Reply::Error(error) => {
+                err(sh, name, &format!("{file_arg}: {}", error.message())).await?;
+                Ok(126)
+            }
+            _ => {
+                err(sh, name, &format!("{file_arg}: No such file or directory")).await?;
+                Ok(127)
+            }
+        };
+    }
+    match execute_request(
+        sh,
+        name,
+        full,
+        script_args.to_vec(),
+        true,
+        Some(file_arg.clone()),
+    )
+    .await?
+    {
+        ExecOutcome::Ran(status) => Ok(status),
+        ExecOutcome::Refused { status, message } => {
+            err(sh, name, &format!("{file_arg}: {message}")).await?;
+            Ok(status)
+        }
+        ExecOutcome::NotFound => {
+            err(sh, name, &format!("{file_arg}: No such file or directory")).await?;
+            Ok(127)
+        }
+        ExecOutcome::NotRunnable(reason) => {
+            err(sh, name, &format!("{file_arg}: {}", reason.message())).await?;
+            Ok(126)
+        }
+    }
+}
+
+/// `hash`: remembers nothing and reports what is found now on `PATH`.
+async fn hash_builtin(sh: &mut Shell, args: &[String]) -> Status {
+    let Some((flags, rest)) = options(sh, "hash", &HASH_OPTIONS, args).await? else {
+        return Ok(2);
+    };
+    let mut show_targets = false;
+    let mut clear_only = false;
+    let mut list_format = false;
+    let mut delete_or_path = false;
+    let mut index = 0usize;
+    while let Some(flag) = flags.get(index) {
+        index = index.saturating_add(1);
+        match flag.as_str() {
+            "-t" => show_targets = true,
+            "-r" => clear_only = true,
+            "-l" => list_format = true,
+            "-d" => delete_or_path = true,
+            "-p" => {
+                delete_or_path = true;
+                index = index.saturating_add(1);
+            }
+            _ => {}
+        }
+    }
+    if show_targets {
+        if rest.is_empty() {
+            err(sh, "hash", "-t: option requires an argument").await?;
+            return Ok(1);
+        }
+        let multi = rest.len() > 1;
+        let mut status = 0;
+        for name in &rest {
+            if KEYWORDS.contains(&name.as_str())
+                || sh.functions.contains_key(name)
+                || is_shell_builtin(sh, name)
+            {
+                err(sh, "hash", &format!("{name}: not found")).await?;
+                status = 1;
+                continue;
+            }
+            match lookup_first_runnable(sh, name, false).await? {
+                Runnable::Found(Some(path)) => {
+                    let line = if multi {
+                        format!("{name}\t{path}\n")
+                    } else {
+                        format!("{path}\n")
+                    };
+                    out(sh, &line).await?;
+                }
+                Runnable::Found(None) => {
+                    err(sh, "hash", &format!("{name}: not found")).await?;
+                    status = 1;
+                }
+                Runnable::Refused(words) => {
+                    err(sh, "hash", &format!("{name}: {words}")).await?;
+                    status = 1;
+                }
+            }
+        }
+        return Ok(status);
+    }
+    if rest.is_empty() {
+        if !clear_only && !delete_or_path && !list_format {
+            out(sh, "hash: hash table empty\n").await?;
+        }
+        return Ok(0);
+    }
+    if delete_or_path {
+        return Ok(0);
+    }
+    let mut status = 0;
+    for name in &rest {
+        if sh.functions.contains_key(name) || is_shell_builtin(sh, name) {
+            continue;
+        }
+        let words = match lookup_first_runnable(sh, name, false).await? {
+            Runnable::Found(Some(_)) => continue,
+            Runnable::Found(None) => "not found".to_owned(),
+            Runnable::Refused(words) => words,
+        };
+        err(sh, "hash", &format!("{name}: {words}")).await?;
+        status = 1;
+    }
+    Ok(status)
+}

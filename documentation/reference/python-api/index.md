@@ -11,6 +11,7 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 
 - [`AsyncSession`](sessions.md#vfs.AsyncSession): one caller and one file system, with calls you `await`.
 - [`Session`](sessions.md#vfs.Session): the same, with plain calls.
+- [`SessionLabel`](sessions.md#vfs.SessionLabel): the owner id, session id, and active turn of a call made through a session.
 - [`session_temp_path`](sessions.md#vfs.session_temp_path): the path of a session's folder under `/tmp`, from its owner id and id.
 
 ## Steps
@@ -25,6 +26,27 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`policy`](policies.md#vfs.policy): decorator that marks an `async` function as a policy.
 - [`Policy`](policies.md#vfs.Policy): a validated host policy registered on a file system.
 - [`Decision`](policies.md#vfs.Decision): what a policy returns — `Decision.allow()` or `Decision.deny(reason)`.
+
+## Tools
+
+- [`tool`](tools.md#vfs.tool): decorator that marks a function or callable object as a host tool.
+- [`Tool`](tools.md#vfs.Tool): a frozen descriptor registered on a file system through `add_tool`.
+- [`ToolError`](tools.md#vfs.ToolError): domain failure raised by a tool and reported on standard error with exit status `1`.
+- [`ToolContext`](tools.md#vfs.ToolContext): per-call synchronous context handed to a plain `def` tool, carrying the file system's verbs as its caller.
+- [`AsyncToolContext`](tools.md#vfs.AsyncToolContext): per-call asynchronous context handed to an `async def` tool, carrying the file system's verbs as its caller.
+
+## Skills
+
+- [`manifest_head`](skills.md#vfs.manifest_head): the `name` and `description` of a skill's manifest, where its text is well-formed.
+- [`ManifestHead`](skills.md#vfs.ManifestHead): the `name` and `description` a manifest holds.
+- [`manifest_faults`](skills.md#vfs.manifest_faults): every rule a manifest's text breaks.
+- [`ManifestFault`](skills.md#vfs.ManifestFault): one rule a manifest breaks, the field it is in, and the words that say it.
+
+## Credentials
+
+- [`Credential`](credentials.md#vfs.Credential): a secret a connected server is called with, in one header, which shows nothing of itself.
+- [`CredentialRequest`](credentials.md#vfs.CredentialRequest): what a credential store is asked with: the server, its resource and the caller's authority.
+- [`CredentialStore`](credentials.md#vfs.CredentialStore): the protocol of a host's own store, asked for the credential of one caller on one server.
 
 ## Entries and Paths
 
@@ -116,6 +138,8 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`RecordPlace`](storage.md#vfs.RecordPlace): the database a root storage names for the file system's records.
 - [`VidMint`](storage.md#vfs.VidMint): what a storage backend makes its vids with.
 - [`FolderLeft`](storage.md#vfs.FolderLeft): what one slice of a session folder's purge left standing.
+- [`ToolText`](storage.md#vfs.ToolText): a tool's entry for a root storage to write, its path and its manual's text.
+- [`StoredTool`](storage.md#vfs.StoredTool): what a root storage holds at a tool's path, read without its body.
 - [`Filing`](storage.md#vfs.Filing): where a change through a session is recorded, and the check that the session still stands.
 - [`SessionChange`](storage.md#vfs.SessionChange): one row of what a session changed on a mount, with what the entry was before.
 - [`ChangeWhat`](storage.md#vfs.ChangeWhat): the words a row of a session's changes says what was done in.
@@ -125,6 +149,7 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`PathNow`](storage.md#vfs.PathNow): the live entry at one path, as a rewind's plan reads it.
 - [`Beneath`](storage.md#vfs.Beneath): one entry that goes with a directory when it is deleted.
 - [`VersionReadTarget`](storage.md#vfs.VersionReadTarget): one body a storage is asked for, by its path and an earlier version.
+- [`Rungs`](storage.md#vfs.Rungs): the highest rung a caller holds at each of many paths, answered by `rungs_at`.
 
 ## Search
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from tests.ranking.corpora import Corpus
+from tests.support.base_doubles import NO_TOOLS
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -40,8 +41,8 @@ async def merged_search_run(vfs: AsyncVirtualFileSystem, corpus: Corpus, mounts:
 async def merged_ranking(
     vfs: AsyncVirtualFileSystem, query: str, mounts: Sequence[str], k: int
 ) -> list[tuple[str, float]]:
-    """Top-``k`` entries as ``(mount-local path, score)`` through the router's merge."""
-    result = await vfs.search(query, limit=k)
+    """Top-``k`` entries as ``(mount-local path, score)`` through the router's merge, the tools left out."""
+    result = await vfs.search(query, limit=k, globs_not=NO_TOOLS)
     assert result.success is True, result.errors
     return [(_unmounted(str(row.path), mounts), row.score) for row in result.rows]
 

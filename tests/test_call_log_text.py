@@ -408,9 +408,9 @@ async def test_no_row_holds_a_body_for_any_op(place: RecordPlace, monkeypatch: p
     await fs.remove_member("eng", "alice@example.com", authority=SYSTEM)
     await fs.accept_body("/f1.txt", authority=SYSTEM)
     await fs.delete("/f4_moved.txt", authority=SYSTEM)
-    await fs.restore("/.vfs/trash/f4_moved.txt", authority=SYSTEM)
+    await fs.restore("/trash/f4_moved.txt", authority=SYSTEM)
     await fs.delete("/f4_moved.txt", authority=SYSTEM)
-    await fs.destroy("/.vfs/trash/f4_moved.txt", authority=SYSTEM)
+    await fs.destroy("/trash/f4_moved.txt", authority=SYSTEM)
     await fs.exec(
         "/tools/run",
         stdin=f"stdin-{marker}".encode(),
@@ -445,7 +445,7 @@ async def test_a_greps_pattern_and_a_searchs_query_are_kept(
     await fs.ls("/notes", after="/notes/a.md", authority=SYSTEM)
     await fs.read("/notes/a.md", range=ByteRange(0, 5), columns=frozenset({"content", "vid"}), authority=SYSTEM)
     await fs.delete("/notes/b.md", authority=SYSTEM)
-    await fs.restore("/.vfs/trash/notes/b.md", to="/notes/b_restored.md", authority=SYSTEM)
+    await fs.restore("/trash/notes/b.md", to="/notes/b_restored.md", authority=SYSTEM)
     await fs.grant("/notes", "alice@example.com", "read", authority=SYSTEM)
     exec_storage = _ExecDoubleStorage()
     await fs.add_mount(exec_storage, "/m_perm", permissions=read_only(write=["/writable"]), authority=SYSTEM)
@@ -845,7 +845,7 @@ async def test_a_lines_text_and_each_stream_are_cut_at_the_bound_and_counted_who
 
     # Destroy /exact.txt: its printed text in cli stdout outlives destroy.
     assert (await fs.delete("/exact.txt", authority=SYSTEM)).success
-    assert (await fs.destroy("/.vfs/trash/exact.txt", authority=SYSTEM)).success
+    assert (await fs.destroy("/trash/exact.txt", authority=SYSTEM)).success
     await fs.close()
 
     rows = await _fetch_calls(place)

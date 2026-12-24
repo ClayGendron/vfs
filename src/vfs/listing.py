@@ -21,34 +21,46 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
+from vfs.authority import Authority, home_of
 from vfs.chain import judge_in_hand
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.exceptions import raise_lone_or_group
 from vfs.models import EntryRow
 from vfs.offload import wall_truncation
-from vfs.paths import ROOT, Path, parent_of
+from vfs.paths import (
+    HOME_ROOT,
+    ROOT,
+    TRASH_ROOT,
+    Path,
+    face_trash_path_of,
+    is_face_trash_path,
+    is_trash_path,
+    parent_of,
+    rebase_face_path,
+    seam_trash_address,
+    strip_face_trash_head,
+    strip_trash_head,
+    trash_address,
+    trash_path_of,
+    view_name,
+    view_root_of,
+)
 from vfs.pattern_matching import ScopeChannel, compile_gates
 from vfs.permissions import PermissionLayer
 from vfs.results import ErrorKind, Graph, Outcome, ResultError, Rows, classified
 from vfs.results.kinds import TARGET_KEY, Severity, kind_family
+from vfs.views import LISTED_VIEW_ROWS, WALL_NARROW_HINT, bare_directory, bare_file
 
 if TYPE_CHECKING:
     from collections.abc import Container, Coroutine, Iterable, Mapping, Sequence
 
-    from vfs.authority import Authority
     from vfs.mounts import AskStorage, Location, Mount
     from vfs.ops import Op
     from vfs.pattern_matching import GlobGates
     from vfs.results import A
 
-# The fields of a bare row, which says only that a directory is there.
-BARE_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind"})
-
 # The refusals that say what a caller may see. Any other failure says the storage could not answer.
 _DENIALS: Final = frozenset({ErrorKind.not_found, ErrorKind.permission_denied, ErrorKind.unauthenticated})
-
-# What shrinks a ``glob`` that could not judge every mount point in time.
-_POINTS_REFINE_GUIDANCE: Final = "narrow the pattern or its exclusions"
 
 # What shrinks a search over several mounts whose root probe or root admission ran out of time.
 SCOPED_REFINE_GUIDANCE: Final = "narrow the patterns, or scope with fewer paths"
@@ -76,11 +88,6 @@ class PathFilters(NamedTuple):
     ext: tuple[str, ...]
     ext_not: tuple[str, ...]
     fold: bool = False
-
-
-def bare_directory(path: Path) -> EntryRow:
-    """Return a row that says a directory is at ``path`` and nothing more."""
-    return EntryRow.model_validate({"path": path, "kind": "directory", "populated": BARE_FIELDS})
 
 
 async def gather_settled(coros: Iterable[Coroutine[Any, Any, A]]) -> list[A]:
@@ -129,14 +136,24 @@ class MountListing:
     order the mounts were added in. ``ordered`` is every mount path in path order, which
     :meth:`beneath` searches, and ``rank`` gives each mount path its place in the table. ``deepest``
     is the number of segments in the deepest mount path, so a walk up a path can start there.
+
+    ``homes`` says the root keeps a home for each named caller. Then ``/home`` and the caller's own
+    home are there for that caller, stored or not, as a directory above a mount point is for
+    everyone: a listing shows each bare where its storage gives no row, and ``default`` is the
+    authority a call that names none acts as.
     """
 
     mounts: Mapping[Path, Mount]
+    homes: bool = False
+    default: Authority | None = None
     above: frozenset[Path] = field(init=False)
     held: Mapping[Path, Mapping[Path, Path]] = field(init=False)
     inside: Mapping[Path, tuple[Mount, ...]] = field(init=False)
     roads: Mapping[Path, tuple[EntryRow, ...]] = field(init=False)
     points: tuple[EntryRow, ...] = field(init=False)
+    trash_held: Mapping[Path, Mapping[Path, Path]] = field(init=False)
+    trash_inside: Mapping[Path, tuple[EntryRow, ...]] = field(init=False)
+    trash_points: tuple[EntryRow, ...] = field(init=False)
     ordered: tuple[Path, ...] = field(init=False)
     rank: Mapping[Path, int] = field(init=False)
     deepest: int = field(init=False)
@@ -156,19 +173,39 @@ class MountListing:
         held: dict[Path, dict[Path, Path]] = {}
         inside: dict[Path, list[Mount]] = {}
         roads: dict[Path, list[EntryRow]] = {}
+        trash_held: dict[Path, dict[Path, Path]] = {}
+        trash_inside: dict[Path, list[EntryRow]] = {}
         for full in sorted(above):
             owner = self._owner(full)
-            held.setdefault(owner, {})[full.without_mount(owner)] = full
+            local = full.without_mount(owner)
+            held.setdefault(owner, {})[local] = full
+            trash_held.setdefault(owner, {})[Path(trash_path_of(local))] = Path(face_trash_path_of(full))
             if full not in table:
                 roads.setdefault(full.parent_dir, []).append(bare_directory(full))
+                trash_inside.setdefault(Path(face_trash_path_of(full.parent_dir)), []).append(
+                    bare_directory(Path(face_trash_path_of(full)))
+                )
         for path in sorted(table):
             if path != ROOT:
                 inside.setdefault(path.parent_dir, []).append(table[path])
+                trash_inside.setdefault(Path(face_trash_path_of(path.parent_dir)), []).append(
+                    bare_directory(Path(face_trash_path_of(path)))
+                )
         points = tuple(bare_directory(path) for path in sorted({*table, *above} - {ROOT}))
+        trash_points = tuple(
+            bare_directory(Path(face_trash_path_of(path))) for path in sorted({*table, *above} - {ROOT})
+        )
         object.__setattr__(self, "held", held)
         object.__setattr__(self, "inside", {path: tuple(found) for path, found in inside.items()})
         object.__setattr__(self, "roads", {path: tuple(found) for path, found in roads.items()})
         object.__setattr__(self, "points", points)
+        object.__setattr__(self, "trash_held", trash_held)
+        object.__setattr__(
+            self,
+            "trash_inside",
+            {path: tuple(sorted(found, key=lambda r: r.path)) for path, found in trash_inside.items()},
+        )
+        object.__setattr__(self, "trash_points", trash_points)
 
     def holder(self, path: Path) -> Mount | None:
         """Return the :term:`mount` that holds ``path``, the deepest one at or above it, or ``None`` for an empty table.
@@ -178,6 +215,28 @@ class MountListing:
         never the number of mounts. A table that holds only the root answers at once.
         """
         return self.mounts.get(self._owner(path))
+
+    def home_roads(self, authority: Authority | None) -> tuple[Path, ...]:
+        """Return the directories the homes make there for *authority*: ``/home`` and its home, in path order.
+
+        A caller with a home has both, the system has ``/home``, and every other caller has none.
+        """
+        if not self.homes:
+            return ()
+        who = authority or self.default or Authority.anonymous()
+        home = home_of(who)
+        if home is not None:
+            return (Path._brand(HOME_ROOT), Path._brand(home))
+        return (Path._brand(HOME_ROOT),) if who.is_system else ()
+
+    def home_rows(self, directory: Path, authority: Authority | None, depth: int | None = 1) -> list[EntryRow]:
+        """Return the bare rows of :meth:`home_roads` within *depth* levels beneath *directory*, in path order."""
+        rows: list[EntryRow] = []
+        for road in self.home_roads(authority):
+            below = road.without_mount(directory).depth if road.startswith(directory.rstrip("/") + "/") else 0
+            if below and (depth is None or below <= depth):
+                rows.append(bare_directory(road))
+        return rows
 
     def governing(self, path: Path) -> tuple[Mount, ...]:
         """Return the mounts at or above ``path``, the root's first, or none for an empty table.
@@ -228,20 +287,39 @@ class MountListing:
         return [self.mounts[key] for key in sorted(keys, key=self.rank.__getitem__)]
 
     def covering_local(self, local_path: Path, mount: Mount) -> Path | None:
-        """Return the shallowest mount beneath ``mount`` that hides ``local_path``, or ``None``.
+        """Return the shallowest mount or root view that hides ``local_path``, or ``None``.
 
         Walks prefixes of ``local_path`` without rebasing the whole path, so a shadowed row whose
-        global path would exceed ``MAX_PATH_LENGTH`` is still recognized as covered.
+        global path would exceed ``MAX_PATH_LENGTH`` is still recognized as covered. For a seam
+        trash path ``/.vfs/trash/<stored>``, any deeper mount at or above ``<stored>`` covers it
+        (an outer storage's deleted row beneath a mount point has no face address while the mount
+        stands), and on ``/`` any root view covers it too. For a live path on ``/``, any root
+        view covers it, and any deeper mount strictly above it covers it.
         """
-        if mount.path not in self.above or local_path == ROOT:
+        if is_trash_path(local_path):
+            stored = strip_trash_head(local_path)
+            assert stored is not None
+            if stored == ROOT:
+                return None
+            stored_path = Path._brand(stored)
+            if mount.path == ROOT and (view := view_root_of(stored_path)) is not None:
+                return view
+            return self._covering_mount(stored_path, mount, include_self=True)
+        if mount.path == ROOT and (view := view_root_of(local_path)) is not None:
+            return view
+        return self._covering_mount(local_path, mount, include_self=False)
+
+    def _covering_mount(self, stored: Path, mount: Mount, *, include_self: bool) -> Path | None:
+        """Return the shallowest deeper mount covering *stored* within *mount*, or ``None``."""
+        if mount.path not in self.above or stored == ROOT:
             return None
-        parent = parent_of(local_path)
-        if parent == ROOT:
+        target = stored if include_self else parent_of(stored)
+        if target == ROOT:
             return None
         max_parts = self.deepest - mount.path.depth
         prefix = "" if mount.path == ROOT else str(mount.path)
         candidate = prefix
-        for segment in parent.split("/")[1 : max_parts + 1]:
+        for segment in target.split("/")[1 : max_parts + 1]:
             candidate = f"{candidate}/{segment}"
             if (deeper := self.mounts.get(candidate)) is not None:
                 return deeper.path
@@ -261,15 +339,13 @@ class MountListing:
 
         ``answer`` is the type ``op`` answers with, and the result is of that type.
 
-        The mount's path is put in front of every path the answer holds, once: a row's, a node's,
-        both ends of an edge, a grant's prefix. The rows that lie beneath a deeper mount are dropped,
-        and so are a walk's nodes there and the edges that leave them. They belong to that mount's
-        storage whatever the storage above holds there, and they can be left by a crash or written
-        by another client of a shared storage.
+        Rows hidden beneath a deeper mount or under a root view are dropped in the storage's own
+        coordinates before ``with_mount`` maps paths to face addresses (including seam trash paths
+        to ``/trash/...``), so a shadowed live row under ``/trash/...`` on the root storage can
+        never collide with a genuine deleted row.
         """
-        return self._without_hidden(
-            (await ask(mount, op, answer, authority=authority, **kwargs)).with_mount(mount.path), mount
-        )
+        raw = await ask(mount, op, answer, authority=authority, **kwargs)
+        return self._without_hidden_local(raw, mount).with_mount(mount.path)
 
     async def globbed(
         self, ask: AskStorage, mount: Mount, *, authority: Authority | None = None, **kwargs: Any
@@ -277,7 +353,7 @@ class MountListing:
         """Call ``glob`` on the storage of ``mount`` as :meth:`called` does, without what a deeper mount covers.
 
         The row at a deeper mount's own path is the stored directory beneath the mount, and the
-        mounted root answers for that path. A deleted row at that path is kept, as a trash view lists it.
+        mounted root answers for that path.
         """
         found = await self.called(ask, mount, "glob", Rows[EntryRow], authority=authority, **kwargs)
         return self._uncovered(found, mount)
@@ -297,10 +373,11 @@ class MountListing:
         """Answer ``ls``, ``stat`` or ``tree`` for one path or one batch that ``mount`` holds.
 
         :meth:`tree` answers ``tree``. For the other two, a target that is not a directory above a
-        mount point is answered by the storage alone. A call with no such target is one storage call,
-        as it is with no mounts. ``stat`` is one storage call for the whole batch. A directory above a
-        mount point is there, so a bare row stands in for a ``not_found`` of it and for nothing else.
-        Each target is judged on its own errors, as :func:`_with_roads` says. ``ls`` answers each such
+        mount point (or ``/`` itself for ``ls``, which merges the three listed root views) is
+        answered by the storage alone. A call with no such target is one storage call, as it is with
+        no mounts. ``stat`` is one storage call for the whole batch. A directory above a mount point
+        is there, so a bare row stands in for a ``not_found`` of it and for nothing else. Each
+        target is judged on its own errors, as :func:`_with_roads` says. ``ls`` answers each such
         directory on its own, once however often the batch names it. Its rows come after the rows of
         the other targets, once for each time the batch names it, and its errors are kept once. One
         path is answered with the storage's own envelope.
@@ -309,18 +386,34 @@ class MountListing:
             assert path is not None
             return await self.tree(ask, mount, path, max_depth=max_depth, columns=columns, authority=authority)
         held = self.held.get(mount.path, {})
+        trash_held = self.trash_held.get(mount.path, {})
+        homes = self.home_roads(authority) if mount.path == ROOT else ()
         targets = [path] if path is not None else list(paths or ())
-        special = dict.fromkeys(target for target in targets if target in held)
+        special = dict.fromkeys(
+            target
+            for target in targets
+            if target in held
+            or target in trash_held
+            or target in homes
+            or (op == "ls" and mount.path == ROOT and target == ROOT)
+        )
         target: dict[str, Any] = {"path": path} if path is not None else {"paths": paths}
         if op == "stat" or not special:
             answer = await self.called(ask, mount, op, Rows[EntryRow], columns=columns, authority=authority, **target)
-            roads = [held[rel] for rel in targets if rel in special]
+            roads = [held.get(rel) or trash_held.get(rel) or rel for rel in targets if rel in special]
             return _with_roads(answer, roads, mount.path, len(set(targets)) == 1) if roads else answer
         if path is not None:
-            return await self._directory(ask, mount, path, held[path], columns, authority)
+            if is_trash_path(path):
+                return await self._trash_directory(
+                    ask, mount, path, trash_address(path, mount.path), columns, authority
+                )
+            return await self._directory(ask, mount, path, path.with_mount(mount.path), columns, authority)
         plain = [rel for rel in paths or () if rel not in special]
         calls: list[Coroutine[Any, Any, Rows[EntryRow]]] = [
-            self._directory(ask, mount, rel, held[rel], columns, authority) for rel in special
+            self._trash_directory(ask, mount, rel, trash_address(rel, mount.path), columns, authority)
+            if is_trash_path(rel)
+            else self._directory(ask, mount, rel, rel.with_mount(mount.path), columns, authority)
+            for rel in special
         ]
         if plain:
             calls.append(self.called(ask, mount, op, Rows[EntryRow], paths=plain, columns=columns, authority=authority))
@@ -342,7 +435,7 @@ class MountListing:
         columns: frozenset[str] | None,
         authority: Authority | None,
     ) -> Rows[EntryRow]:
-        """List the subtree at ``rel`` of ``mount``, and of every mount beneath it that the depth reaches.
+        """List the subtree at ``rel`` of ``mount`` (live or trash), and of every deeper mount within ``max_depth``.
 
         Each mount that lies within ``max_depth`` shows its row, and so does every directory between
         it and the target. A mount with depth left beneath it is asked for its own subtree, and one
@@ -351,78 +444,93 @@ class MountListing:
         other answers are dropped. Its rows are kept, apart from the directory beneath a mount, which
         no answer ever shows. A mount that fails while others answer becomes a warning, and the
         failure of its ``stat`` is then not reported as well. A failure that names no path is set at
-        the mount's path. A directory between a mount and the target is listed among the rows of the
-        mount that stores it. Each answer is judged as the target's is before any directory it holds
-        is added, so a mount that failed adds no directory and no mount point beneath it.
+        the mount's path (or its face trash head). A directory between a mount and the target is
+        listed among the rows of the mount that stores it. Each answer is judged as the target's is
+        before any directory it holds is added, so a mount that failed adds no directory and no mount
+        point beneath it.
         """
-        full = rel.with_mount(mount.path)
+        trash = is_trash_path(rel)
+        if trash:
+            anchor = strip_face_trash_head(trash_address(rel, mount.path))
+            assert anchor is not None
+        else:
+            anchor = rel.with_mount(mount.path)
+        beneath = self.beneath(anchor)
         reached: list[tuple[Mount, int | None]] = []
-        for deeper in self.beneath(full):
-            left = None if max_depth is None else max_depth - deeper.path.without_mount(full).depth
+        for deeper in beneath:
+            left = None if max_depth is None else max_depth - deeper.path.without_mount(anchor).depth
             if left is None or left >= 0:
                 reached.append((deeper, left))
         entered = [(deeper, left) for deeper, left in reached if left is None or left > 0]
         asked = [(deeper, left) for deeper, left in entered if "tree" in deeper.caps]
-        own, heads, *trees = await gather_settled(
-            [
-                self.called(
-                    ask,
-                    mount,
-                    "tree",
-                    Rows[EntryRow],
-                    path=rel,
-                    max_depth=max_depth,
-                    columns=columns,
-                    authority=authority,
-                ),
-                self._heads(ask, [deeper for deeper, _left in reached], columns, authority),
-                *(
-                    self.called(
-                        ask,
-                        deeper,
-                        "tree",
-                        Rows[EntryRow],
-                        path=ROOT,
-                        max_depth=left,
-                        columns=columns,
-                        authority=authority,
-                    )
-                    for deeper, left in asked
-                ),
-            ]
-        )
+        child_root = Path(TRASH_ROOT) if trash else ROOT
+        tree_args: dict[str, Any] = {"columns": columns, "authority": authority}
+        calls: list[Coroutine[Any, Any, Rows[EntryRow]]] = [
+            self.called(ask, mount, "tree", Rows[EntryRow], path=rel, max_depth=max_depth, **tree_args),
+            *([] if trash else [self._heads(ask, [deeper for deeper, _left in reached], columns, authority)]),
+            *(
+                self.called(ask, deeper, "tree", Rows[EntryRow], path=child_root, max_depth=left, **tree_args)
+                for deeper, left in asked
+            ),
+        ]
+        results = await gather_settled(calls)
+        own = results[0]
+        heads = None if trash else results[1]
+        trees = results[1:] if trash else results[2:]
         if not own.success:
-            kept = _recovered(own) if full in self.above else None
+            there = anchor in self.above or anchor == ROOT or (not trash and anchor in self.home_roads(authority))
+            kept = _recovered(own) if there else None
             if kept is None:
-                return self._uncovered(own, mount)
+                return own if trash else self._uncovered(own, mount)
             own = kept
         answers = {mount.path: own}
         for (deeper, _left), answer in zip(asked, trees, strict=True):
             kept = _recovered(answer) if deeper.path in self.above and not answer.success else None
-            answers[deeper.path] = _at_mount(answer, deeper) if kept is None else kept
+            fallback = Path(face_trash_path_of(deeper.path)) if trash else None
+            answers[deeper.path] = _at_mount(answer, deeper, fallback=fallback) if kept is None else kept
         failed = {path for path, answer in answers.items() if not answer.success}
         hidden = {deeper.path for deeper, _left in reached if self._owner(parent_of(deeper.path)) in failed}
-        head = {row.path: [row] for row in heads.rows if row.path not in hidden}
+        if heads is not None:
+            head = {row.path: [row] for row in heads.rows if row.path not in hidden}
+        else:
+            head = {
+                deeper.path: [bare_directory(Path(face_trash_path_of(deeper.path)))]
+                for deeper, _left in reached
+                if deeper.path not in hidden
+            }
         roads: dict[Path, list[EntryRow]] = {}
-        between = {above for deeper, _left in reached for above in _between(deeper.path, full)} - self.mounts.keys()
+        between_mounts = beneath if trash else [deeper for deeper, _left in reached]
+        between = {above for deeper in between_mounts for above in _between(deeper.path, anchor)} - self.mounts.keys()
         for node in sorted(between):
+            if max_depth is not None and node.without_mount(anchor).depth > max_depth:
+                continue
             if (owner := self._owner(node)) not in failed:
-                roads.setdefault(owner, []).append(bare_directory(node))
-        records = [
-            record
-            for record in heads.errors
-            if record.source is None or self._owner(record.source) not in failed | hidden
-        ]
-        branches = [Rows[EntryRow](errors=records)]
+                roads.setdefault(owner, []).append(bare_directory(Path(face_trash_path_of(node)) if trash else node))
+        if not trash and anchor == ROOT and (max_depth is None or max_depth >= 1):
+            roads.setdefault(ROOT, []).extend(LISTED_VIEW_ROWS)
+        if not trash and mount.path == ROOT:
+            roads.setdefault(ROOT, []).extend(self.home_rows(anchor, authority, max_depth))
+        branches: list[Rows[EntryRow]] = []
+        if heads is not None:
+            records = [
+                record
+                for record in heads.errors
+                if record.source is None or self._owner(record.source) not in failed | hidden
+            ]
+            branches.append(Rows[EntryRow](errors=records))
         for owner in (mount, *(deeper for deeper, _left in reached)):
-            answer = self._uncovered(answers.get(owner.path, Rows[EntryRow](ops=("tree",))), owner)
+            answer = answers.get(owner.path, Rows[EntryRow](ops=("tree",)))
+            if not trash:
+                answer = self._uncovered(answer, owner)
             rows = (*head.get(owner.path, ()), *_in_path_order(answer.rows, roads.get(owner.path, ())))
             branches.append(answer.model_copy(update={"rows": rows}))
         merged = Rows[EntryRow].merge_branches(branches, op="tree")
         skips = [skip_record("tree", deeper) for deeper, _left in entered if "tree" not in deeper.caps]
         return merged.model_copy(update={"errors": [*merged.errors, *skips]}) if skips else merged
 
-    async def matched(self, roots: tuple[Path, ...], filters: PathFilters, kind: str | None) -> Rows[EntryRow]:
+    async def matched(
+        self, roots: tuple[Path, ...], filters: PathFilters, kind: str | None, homes: Sequence[EntryRow] = ()
+    ) -> Rows[EntryRow]:
         """Return the mount points, and the directories above them, that a ``glob`` matches.
 
         The storage above a mount point holds a directory that is never shown, and the mounted
@@ -434,21 +542,42 @@ class MountListing:
         The rows come bare and in path order, and no storage is asked. No path is judged when none
         lies beneath a root. :meth:`shown` gives a mount point that is kept the row of its mounted
         root. A directory above one stays bare, and the merge fills it in when its own storage
-        returned the row too.
+        returned the row too. *homes* are the bare rows of the caller's :meth:`home_roads`, judged
+        the same way.
         """
-        if not self.points or kind not in (None, "directory"):
+        if not (self.points or homes) or kind not in (None, "directory"):
             return Rows[EntryRow]()
+        points = sorted((*self.points, *homes), key=lambda row: row.path)
         arms, exclusions, ext, ext_not, fold = filters
-        whole, named = not roots or ROOT in roots, set(roots)
-        points = list(self.points) if whole else [row for row in self.points if self._beneath(row.path, named)]
-        if not points:
+        trash_roots = tuple(root for root in roots if is_face_trash_path(root))
+        live_roots = tuple(root for root in roots if not is_face_trash_path(root))
+        kept: list[EntryRow] = []
+        completed = True
+        deadline = Deadline.after(WALL_TIME_BUDGET)
+        if not roots or live_roots:
+            whole, named = not roots or ROOT in live_roots, set(live_roots)
+            live_points = points if whole else [row for row in points if self._beneath(row.path, named)]
+            if live_points:
+                beneath = tuple(root for root in live_roots if root != ROOT)
+                scope = ScopeChannel(roots=beneath, arms=arms, arms_not=exclusions) if beneath else None
+                admitted, excluded = (arms, exclusions) if whole else ((), ())
+                gates = compile_gates(admitted, excluded, ext=ext, ext_not=ext_not, scope=scope, fold=fold)
+                live_kept, ok = await judge_in_hand(gates, live_points, deadline)
+                kept.extend(live_kept)
+                completed = completed and ok
+        if trash_roots:
+            trash_named = set(trash_roots)
+            trash_pts = [row for row in self.trash_points if self._beneath(row.path, trash_named)]
+            if trash_pts:
+                scope = ScopeChannel(roots=trash_roots, arms=arms, arms_not=exclusions)
+                gates = compile_gates((), (), ext=ext, ext_not=ext_not, scope=scope, fold=fold)
+                trash_kept, ok = await judge_in_hand(gates, trash_pts, deadline)
+                kept.extend(trash_kept)
+                completed = completed and ok
+        if not kept and completed:
             return Rows[EntryRow]()
-        beneath = tuple(root for root in roots if root != ROOT)
-        scope = ScopeChannel(roots=beneath, arms=arms, arms_not=exclusions) if beneath else None
-        admitted, excluded = (arms, exclusions) if whole else ((), ())
-        gates = compile_gates(admitted, excluded, ext=ext, ext_not=ext_not, scope=scope, fold=fold)
-        kept, completed = await judge_in_hand(gates, points, Deadline.after(WALL_TIME_BUDGET))
-        return Rows[EntryRow](rows=kept, errors=[] if completed else [wall_truncation(_POINTS_REFINE_GUIDANCE)])
+        kept.sort(key=lambda row: row.path)
+        return Rows[EntryRow](rows=kept, errors=[] if completed else [wall_truncation(WALL_NARROW_HINT)])
 
     async def shown(
         self,
@@ -483,7 +612,7 @@ class MountListing:
         regions: dict[Path, set[Path | None]] = {}
         tops: dict[Path, set[Path | None]] = {}
         for (key, (_mount, rels)), probe in zip(self.probed(roots)[0].items(), probes, strict=True):
-            asked = {rel.with_mount(key) for rel in rels}
+            asked = {rebase_face_path(rel, key) for rel in rels}
             for failure in probe.failures:
                 target = _target(failure)
                 regions.setdefault(key, set()).add(target if target in asked else None)
@@ -506,9 +635,9 @@ class MountListing:
         there, so it exists and is a directory. A refusal of any other kind than ``not_found`` is
         reported in ``note``, for that directory as for any path, by the test ``stat`` applies.
         """
-        full = rel.with_mount(mount.path)
+        full = rebase_face_path(rel, mount.path)
         stat = await self.called(ask, mount, "stat", Rows[EntryRow], path=rel, authority=authority)
-        if full in self.above:
+        if full in self.above or rel in self.trash_held.get(mount.path, {}):
             stat = _with_roads(stat, [full], mount.path, True)
         refusal = _refusal(stat)
         if refusal is not None:
@@ -541,14 +670,16 @@ class MountListing:
         for root in roots:
             if root == ROOT:
                 continue
-            mount = self.mounts[self._owner(root)]
+            live = strip_face_trash_head(root)
+            mount = self.mounts[self._owner(root if live is None else live)]
             if "stat" not in mount.caps:
                 warning = classified(
                     ErrorKind.unsupported, root, severity=Severity.warning, source=mount.path, detail=detail
                 )
                 unverifiable.append(warning)
                 continue
-            grouped.setdefault(mount.path, (mount, []))[1].append(root.without_mount(mount.path))
+            local = root.without_mount(mount.path) if live is None else seam_trash_address(root, mount.path)
+            grouped.setdefault(mount.path, (mount, []))[1].append(local)
         return grouped, unverifiable
 
     def root_probes(
@@ -588,10 +719,10 @@ class MountListing:
         that is not there is reported as an error by the storage itself. ``gates`` decide whether the
         row of a root that is there joins the result. For ``glob`` it joins when a name arm matches and no
         exclusion, extension filter or ``kind`` drops it. A root is tested like any other row and is
-        never let through untested. For ``grep``, ``gates`` is ``None`` and no row joins, because
-        only a storage can test content. The rows are judged in one hop, within a time budget that
-        starts when the judging starts. If the hop does not finish, only the rows it judged are
-        returned, with one warning.
+        never let through untested. A root in the trash is tested at its live path, as every deleted row
+        is. For ``grep``, ``gates`` is ``None`` and no row joins, because only a storage can test
+        content. The rows are judged in one hop, within a time budget that starts when the judging
+        starts. If the hop does not finish, only the rows it judged are returned, with one warning.
         """
         probe = list(dict.fromkeys(rels))
         result = await self.listed(ask, mount, "stat", paths=probe, columns=columns, authority=authority)
@@ -599,8 +730,11 @@ class MountListing:
         records: list[ResultError] = []
         if gates is not None:
             deadline = Deadline.after(WALL_TIME_BUDGET)
-            judged, completed = await judge_in_hand(gates, list(result.rows), deadline)
-            kept = [row for row in judged if kind is None or row.kind == kind]
+            lives = [_at_live_path(row) for row in result.rows]
+            judged, completed = await judge_in_hand(gates, lives, deadline)
+            admitted = {row.path for row in judged}
+            pairs = zip(result.rows, lives, strict=True)
+            kept = [row for row, live in pairs if live.path in admitted and (kind is None or row.kind == kind)]
             if not completed:
                 records.append(wall_truncation(SCOPED_REFINE_GUIDANCE))
         # The probe answers for the caller's verb, not as a verb of its own:
@@ -656,65 +790,87 @@ class MountListing:
         columns: frozenset[str] | None,
         authority: Authority | None,
     ) -> Rows[EntryRow]:
-        """Answer ``ls`` of one directory that lies above a mount point.
+        """Answer ``ls`` of one directory above a mount point, or of ``/`` with its listed root views.
 
-        The directory is there because a mount lies beneath it. So a ``not_found`` only says the
-        caller holds nothing on it, and the listing shows what the mount table knows, beside the
-        storage's other rows and records. Any other refusal stands. The answer is then returned with
-        its rows and records, less the directory beneath each mount. Otherwise the listing adds the
-        row of each mount point in the directory, and a bare row for each directory in it that leads
-        to a mount, in path order among the storage's own rows. The answer keeps the storage's own
-        envelope.
+        The directory is there because a mount or a root view lies beneath it. So a ``not_found``
+        only says the caller holds nothing on it, and the listing shows what the mount table and
+        views know, beside the storage's other rows and records. Any other refusal stands. The
+        answer is then returned with its rows and records, less the directory beneath each mount.
+        Otherwise the listing adds the row of each mount point in the directory, a bare row for
+        each directory in it that leads to a mount, and at ``/`` the three listed root views, in
+        path order among the storage's own rows. The answer keeps the storage's own envelope.
         """
-        own, heads = await gather_settled(
-            [
-                self.called(ask, mount, "ls", Rows[EntryRow], path=rel, columns=columns, authority=authority),
-                self._heads(ask, self.inside.get(full, ()), columns, authority),
-            ]
-        )
+        inside = self.inside.get(full, ())
+        if inside:
+            own, heads = await gather_settled(
+                [
+                    self.called(ask, mount, "ls", Rows[EntryRow], path=rel, columns=columns, authority=authority),
+                    self._heads(ask, inside, columns, authority),
+                ]
+            )
+        else:
+            own = await self.called(ask, mount, "ls", Rows[EntryRow], path=rel, columns=columns, authority=authority)
+            heads = Rows[EntryRow]()
         own = self._uncovered(own, mount)
         kept = _recovered(own)
         if kept is None:
             return own
-        rows = _in_path_order(kept.rows, [*heads.rows, *self.roads.get(full, ())])
+        homes = self.home_rows(full, authority) if mount.path == ROOT else []
+        extras = [*heads.rows, *self.roads.get(full, ()), *(LISTED_VIEW_ROWS if full == ROOT else ()), *homes]
+        rows = _in_path_order(kept.rows, extras)
         return kept.model_copy(update={"rows": tuple(rows), "errors": [*kept.errors, *heads.errors]})
 
-    def _without_hidden(self, result: A, mount: Mount) -> A:
-        """Return ``result``, which ``mount`` gave, without the rows that lie beneath a deeper mount.
+    async def _trash_directory(
+        self,
+        ask: AskStorage,
+        mount: Mount,
+        rel: Path,
+        full: Path,
+        columns: frozenset[str] | None,
+        authority: Authority | None,
+    ) -> Rows[EntryRow]:
+        """Answer ``ls`` of a trash head or road above a deeper mount, asking ``mount`` alone."""
+        own = await self.called(ask, mount, "ls", Rows[EntryRow], path=rel, columns=columns, authority=authority)
+        kept = _recovered(own)
+        if kept is None:
+            return own
+        rows = _in_path_order(kept.rows, self.trash_inside.get(full, ()))
+        return kept.model_copy(update={"rows": tuple(rows)})
 
-        A walk loses its nodes there and the edges whose source is there. An answer that holds no
-        row, node or edge is returned as it is. Each row costs a walk up its own path, so the cost
-        grows with the depth of the path and not with the number of mounts.
+    def _without_hidden_local(self, result: A, mount: Mount) -> A:
+        """Return ``result`` in ``mount``'s own coordinates without rows beneath a deeper mount or root view.
+
+        A walk loses its nodes there, the edges whose source is there,
+        and on the root mount any edge whose target lies under a root
+        view. An answer that holds no row, node or edge is returned as
+        it is.
         """
-        if mount.path not in self.above:
+        if mount.path != ROOT and mount.path not in self.above:
             return result
         if isinstance(result, Rows):
-            # The rows pass as the storage gave them, whatever their type: only their paths are read.
-            kept = tuple(row for row, path in zip(result.rows, result.paths, strict=True) if self._shown(path, mount))
+            kept = tuple(
+                row
+                for row, path in zip(result.rows, result.paths, strict=True)
+                if self.covering_local(path, mount) is None
+            )
             return result if len(kept) == len(result.rows) else result.model_copy(update={"rows": kept})
         if isinstance(result, Graph):
-            nodes = tuple(node for node in result.nodes if self._shown(node.path, mount))
-            edges = tuple(edge for edge in result.edges if self._shown(edge.source, mount))
+            nodes = tuple(node for node in result.nodes if self.covering_local(node.path, mount) is None)
+            edges = tuple(
+                edge
+                for edge in result.edges
+                if self.covering_local(edge.source, mount) is None
+                and not (mount.path == ROOT and view_name(edge.target) is not None)
+            )
             whole = len(nodes) == len(result.nodes) and len(edges) == len(result.edges)
             return result if whole else result.model_copy(update={"nodes": nodes, "edges": edges})
         return result
 
-    def _shown(self, path: Path, mount: Mount) -> bool:
-        """Whether ``path``, in an answer of ``mount``, is the mount's own or lies beneath no deeper mount."""
-        return path == mount.path or self._owner(parent_of(path), mount.path) == mount.path
-
     def _uncovered(self, result: Rows[EntryRow], mount: Mount) -> Rows[EntryRow]:
-        """Return ``result``, which ``mount`` gave, without the stored directory at a deeper mount's path.
-
-        That directory is covered by the mount. A deleted row at the same path is kept.
-        """
+        """Return ``result``, which ``mount`` gave, without the stored directory at a deeper mount's path."""
         if mount.path not in self.above or not result.rows:
             return result
-        kept = [
-            row
-            for row in result.rows
-            if row.path == mount.path or row.path not in self.mounts or row.deleted_at is not None
-        ]
+        kept = [row for row in result.rows if row.path == mount.path or row.path not in self.mounts]
         return result if len(kept) == len(result.rows) else result.model_copy(update={"rows": tuple(kept)})
 
     def _owner(self, path: str, stop: Path = ROOT) -> Path:
@@ -740,7 +896,9 @@ class MountListing:
         too. ``None`` stands for the whole mount. The test walks up the path, so it costs the depth
         of the path and never the number of failures.
         """
-        key = self._owner(parent_of(path))
+        live = strip_face_trash_head(path)
+        target = path if live is None else live
+        key = ROOT if target == ROOT else self._owner(parent_of(target))
         region = regions.get(key)
         if not region:
             return False
@@ -841,12 +999,13 @@ def _with_roads(answer: Rows[EntryRow], roads: Sequence[Path], root: Path, alone
     return answer.model_copy(update={"rows": tuple(rows), "errors": errors})
 
 
-def _at_mount(answer: Rows[EntryRow], mount: Mount) -> Rows[EntryRow]:
+def _at_mount(answer: Rows[EntryRow], mount: Mount, *, fallback: Path | None = None) -> Rows[EntryRow]:
     """Return ``answer``, which ``mount`` gave, with each failure that names no path set at the mount's path."""
     if all(failure.path is not None for failure in answer.failures):
         return answer
+    default = mount.path if fallback is None else fallback
     errors = [
-        error.model_copy(update={"path": mount.path}) if error.is_fatal and error.path is None else error
+        error.model_copy(update={"path": default}) if error.is_fatal and error.path is None else error
         for error in answer.errors
     ]
     return answer.model_copy(update={"errors": errors})
@@ -866,6 +1025,12 @@ def _target(error: ResultError) -> Path | None:
     """Return the path ``error`` was raised for, which is ``data["vfs.target"]`` when set and its own path when not."""
     target = (error.data or {}).get(TARGET_KEY)
     return error.path if target is None else Path(target)
+
+
+def _at_live_path(row: EntryRow) -> EntryRow:
+    """Return ``row``, or for a row beneath the head of the trash a bare row at its live path."""
+    live = strip_face_trash_head(row.path)
+    return row if live is None or live == ROOT else bare_file(live)
 
 
 def _in_path_order(rows: Sequence[EntryRow], extras: Iterable[EntryRow]) -> list[EntryRow]:

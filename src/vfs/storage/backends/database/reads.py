@@ -90,8 +90,8 @@ from vfs.storage.backends.database.keyset import (
 )
 from vfs.storage.backends.database.likes import folded_terms, glob_like
 from vfs.storage.backends.database.membership import membership
-from vfs.storage.backends.database.pathterms import ChannelTerms, compile_channel
-from vfs.storage.backends.database.rights import RIGHTS_FIELDS
+from vfs.storage.backends.database.pathterms import ChannelTerms, compile_channel, leaf_name_fact
+from vfs.storage.backends.database.rights import RIGHTS_FIELDS, trash_roads
 from vfs.storage.backends.database.slices import cut_projection_columns
 
 if TYPE_CHECKING:
@@ -260,8 +260,10 @@ async def screen(
     bare name when it is on the road. Every miss then climbs the descent
     ladder on its own side, so a hidden row and an absent one answer at
     the same component and the hint rides only on a tombstone the view
-    admits. The view's head is synthesized, never fetched: the callers
-    answer it themselves.
+    admits. A trash-view target with no row to show is a road directory
+    when a deleted row the caller may name lies beneath it, with a view or
+    without one: one probe a call, sent only on such a miss. The view's
+    head is synthesized, never fetched: the callers answer it themselves.
     """
     candidates: dict[Path, RowMapping] = {}
     unresolved: list[Path] = []
@@ -279,15 +281,22 @@ async def screen(
         shown = {str(target): mapping for target, mapping in candidates.items()}
     else:
         shown = {str(target): mapping for target, mapping in candidates.items() if view.shows(mapping)}
-        hidden = {target: address_of(str(target)) for target in candidates if str(target) not in shown}
-        for trashed in (False, True):
-            stored = {address.stored: target for target, address in hidden.items() if address.trashed == trashed}
-            doors = [path for path, target in stored.items() if candidates[target]["kind"] == "directory"]
-            if doors:
-                road |= {str(stored[path]) for path in await view.road(session, doors, trashed=trashed)}
+        hidden = [target for target in candidates if str(target) not in shown]
+        doors = [str(target) for target in hidden if candidates[target]["deleted_at"] is None]
+        doors = [path for path in doors if found.by_target[path]["kind"] == "directory"]
+        if doors:
+            road |= await view.road(session, doors)
         unresolved.extend(target for target in hidden if str(target) not in road)
     entry, budget = tables.entry, membership_budget
-    misses = await classify_unresolved(session, entry, profile, budget, found.rows, found.gone, unresolved, view)
+    gone = {path: row["kind"] for path, row in found.gone.items() if view is None or view.shows(row)}
+    lost = {address.stored: target for target in unresolved if (address := address_of(str(target))).trashed}
+    if lost:
+        above = targets_with_ancestors(Path._brand(path) for path in lost) - gone.keys() - {str(ROOT)}
+        roads = await trash_roads(session, entry, profile, budget, above, view)
+        gone |= dict.fromkeys(roads, "directory")
+        road |= {str(target) for path, target in lost.items() if path in roads}
+        unresolved = [target for target in unresolved if str(target) not in road]
+    misses = await classify_unresolved(session, entry, profile, budget, found.rows, gone, unresolved, view)
     return shown, road, misses
 
 
@@ -395,10 +404,9 @@ def entry_columns(entry: Table, fetched: frozenset[str]) -> list[ColumnElement[A
 # Glob — one OR fan of self-contained pattern arms, compiled authority
 # ---------------------------------------------------------------------------
 
-# Ceiling of one arm's non-ext bind slots: the root-row exclusion, the
-# prefilter LIKE, the derived-ext pair, the meta-liveness three (its row and
-# its subtree's pair), and the kind fact.
-ARM_FIXED_BINDS: Final = 8
+# Ceiling of one arm's non-ext bind slots: the root-row exclusion, the prefilter LIKE, the name fact of a
+# whole literal leaf, the derived-ext pair, the meta-liveness three (its row and subtree pair), the kind fact.
+ARM_FIXED_BINDS: Final = 9
 
 # Ceiling of one scope root clause's fixed bind slots: the root-row exclusion,
 # the strict-descendant pair, the kind fact, the meta-liveness three.
@@ -975,7 +983,13 @@ def pattern_arm(
     wanted or the set outgrows one chunk; a derived ext contradicting
     the caller's set makes the arm dead. A folded arm carries
     :func:`folded_terms` in place of the case-bearing LIKE and derived
-    extension, and is never dead by its derived extension.
+    extension, and is never dead by its derived extension. A path pattern
+    with no metacharacter is its own key: its arm carries an equality in
+    place of the LIKE, because SQLite's LIKE ignores ASCII case and so
+    cannot seek the bytewise path index, and walks every live row instead.
+    A leaf that is a whole literal name is compared by equality on the
+    name, in place of a name arm's LIKE and beside a path arm's, which is
+    the same test and is one an engine seeks the live name index by.
     """
     subject = entry.c.path if glob.by_path else entry.c.name
     like = glob_like(glob.pattern)
@@ -992,7 +1006,16 @@ def pattern_arm(
         terms: list[ColumnElement[bool]] = [entry.c.parent_id == parent_id]
     else:
         terms = [entry.c.path != "/"]
-    terms += folded_terms(entry, glob, profile) if fold else [subject.like(prefilter, escape=LIKE_ESCAPE)]
+    if fold:
+        terms += folded_terms(entry, glob, profile)
+    elif glob.by_path and literal_prefix(glob.pattern) == glob.pattern:
+        terms.append(subject == glob.pattern)
+    elif (leaf := leaf_name_fact(glob.pattern)) is not None and not leaf.prefix:
+        terms.append(entry.c.name == leaf.text)
+        if glob.by_path:
+            terms.append(subject.like(prefilter, escape=LIKE_ESCAPE))
+    else:
+        terms.append(subject.like(prefilter, escape=LIKE_ESCAPE))
     if after is not None:
         terms.append(seek(entry.c.path, after, trashed=trashed))
     if kind is not None:

@@ -309,8 +309,8 @@ pub fn unreported(hub: &HubRef) -> Vec<(String, HostError)> {
 }
 
 /// What the line says of a write its host refused.
-pub fn refusal_text(lineno: u32, path: &str, error: HostError) -> String {
-    format!("bash: line {lineno}: {path}: {}\n", error.message())
+pub fn refusal_text(shell_name: &str, lineno: u32, path: &str, error: HostError) -> String {
+    format!("{shell_name}: line {lineno}: {path}: {}\n", error.message())
 }
 
 /// The writers the shell at `task` owns that hold bytes: those it or its children opened.

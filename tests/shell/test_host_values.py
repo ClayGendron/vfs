@@ -96,3 +96,14 @@ async def test_a_pipeline_of_waits_inside_the_deadline_ends_as_bash_ends(clock: 
     line = "sleep 20 | sleep 20; echo piped"
     result = await run_line(AsyncVirtualFileSystem(), line, ADA, deadline=Deadline.after(30))
     assert (result.stdout, result.exit_code, result.errors) == ("piped\n", 0, [])
+
+
+async def test_timeout_spends_what_each_script_it_starts_took(clock: list[float]) -> None:
+    # Each script waits 0.6 s: under `timeout 1` two leave nothing, so no third is started.
+    fs = AsyncVirtualFileSystem()
+    script = 'sleep 0.6\necho "ran $1"\n'
+    assert (await fs.write(path="/w/s.sh", content=script, executable=True, parents=True, authority=ADA)).success
+    line = "printf '1\\n2\\n3\\n4\\n' | timeout 1 xargs -n1 /w/s.sh"
+    result = await run_line(fs, line, ADA, deadline=Deadline.after(3600))
+    assert (result.stdout, result.exit_code) == ("ran 1\nran 2\n", 124)
+    assert clock == [1.2]

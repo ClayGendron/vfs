@@ -48,6 +48,7 @@ from vfs.models.rows import (
     ENTRY_CONTENT_FIELDS,
     ENTRY_ROW_ONLY_COLUMNS,
     ENTRY_UNSTATED_FIELDS,
+    LIVE_NAME_INDEX,
     MAX_PRINCIPAL_ID_LENGTH,
     MODEL_COLUMN_RENAMES,
     MODEL_FIELD_ONLY,
@@ -134,6 +135,14 @@ class TestEntryRowDrift:
 
     def test_row_only_columns_never_exist_on_entry(self) -> None:
         assert not ENTRY_ROW_ONLY_COLUMNS & set(Entry.model_fields)
+
+    def test_the_tool_mark_is_a_row_only_column_false_by_default(self, tables: VFSTables) -> None:
+        # The server's default alone: a client default would add a bind a chunked insert does not count.
+        tool = tables.entry.c.tool
+        assert "tool" in ENTRY_ROW_ONLY_COLUMNS
+        assert tool.nullable is False
+        assert tool.default is None
+        assert tool.server_default is not None
 
     def test_nullability_matches_entry_optionality_for_resident_fields(self, tables: VFSTables) -> None:
         for name, field in Entry.model_fields.items():
@@ -262,9 +271,9 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
         assert keys["ix_vfs_entries_owner_id"] == ["owner_id", "path"]
 
-    def test_the_schema_format_is_42(self) -> None:
-        # Adds vfs_principal_closure, and on PostgreSQL the range of paths and the level in the grants key.
-        assert SCHEMA_FORMAT_VERSION == 42
+    def test_the_schema_format_is_43(self) -> None:
+        # Adds the tool column: the mark only the system's write of tools sets.
+        assert SCHEMA_FORMAT_VERSION == 43
 
     def test_the_grants_key_carries_the_level_on_postgres_alone(self, tables: VFSTables) -> None:
         """Guards: a statement reading a caller's grants at a level visiting the table for each row's level."""
@@ -714,6 +723,7 @@ class TestBuildVFSTables:
         sides = {
             "ix_vfs_entries_live_children": (["parent_id", "name"], "deleted_at IS NULL"),
             "ix_vfs_entries_live_path": (["path"], "deleted_at IS NULL"),
+            LIVE_NAME_INDEX: (["name", "path"], "deleted_at IS NULL"),
             "ix_vfs_entries_deleted_at": (["deleted_at"], "deleted_at IS NOT NULL"),
         }
         for name, (columns, predicate) in sides.items():
@@ -721,6 +731,15 @@ class TestBuildVFSTables:
             assert [c.name for c in index.columns] == columns
             for dialect in ("sqlite", "postgresql"):
                 assert str(index.dialect_options[dialect]["where"]) == predicate, (name, dialect)
+
+    def test_the_live_name_index_holds_names_under_the_pattern_operators(self, tables: VFSTables) -> None:
+        """Guards: the default operators, under which the index serves ORDER BY name on Postgres and a page of a
+        listing ties onto it; and an operator class written for SQLite, which has none."""
+        [index] = [index for index in tables.entry.indexes if index.name == LIVE_NAME_INDEX]
+        keys = {postgresql: "(name varchar_pattern_ops, path)", sqlite: "(name, path)"}
+        for engine, key in keys.items():
+            made = str(CreateIndex(index).compile(dialect=engine.dialect()))
+            assert made == f"CREATE INDEX {LIVE_NAME_INDEX} ON vfs_entries {key} WHERE deleted_at IS NULL"
 
     def test_the_stamps_and_the_marks_carry_a_revision(self, tables: VFSTables) -> None:
         # One stamp per principal ever named by an admin write, keyed by

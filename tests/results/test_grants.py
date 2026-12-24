@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 import pytest
 
 from vfs import AsyncVirtualFileSystem, Grant, Grants, InMemoryStorage, Membership, RelabelReport
 from vfs.authority import Authority
-from vfs.results import ANSWERS, ErrorKind, Outcome, Rows, Severity, classified, refused
+from vfs.paths import Path
+from vfs.results import ANSWERS, ErrorKind, Outcome, Rows, Rungs, Severity, classified, refused
+from vfs.storage import RUNGS_AT
+
+if TYPE_CHECKING:
+    from vfs.ops import Rung
 
 _SYSTEM = Authority.system()
 _RIGHTS = ("grant", "revoke", "grants", "set_posture", "add_member", "remove_member")
@@ -155,3 +162,47 @@ def test_grants_survive_the_payload_and_print_their_table() -> None:
     assert Grants(ops=("grant",)).to_str() == "No changes"
     revoked = Grants(ops=("revoke",), grants=(Grant(principal_id="ann", path_prefix="/docs"),))
     assert "none" in revoked.to_str()
+
+
+def test_rungs_round_trips_and_refuses_merge_and_truth() -> None:
+    """Rungs round-trips via JSON with its ordered mapping and refuses merge, length, and truth."""
+    mapping: dict[Path, Rung] = {
+        Path("/.vfs/bin/publish"): "contribute",
+        Path("/.vfs/bin/report"): "read",
+        Path("/.vfs/bin/other"): "list",
+        Path("/.vfs/mcp/x/tools/t"): "none",
+    }
+    answered = Rungs(ops=(RUNGS_AT,), rungs=mapping)
+    assert answered.success is True
+    assert not isinstance(answered, Rows) and not hasattr(answered, "rows")
+    with pytest.raises(TypeError):
+        len(answered)  # ty: ignore[invalid-argument-type]
+    back = Rungs.from_payload(json.loads(answered.to_json()))
+    assert type(back) is Rungs and back == answered and back.model_extra == {}
+    assert back.rungs is not None
+    assert list(back.rungs.items()) == list(mapping.items())
+    assert all(type(key) is Path for key in back.rungs)
+    strict_back = Rungs.from_payload(answered.to_payload(), strict=True)
+    assert strict_back == answered
+
+    empty = Rungs(ops=(RUNGS_AT,), rungs={})
+    assert Rungs.from_payload(json.loads(empty.to_json())).rungs == {}
+
+    failed = refused(RUNGS_AT, classified(ErrorKind.backend_unavailable, detail="down"), answer=Rungs)
+    assert type(failed) is Rungs and failed.success is False and failed.rungs is None
+    assert failed.ops == (RUNGS_AT,)
+    assert Rungs.from_payload(json.loads(failed.to_json())).rungs is None
+
+    for merge in (Rungs.merge, Rungs.merge_branches):
+        with pytest.raises(TypeError, match="Rungs"):
+            merge([answered, answered])
+    with pytest.raises(TypeError, match="Rungs"):
+        Rungs.merge([], op=RUNGS_AT)
+    with pytest.raises(TypeError):
+        bool(answered)
+    with pytest.raises(TypeError):
+        bool(failed)
+
+    malformed = Rungs.from_payload({"ops": [RUNGS_AT], "rungs": {"/.vfs/bin/a": "superadmin"}})
+    assert type(malformed) is Rungs and malformed.success is False and malformed.rungs is None
+    assert [e.kind for e in malformed.failures] == [ErrorKind.internal]

@@ -2,8 +2,9 @@
 //! string in base64. A host in any language can speak it with its own JSON.
 
 use shell::machine::{
-    BudgetKey, Config, EndState, Entry, EntryKind, Fatal, HostError, Limits, ProgramKind, Reply,
-    Request, RequestKey, StartError, Status, Step, Stream, TerminalSpan, ValueKind, WriteMode,
+    BudgetKey, Config, EndState, Entry, EntryKind, Fatal, HostError, Limits, LookupEntry,
+    ProgramKind, Reply, Request, RequestKey, StartError, Status, Step, Stream, TerminalSpan,
+    ValueKind, WriteMode,
 };
 use shell::syntax::{ParseError, Position};
 
@@ -172,6 +173,23 @@ pub fn decode_start(text: &str) -> Result<(String, Config), String> {
             config.host_spellings.push((k.clone(), v.clone()));
         }
     }
+    if let Some(default_path) = doc.get("default_path").and_then(Json::text) {
+        config.default_path = default_path.to_owned();
+    }
+    config.refused_programs = doc
+        .get("refused_programs")
+        .map(Json::list)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|p| p.text().map(str::to_owned))
+        .collect();
+    config.refused_builtins = doc
+        .get("refused_builtins")
+        .map(Json::list)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|p| p.text().map(str::to_owned))
+        .collect();
     Ok((source, config))
 }
 
@@ -237,6 +255,27 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
                     .collect(),
                 next: item.get("next").and_then(Json::text).map(str::to_owned),
             },
+            "found" => Reply::Found {
+                entries: item
+                    .get("entries")
+                    .map(Json::list)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|e| {
+                        let index = usize::try_from(e.get("index")?.as_u64()?).ok()?;
+                        Some(LookupEntry {
+                            index,
+                            kind: e
+                                .get("kind")
+                                .and_then(Json::text)
+                                .and_then(EntryKind::from_wire)
+                                .unwrap_or(EntryKind::File),
+                            executable: matches!(e.get("executable"), Some(Json::Bool(true))),
+                            readable: matches!(e.get("readable"), Some(Json::Bool(true))),
+                        })
+                    })
+                    .collect(),
+            },
             "text" => Reply::Text(
                 item.get("text")
                     .and_then(Json::text)
@@ -263,6 +302,7 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
                     .unwrap_or_default()
                     .to_owned(),
             },
+            "timed_out" => Reply::TimedOut,
             _ => Reply::Error(
                 item.get("error")
                     .and_then(Json::text)
@@ -452,6 +492,46 @@ pub fn encode_request(key: &RequestKey, request: &Request) -> String {
             quote(&program.to_string()),
             base64_encode(data)
         ),
+        Request::Drop { program } => format!(
+            "{{\"key\":{key},\"op\":\"drop\",\"program\":{}}}",
+            quote(&program.to_string())
+        ),
+        Request::Lookup {
+            candidates,
+            command,
+        } => {
+            let candidates: Vec<String> = candidates.iter().map(|c| quote(c)).collect();
+            format!(
+                "{{\"key\":{key},\"op\":\"lookup\",\"candidates\":[{}],\"command\":{}}}",
+                candidates.join(","),
+                command.as_deref().map_or_else(|| "null".to_owned(), quote)
+            )
+        }
+        Request::Execute {
+            path,
+            args,
+            cwd,
+            piped,
+            env,
+            interpreter,
+            arg0,
+            timeout_ms,
+        } => {
+            let args: Vec<String> = args.iter().map(|a| quote(a)).collect();
+            let env: Vec<String> = env
+                .iter()
+                .map(|(k, v)| format!("[{},{}]", quote(k), quote(v)))
+                .collect();
+            format!(
+                "{{\"key\":{key},\"op\":\"execute\",\"path\":{},\"args\":[{}],\"cwd\":{},\"piped\":{piped},\"env\":[{}],\"interpreter\":{interpreter},\"arg0\":{},\"timeout_ms\":{}}}",
+                quote(path),
+                args.join(","),
+                quote(cwd),
+                env.join(","),
+                arg0.as_deref().map_or_else(|| "null".to_owned(), quote),
+                timeout_ms.map_or_else(|| "null".to_owned(), |ms| ms.to_string()),
+            )
+        }
     }
 }
 
@@ -560,9 +640,11 @@ pub fn encode_start(source: &str, config: &Config) -> String {
         .iter()
         .map(|(k, v)| format!("[{},{}]", quote(k), quote(v)))
         .collect();
+    let refused_programs: Vec<String> = config.refused_programs.iter().map(|p| quote(p)).collect();
+    let refused_builtins: Vec<String> = config.refused_builtins.iter().map(|p| quote(p)).collect();
     let l = &config.limits;
     format!(
-        "{{\"source\":{},\"env\":[{}],\"cwd\":{},\"name\":{},\"args\":[{}],\"stdin\":\"{}\",\"programs\":[{}],\"host_programs\":[{}],\"pid\":{},\"brand\":{},\"host_manuals\":[{}],\"host_spellings\":[{}],\"limits\":{{\"memory_bytes\":{},\"loop_iterations\":{},\"function_depth\":{},\"nesting\":{},\"slice\":{},\"output_bytes\":{},\"verb_calls\":{},\"source_bytes\":{},\"tokens\":{},\"depth\":{},\"pipeline_stages\":{}}}}}",
+        "{{\"source\":{},\"env\":[{}],\"cwd\":{},\"name\":{},\"args\":[{}],\"stdin\":\"{}\",\"programs\":[{}],\"host_programs\":[{}],\"pid\":{},\"brand\":{},\"host_manuals\":[{}],\"host_spellings\":[{}],\"default_path\":{},\"refused_programs\":[{}],\"refused_builtins\":[{}],\"limits\":{{\"memory_bytes\":{},\"loop_iterations\":{},\"function_depth\":{},\"nesting\":{},\"slice\":{},\"output_bytes\":{},\"verb_calls\":{},\"source_bytes\":{},\"tokens\":{},\"depth\":{},\"pipeline_stages\":{}}}}}",
         quote(source),
         pairs.join(","),
         quote(&config.cwd),
@@ -575,6 +657,9 @@ pub fn encode_start(source: &str, config: &Config) -> String {
         quote(&config.brand),
         host_manuals.join(","),
         host_spellings.join(","),
+        quote(&config.default_path),
+        refused_programs.join(","),
+        refused_builtins.join(","),
         l.memory_bytes,
         l.loop_iterations,
         l.function_depth,
@@ -633,6 +718,24 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                         next.as_deref().map_or_else(|| "null".to_owned(), quote)
                     )
                 }
+                Reply::Found { entries } => {
+                    let found: Vec<String> = entries
+                        .iter()
+                        .map(|e| {
+                            format!(
+                                "{{\"index\":{},\"kind\":\"{}\",\"executable\":{},\"readable\":{}}}",
+                                e.index,
+                                e.kind.as_wire(),
+                                e.executable,
+                                e.readable
+                            )
+                        })
+                        .collect();
+                    format!(
+                        "{{\"key\":{key},\"reply\":\"found\",\"entries\":[{}]}}",
+                        found.join(",")
+                    )
+                }
                 Reply::Text(text) => format!(
                     "{{\"key\":{key},\"reply\":\"text\",\"text\":{}}}",
                     quote(text)
@@ -659,6 +762,7 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                     "{{\"key\":{key},\"reply\":\"refused\",\"status\":{status},\"message\":{}}}",
                     quote(message)
                 ),
+                Reply::TimedOut => format!("{{\"key\":{key},\"reply\":\"timed_out\"}}"),
             }
         })
         .collect();
@@ -894,6 +998,44 @@ pub fn decode_request(item: &Json) -> Option<(RequestKey, Request)> {
             program: parse_key(&text("program")?)?,
             data: item.get("data").map(Json::bytes).unwrap_or_default(),
             eof: flag("eof"),
+        },
+        "drop" => Request::Drop {
+            program: parse_key(&text("program")?)?,
+        },
+        "lookup" => Request::Lookup {
+            candidates: item
+                .get("candidates")
+                .map(Json::list)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|c| c.text().map(str::to_owned))
+                .collect(),
+            command: item.get("command").and_then(Json::text).map(str::to_owned),
+        },
+        "execute" => Request::Execute {
+            path: text("path")?,
+            args: item
+                .get("args")
+                .map(Json::list)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|a| a.text().map(str::to_owned))
+                .collect(),
+            cwd: text("cwd")?,
+            piped: flag("piped"),
+            env: item
+                .get("env")
+                .map(Json::list)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|pair| match pair.list() {
+                    [Json::Text(k), Json::Text(v)] => Some((k.clone(), v.clone())),
+                    _ => None,
+                })
+                .collect(),
+            interpreter: flag("interpreter"),
+            arg0: item.get("arg0").and_then(Json::text).map(str::to_owned),
+            timeout_ms: item.get("timeout_ms").and_then(Json::as_u64),
         },
         _ => return None,
     };

@@ -34,6 +34,7 @@ from ulid import ULID
 from tests.storage.database.test_session_changes import plan_as_sent, planted_sets
 from tests.support.commit_worlds import ALICE, EVE, attempts, clearing, drop_world, land, paths_under, row_at
 from tests.support.database_helpers import _fresh_url, _ReturningSession, _url, begin_as_writer, writer_engine
+from tests.support.floor_dialect import FLOOR_NAME
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import is_statistics_statement, recorded
 from tests.support.tokens import lawful_claims, sign, verifier
@@ -1138,11 +1139,11 @@ class TestTrashView:
                 assert set(error.data or {}) <= {"vfs.target"}, (target, error)
                 answers.append((error.kind, error.path))
         assert set(answers) == {(ErrorKind.not_found, "/.vfs/trash/ann")}, answers
-        # The owner sees her row at its trash path and the same ladder for a ghost beside it.
+        # The owner sees her row at its trash path, so the directory above it is there and a ghost is blamed on itself.
         shown = await storage.stat(path=Path("/.vfs/trash/ann/secret.md"), authority=ANN)
         assert shown.success is True and str(shown.rows[0].path) == "/.vfs/trash/ann/secret.md"
         ghost = await storage.stat(path=Path("/.vfs/trash/ann/nope.md"), authority=ANN)
-        assert ghost.errors[0].kind == ErrorKind.not_found and ghost.errors[0].path == "/.vfs/trash/ann"
+        assert ghost.errors[0].kind == ErrorKind.not_found and ghost.errors[0].path == "/.vfs/trash/ann/nope.md"
         await storage.close()
 
     async def test_a_hidden_directory_on_the_road_through_the_view_is_a_step_not_an_answer(self, tmp_path) -> None:
@@ -1394,6 +1395,60 @@ class TestScale:
         assert (await storage.delete(paths=paths[::2])).success is True
         # The misses ask the deleted side for their hint: one driven statement for 5,000 of them.
         assert await statements_for(paths) == live + 1
+        await storage.close()
+
+    @pytest.mark.parametrize("who", [None, ANN], ids=["system", "ann"])
+    async def test_a_trash_directory_seeks_the_deleted_rows_beneath_it(self, tmp_path, who: Authority | None) -> None:
+        # The question whether a path is above a deleted row, and the listing of its children, each read the range
+        # beneath the paths asked: planned from the other side they would walk every deleted row of the mount.
+        storage = DatabaseStorage(url=_url(tmp_path))
+        crowd = [Entry(path=Path(f"/crowd/f{i:04}.txt"), content="x") for i in range(500)]
+        files = [*crowd, Entry(path=Path("/d/e/f.txt"), content="x")]
+        assert (await storage.write(entries=files, parents=True)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="read", authority=Authority.system())).success is True
+        # Taken before the delete, as a host's are, the statistics count no deleted row and tie the two indexes of them.
+        await storage._host.settle_statistics()
+        assert (await storage.delete(paths=[Path("/crowd"), Path("/d/e/f.txt")])).success is True
+        await storage._host.settle_statistics()
+        statements: list[tuple[str, Any]] = []
+
+        def record(conn, cursor, statement, parameters, context, executemany) -> None:
+            statements.append((statement, parameters))
+
+        event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
+        try:
+            listed = await storage.ls(path=Path("/.vfs/trash/d"), authority=who)
+        finally:
+            event.remove(storage._host.engine.sync_engine, "before_cursor_execute", record)
+        assert [(str(row.path), row.kind) for row in listed.rows] == [("/.vfs/trash/d/e", "directory")]
+        beneath = [(sql, params) for sql, params in statements if "vfs_entries" in sql and "path >" in sql]
+        assert len(beneath) == 2
+        async with storage._host.engine.connect() as conn:
+            for sql, params in beneath:
+                plan = [row[-1] for row in (await conn.exec_driver_sql("EXPLAIN QUERY PLAN " + sql, params)).all()]
+                [seek] = [step for step in plan if step.startswith("SEARCH vfs_entries ")]
+                assert seek.endswith("(path>? AND path<?)") and "ix_vfs_entries_trashed_path" in seek, plan
+                # Which index wins a tie turns on the order they were made in, so each statement names its own.
+                assert "INDEXED BY ix_vfs_entries_trashed_path" in sql
+        await storage.close()
+
+    async def test_an_engine_that_takes_no_index_hint_lists_both_sides(self, tmp_path) -> None:
+        """Guards a hint only SQLite reads: the generic floor lists the live rows and the deleted ones without it."""
+        seed = DatabaseStorage(url=_url(tmp_path))
+        files = [Entry(path=Path(path), content="x") for path in ("/d/kept.txt", "/d/e/gone.txt")]
+        assert (await seed.write(entries=files, parents=True)).success is True
+        assert (await seed.delete(path=Path("/d/e/gone.txt"))).success is True
+        await seed.close()
+        storage = DatabaseStorage(url=_url(tmp_path).replace("sqlite+", f"{FLOOR_NAME}+", 1))
+        assert storage._host.profile.live_index_hint is None
+        children = {
+            "/d": ["/d/e", "/d/kept.txt"],
+            "/.vfs/trash/d": ["/.vfs/trash/d/e"],
+            "/.vfs/trash/d/e": ["/.vfs/trash/d/e/gone.txt"],
+        }
+        for directory, beneath in children.items():
+            listed = await storage.ls(path=Path(directory))
+            assert [str(row.path) for row in listed.rows] == beneath, listed.errors
         await storage.close()
 
     async def test_the_live_visible_read_seeks_an_index(self, tmp_path) -> None:
@@ -3140,7 +3195,7 @@ class TestSelectiveRestore:
 
         assert (await fs.delete("/d", authority=system)).success is True
         # Restore one file to a new path via trash path, leaving /d and /d/other.txt deleted.
-        moved = await fs.restore("/.vfs/trash/d/script.sh", to="/rescued/script.sh", parents=True, authority=system)
+        moved = await fs.restore("/trash/d/script.sh", to="/rescued/script.sh", parents=True, authority=system)
         assert moved.success is True and [str(r.path) for r in moved.rows] == ["/rescued/script.sh"]
         assert (await _rows(storage))["/rescued/script.sh"].id == orig_id
         entry = storage._host.tables.entry
@@ -3153,7 +3208,7 @@ class TestSelectiveRestore:
         assert owner_id == "ann"
         # Sibling and deleted parent stay in trash.
         assert (await fs.stat("/d/other.txt", authority=system)).success is False
-        assert (await fs.stat("/.vfs/trash/d/other.txt", authority=system)).success is True
+        assert (await fs.stat("/trash/d/other.txt", authority=system)).success is True
         # Content, version history, executable bit, owner, and edge all survived.
         st = (await fs.stat("/rescued/script.sh", authority=system)).rows[0]
         assert st.executable is True
@@ -3290,7 +3345,7 @@ class TestSelectiveRestore:
 
         # 1. to= with paths= is invalid; sub-mount trash destination is invalid; cross-mount to= is cross_mount.
         assert (await fs.restore(paths=["/d/f.txt"], to="/x.txt", authority=system)).errors[0].kind == ErrorKind.invalid
-        sub_trash = await fs.restore("/m/sub.txt", to="/m/.vfs/trash/x.txt", authority=system)
+        sub_trash = await fs.restore("/m/sub.txt", to="/trash/m/x.txt", authority=system)
         assert sub_trash.success is False and sub_trash.errors[0].kind == ErrorKind.invalid
         xdev = await fs.restore("/d/f.txt", to="/m/escaped.txt", authority=system)
         assert xdev.success is False and xdev.errors[0].kind == ErrorKind.cross_mount
@@ -3333,14 +3388,14 @@ class TestSelectiveRestore:
         ).success is True
         assert (await fs.set_posture("/secret_dir", "none", authority=system)).success is True
         assert (await fs.delete("/secret_dir", authority=system)).success is True
-        hidden = await fs.restore("/.vfs/trash/secret_dir/item.txt", authority=ANN)
+        hidden = await fs.restore("/trash/secret_dir/item.txt", authority=ANN)
         assert hidden.success is False and hidden.errors[0].kind == ErrorKind.not_found
         assert TRASHED_KEY not in (hidden.errors[0].data or {})
 
         # 8. if_vid and request_key work with to= and parents=True (different to=/parents= rejects same key).
-        tomb_vid = vid_in(await fs.stat("/.vfs/trash/d/f.txt", authority=system))
+        tomb_vid = vid_in(await fs.stat("/trash/d/f.txt", authority=system))
         first = await fs.restore(
-            "/.vfs/trash/d/f.txt",
+            "/trash/d/f.txt",
             to="/keyed/f.txt",
             parents=True,
             if_vid=tomb_vid,
@@ -3349,7 +3404,7 @@ class TestSelectiveRestore:
         )
         assert first.success is True and [str(r.path) for r in first.rows] == ["/keyed/f.txt"]
         replayed = await fs.restore(
-            "/.vfs/trash/d/f.txt",
+            "/trash/d/f.txt",
             to="/keyed/f.txt",
             parents=True,
             if_vid=tomb_vid,
@@ -3358,7 +3413,7 @@ class TestSelectiveRestore:
         )
         assert replayed.success is True and [e.kind for e in replayed.errors] == [ErrorKind.replayed]
         mismatch = await fs.restore(
-            "/.vfs/trash/d/f.txt",
+            "/trash/d/f.txt",
             to="/other/f.txt",
             parents=True,
             if_vid=tomb_vid,
@@ -3372,11 +3427,11 @@ class TestSelectiveRestore:
         assert (await fs.delete("/m/folder", authority=system)).success is True
         sub_hint = await fs.restore("/m/folder/x.txt", authority=system)
         assert sub_hint.success is False
-        assert "Restore /m/.vfs/trash/folder first, or pass parents=True." in sub_hint.to_str()
+        assert "Restore /trash/m/folder first, or pass parents=True." in sub_hint.to_str()
         assert (await fs.write(path="/gone_dir/x.txt", content="x", parents=True, authority=system)).success is True
         assert (await fs.delete("/gone_dir/x.txt", authority=system)).success is True
         assert (await fs.delete("/gone_dir", authority=system)).success is True
-        assert (await fs.destroy("/.vfs/trash/gone_dir", authority=system)).success is True
+        assert (await fs.destroy("/trash/gone_dir", authority=system)).success is True
         # Note: destroying /gone_dir also destroyed its set, while /gone_dir/x.txt had its own root — still in trash!
         destroyed_hint = await fs.restore("/gone_dir/x.txt", authority=system)
         assert destroyed_hint.success is False
@@ -3419,9 +3474,9 @@ class TestSelectiveRestore:
         assert direct_bad.success is False and direct_bad.errors[0].kind == ErrorKind.invalid
 
         # Non-system caller restoring a trashed member with missing visible deleted parent gets the trashed hint.
-        member_miss = await fs.restore("/.vfs/trash/d/a.txt", authority=ANN)
+        member_miss = await fs.restore("/trash/d/a.txt", authority=ANN)
         assert member_miss.success is False and member_miss.errors[0].kind == ErrorKind.not_found
-        assert "Restore /.vfs/trash/d first, or pass parents=True." in member_miss.to_str()
+        assert "Restore /trash/d first, or pass parents=True." in member_miss.to_str()
 
         # Batch restoring a deleted directory AND its member reports exists on the member (already restored in batch).
         batch_dup = await storage.restore(paths=[Path("/d"), Path("/d/a.txt")])
@@ -3511,10 +3566,8 @@ class TestSelectiveRestore:
             assert [(e.kind, e.path) for e in miss_anc.errors] == [(ErrorKind.not_found, "/no_dir")]
             miss_leaf = await fs.restore("/live_dir/missing.txt", to="/live.txt", authority=caller)
             assert [(e.kind, e.path) for e in miss_leaf.errors] == [(ErrorKind.not_found, "/live_dir/missing.txt")]
-            miss_trash = await fs.restore("/.vfs/trash/no_dir/missing.txt", to="/live.txt", authority=caller)
-            assert [(e.kind, e.path) for e in miss_trash.errors] == [
-                (ErrorKind.not_found, "/.vfs/trash/no_dir/missing.txt")
-            ]
+            miss_trash = await fs.restore("/trash/no_dir/missing.txt", to="/live.txt", authority=caller)
+            assert [(e.kind, e.path) for e in miss_trash.errors] == [(ErrorKind.not_found, "/trash/no_dir/missing.txt")]
 
         await fs.close()
 
@@ -3787,22 +3840,22 @@ class TestStoredTrashRetention:
         s = DatabaseStorage(url=url, trash_days=_Days(90))
         assert type(s._host.trash_days) is int and s._host.trash_days == 90
 
-        # set_trash_days() + close() + revive must not emit a spurious mismatch warning.
+        # set_trash_days() + close() + start must not emit a spurious mismatch warning.
         with caplog.at_level(logging.WARNING, logger="vfs.storage.backends.database.engine"):
             assert (await s.first_touch()).success is True
             assert (await s.set_trash_days(_Days(30))).success is True
             assert type(s._host.trash_days) is int and s._host.trash_days == 30
             await s.close()
-            assert (await s.stat(path=Path("/"))).success is True
+            assert (await s.first_touch()).success is True
         assert [r for r in caplog.records if "trash_days" in r.getMessage()] == []
 
-        # A mismatching storage warns at most once across close() + revive cycles.
+        # A mismatching storage warns at most once across close() + start cycles.
         caplog.clear()
         mismatch = DatabaseStorage(url=url, trash_days=0)
         with caplog.at_level(logging.WARNING, logger="vfs.storage.backends.database.engine"):
             assert (await mismatch.first_touch()).success is True
             await mismatch.close()
-            assert (await mismatch.stat(path=Path("/"))).success is True
+            assert (await mismatch.first_touch()).success is True
         mismatch_warnings = [r for r in caplog.records if "trash_days" in r.getMessage()]
         assert len(mismatch_warnings) == 1
         await mismatch.close()
@@ -3881,10 +3934,8 @@ class TestStoredTrashRetention:
         assert (await fs.move(src="/seed.txt", dest=root_1014)).errors[0].kind == ErrorKind.invalid
         assert (await fs.copy(src="/seed.txt", dest=root_1014)).errors[0].kind == ErrorKind.invalid
         assert (await fs.delete("/seed.txt")).success is True
-        assert (await fs.restore("/.vfs/trash/seed.txt", to=root_1014, parents=True)).errors[
-            0
-        ].kind == ErrorKind.invalid
-        assert (await fs.destroy("/.vfs/trash/seed.txt")).success is True
+        assert (await fs.restore("/trash/seed.txt", to=root_1014, parents=True)).errors[0].kind == ErrorKind.invalid
+        assert (await fs.destroy("/trash/seed.txt")).success is True
 
         # Direct DatabaseStorage write/mkdir/move/copy also cap stored paths at 1,013 bytes.
         direct_1014 = Path(root_1014)
@@ -3902,17 +3953,11 @@ class TestStoredTrashRetention:
         ].kind == ErrorKind.unaddressable
 
         # 2. Max-length 1,013-byte paths on both root and submount delete, hint, paginate, restore, and destroy cleanly.
-        for target, after_sibling, trash_root, expected_trash, expected_after in (
-            (root_1013, "/z_after.txt", TRASH_ROOT, TRASH_ROOT + root_1013, f"{TRASH_ROOT}/z_after.txt"),
-            (
-                sub_1013,
-                "/m/z_after.txt",
-                f"/m{TRASH_ROOT}",
-                f"/m{TRASH_ROOT}{sub_1013[len('/m') :]}",
-                f"/m{TRASH_ROOT}/z_after.txt",
-            ),
+        for target, after_sibling, trash_root, expected_trash, expected_after, middle in (
+            (root_1013, "/z_after.txt", "/trash", f"/trash{root_1013}", "/trash/z_after.txt", ("/trash/m",)),
+            (sub_1013, "/m/z_after.txt", "/trash/m", f"/trash{sub_1013}", "/trash/m/z_after.txt", ()),
         ):
-            assert len(expected_trash.encode()) == MAX_PATH_LENGTH
+            assert len(expected_trash.encode()) <= MAX_PATH_LENGTH
             assert (await fs.write(path=target, content="max", parents=True)).success is True
             assert (await fs.write(path=after_sibling, content="after")).success is True
             assert (await fs.delete(target)).success is True
@@ -3924,18 +3969,19 @@ class TestStoredTrashRetention:
             assert (missed.errors[0].data or {}).get("vfs.trash_path") == expected_trash
             assert Path(expected_trash) == expected_trash
 
-            # Paginate across the exact 1,024-byte trash entry and resume with its 1,024-byte continuation key.
-            page1 = await fs.ls(trash_root, limit=1)
-            assert page1.success is True
-            assert page1.paths == (expected_trash,)
-            assert page1.next_after == expected_trash
-            assert len(page1.next_after.encode()) == MAX_PATH_LENGTH
-            page2 = await fs.ls(trash_root, after=str(page1.next_after), limit=1)
-            assert page2.success is True
-            assert page2.paths == (expected_after,)
-            assert page2.next_after is None
+            # Paginate across the max-length trash entry and resume with its continuation key.
+            drained: list[str] = []
+            cursor: str | None = None
+            while True:
+                page = await fs.ls(trash_root, after=cursor, limit=1)
+                assert page.success is True
+                drained.extend(str(p) for p in page.paths)
+                if page.next_after is None:
+                    break
+                cursor = str(page.next_after)
+            assert tuple(drained) == (expected_trash, *middle, expected_after)
 
-            # Targeted restore and targeted destroy both accept the 1,024-byte trash address.
+            # Targeted restore and targeted destroy both accept the max-length trash address.
             restored = await fs.restore(expected_trash)
             assert restored.success is True
             assert (await fs.delete(target)).success is True
@@ -4004,12 +4050,12 @@ class TestStoredTrashRetention:
         # Moved restore under /submount honors the same global ceiling (including through policy admits).
         assert (await fs.delete("/submount/aaa", authority=Authority.system())).success is True
         policy_seen.clear()
-        restore_over = await fs.restore("/submount/.vfs/trash/aaa", to="/submount/cccc", authority=ANN)
+        restore_over = await fs.restore("/trash/submount/aaa", to="/submount/cccc", authority=ANN)
         assert restore_over.success is False
         assert restore_over.errors[0].kind == ErrorKind.unaddressable
         assert policy_seen == []  # refused by admits before consulting host policy
 
-        restore_ok = await fs.restore("/submount/.vfs/trash/aaa", to="/submount/ccc", authority=ANN)
+        restore_ok = await fs.restore("/trash/submount/aaa", to="/submount/ccc", authority=ANN)
         assert restore_ok.success is True
         assert policy_seen == ["RestoreStep"]
 
@@ -4133,18 +4179,18 @@ class TestStoredTrashRetention:
         assert direct_paged.success is True and direct_paged.paths == () and direct_paged.next_after is None
 
         # Router-level listing/paginating stamps source="/" and keeps siblings intact.
-        listed = await fs.ls(TRASH_ROOT)
+        listed = await fs.ls("/trash")
         assert listed.success is True
-        assert listed.paths == (f"{TRASH_ROOT}{sibling}",)
+        assert listed.paths == (f"/trash{sibling}", "/trash/locked")
         assert all(len(p.encode()) <= MAX_PATH_LENGTH for p in listed.paths)
         assert any(
             e.kind is ErrorKind.unaddressable and e.severity is Severity.warning and e.source == Path("/")
             for e in listed.errors
         )
 
-        paged_trash = await fs.ls(TRASH_ROOT, limit=1)
+        paged_trash = await fs.ls("/trash", limit=1)
         assert paged_trash.success is True
-        assert paged_trash.paths == ()
+        assert paged_trash.paths == ("/trash/locked",)
         assert paged_trash.next_after is None
         assert any(e.kind is ErrorKind.unaddressable and e.severity is Severity.warning for e in paged_trash.errors)
 

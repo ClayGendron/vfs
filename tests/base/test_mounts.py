@@ -25,7 +25,7 @@ from tests.support.base_doubles import (
     SpyCloseStorage,
     TransportFailStorage,
 )
-from vfs.authority import Authority
+from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import MountError
 from vfs.models import Change, EdgeRow, Entry, EntryRow, Node
@@ -33,10 +33,12 @@ from vfs.mounts import Mount, normalize_mount_path
 from vfs.paths import Path
 from vfs.permissions import read_only
 from vfs.results import ErrorKind, Grant, Grants, Graph, Membership, ResultError, Rows, Run, Severity, refused
+from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.sync import VirtualFileSystem
 
 if TYPE_CHECKING:
+    import pathlib
     from collections.abc import Awaitable, Callable, Iterator
 
 # ----------------------------------------------------------------------
@@ -683,18 +685,16 @@ async def test_a_destroy_reclaims_the_deleted_mount_directory() -> None:
     root = AsyncVirtualFileSystem(storage=InMemoryStorage(trash_days=0))
     await root.add_mount(RecorderStorage(), "/data")
     await root.remove_mount("/data")
-    deleted = (await root.ls("/.vfs/trash")).rows
-    assert [str(o.path) for o in deleted] == ["/.vfs/trash/data"]
+    deleted = (await root.ls("/trash")).rows
+    assert [str(o.path) for o in deleted] == ["/trash/data"]
     reclaimed = await root.destroy()
     assert reclaimed.success is True
-    assert [str(o.path) for o in reclaimed.rows] == ["/.vfs/trash/data"]
+    assert [str(o.path) for o in reclaimed.rows] == ["/trash/data"]
     assert (await root.stat("/data")).success is False
-    assert (await root.ls("/.vfs/trash")).rows == ()
+    assert (await root.ls("/trash")).rows == ()
 
 
 async def test_every_mutation_at_a_mounted_trash_view_address_is_invalid() -> None:
-    # The trash-grammar gate runs on the mount-local path: a storage never
-    # mounts at /, so only there can it see the view beneath the mount.
     # Every mutating verb but restore and destroy answers invalid at the path the caller sent,
     # before any storage is asked — never not_found at a path it never sent.
     storage = InMemoryStorage()
@@ -703,7 +703,7 @@ async def test_every_mutation_at_a_mounted_trash_view_address_is_invalid() -> No
     assert (await root.write(path="/m/d/f.md", content="one", parents=True)).success is True
     assert (await root.write(path="/m/live.md", content="live")).success is True
     assert (await root.delete(path="/m/d")).success is True
-    view = "/m/.vfs/trash"
+    view = "/trash/m"
     attempts = {
         "write": root.write(path=f"{view}/x.md", content="x"),
         "write entries": root.write(entries=[Entry(path=f"{view}/x.md", content="x")]),
@@ -737,7 +737,7 @@ async def test_every_mutation_at_a_mounted_trash_view_address_is_invalid() -> No
         (f"{view}/d/f.md", "destroyed"),
     ]
     assert (await root.destroy(path=view)).success is True
-    # An edge endpoint in the view is refused by the Edge model itself, before routing.
+    # An edge endpoint in the view is refused invalid before storage dispatch.
     edged = await root.mkedge(source=f"{view}/d/f.md", target="/m/live.md", edge_type="cites")
     assert edged.success is False and edged.errors[0].kind is ErrorKind.invalid
     # The mount-local meta root is reserved too, and the live row is untouched.
@@ -953,6 +953,63 @@ async def test_closed_router_answers_backend_unavailable_for_every_verb(call: An
     assert result.errors[0].message == "Backend unavailable: the filesystem is closed"
 
 
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda fs: fs.read("/a.txt"),
+        lambda fs: fs.stat("/a.txt"),
+        lambda fs: fs.glob("*.txt"),
+        lambda fs: fs.write(path="/b.txt", content="late"),
+    ],
+    ids=["read", "stat", "glob", "write"],
+)
+async def test_a_call_a_close_overtakes_in_its_storage_leaves_no_file_beside_the_database(
+    call: Any, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a storage that a call still running opens again, once the file system that owns it has closed it."""
+    storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/vfs.sqlite")
+    fs = AsyncVirtualFileSystem(storage=storage)
+    assert (await fs.write(path="/a.txt", content="x")).success is True
+    ready, past, closed = storage._host.ensure_ready, asyncio.Event(), asyncio.Event()
+
+    async def overtaken() -> ResultError | None:
+        refusal = await ready()
+        past.set()
+        await closed.wait()
+        return refusal
+
+    monkeypatch.setattr(storage._host, "ensure_ready", overtaken)
+    running = asyncio.ensure_future(call(fs))
+    await past.wait()
+    await fs.close()
+    closed.set()
+    result = await running
+    assert [error.message for error in result.errors] == ["Backend unavailable: the filesystem is closed"]
+    assert [entry.name for entry in tmp_path.iterdir()] == ["vfs.sqlite"]
+
+
+async def test_a_close_whose_timeout_a_transaction_outlasts_raises_and_leaves_nothing_open(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Guards a close that returns beside a running write as if all were closed, or one that waits with no bound."""
+    storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/vfs.sqlite")
+    fs = AsyncVirtualFileSystem(storage=storage, close_timeout=0.01)
+    inside, release = asyncio.Event(), asyncio.Event()
+
+    async def hold() -> None:
+        inside.set()
+        await release.wait()
+
+    with seams.installed("mutate:before-commit", hold):
+        running = asyncio.ensure_future(storage.write(entries=[Entry(path=Path("/a.txt"), content="x")]))
+        await inside.wait()
+        with pytest.raises(TimeoutError):
+            await fs.close()
+        release.set()
+        assert (await running).success is True
+    assert [entry.name for entry in tmp_path.iterdir()] == ["vfs.sqlite"]
+
+
 # ----------------------------------------------------------------------
 # the busy guard — EBUSY on a live mount point
 # ----------------------------------------------------------------------
@@ -1014,7 +1071,7 @@ async def test_shadow_filter_drops_ls_rows_beneath_a_deeper_mount() -> None:
     await root.add_mount(RecorderStorage(), "/a")
     result = await root.ls("/")
     assert "/a/ghost.txt" not in result.paths
-    assert result.paths == ("/a",)  # the row at the mount point is the mounted root, and it is the only one
+    assert result.paths == ("/a", "/dev", "/mcp", "/trash")
 
 
 async def test_shadow_filter_drops_tree_rows_beneath_a_deeper_mount() -> None:
@@ -1087,11 +1144,11 @@ async def test_exec_on_a_mount_above_a_deeper_mount_answers_what_the_storage_ran
 
 def test_capabilities_reflects_backend_declared_set() -> None:
     root = AsyncVirtualFileSystem(storage=ReadFamilyStorage())
-    assert root.capabilities() == frozenset({"read", "stat", "ls", "tree"})
+    assert root.capabilities() == frozenset({"read", "stat", "ls", "tree", "exec"})
 
 
 async def test_capabilities_is_the_union_across_mounts() -> None:
-    root = AsyncVirtualFileSystem()
+    root = AsyncVirtualFileSystem(deny_ops={"exec"})
     narrow = RecorderStorage(caps=frozenset({"read", "stat", "ls", "tree", "exec"}))
     await root.add_mount(narrow, "/tools", parents=True)
     assert "exec" in root.capabilities()
@@ -1099,10 +1156,10 @@ async def test_capabilities_is_the_union_across_mounts() -> None:
 
 async def test_capability_snapshot_is_taken_at_mount_time_not_live() -> None:
     storage = RecorderStorage(caps=frozenset({"read", "stat", "ls", "tree"}))
-    root = AsyncVirtualFileSystem()
+    root = AsyncVirtualFileSystem(storage=BindableStorage(caps=frozenset({"read", "stat", "ls", "tree", "mkdir"})))
     await root.add_mount(storage, "/m", parents=True)
-    storage._caps = frozenset({"read", "stat", "ls", "tree", "exec"})  # backend grows live
-    assert "exec" not in root.capabilities()  # router still sees the mount-time snapshot
+    storage._caps = frozenset({"read", "stat", "ls", "tree", "search"})  # backend grows live
+    assert "search" not in root.capabilities()  # router still sees the mount-time snapshot
 
 
 # ----------------------------------------------------------------------
@@ -1164,13 +1221,20 @@ async def test_tree_budgets_depth_across_mounted_regions() -> None:
 
     # A mount deeper than the listing goes is not asked at all.
     depth1 = await root.tree("/", max_depth=1)
-    assert set(depth1.paths) == {"/data"}
+    assert set(depth1.paths) == {"/bin", "/data", "/dev", "/mcp", "/trash"}
     assert child.calls == []
 
     # A mount exactly at the depth shows its own row, which one stat gives, and is not listed.
     head = ("stat", {"path": "/", "columns": None})
     depth2 = await root.tree("/", max_depth=2)
-    assert set(depth2.paths) == {"/data", "/data/a"}
+    assert {path for path in depth2.paths if not path.startswith("/bin/")} == {
+        "/bin",
+        "/data",
+        "/data/a",
+        "/dev",
+        "/mcp",
+        "/trash",
+    }
     assert child.calls == [head]
 
     child.calls.clear()
@@ -1321,3 +1385,73 @@ async def test_close_reraises_cancellation_from_a_storage_close() -> None:
     with pytest.raises(asyncio.CancelledError):
         await fs.close()
     assert fs._match_mount(Path("/m")) is None
+
+
+# ----------------------------------------------------------------------
+# Root layout: reserved root names and views listed at /
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "reserved"),
+    [
+        ("/bin", "bin"),
+        ("/bin/x", "bin"),
+        ("/dev", "dev"),
+        ("/home", "home"),
+        ("/mcp", "mcp"),
+        ("/proc", "proc"),
+        ("/trash", "trash"),
+    ],
+)
+async def test_add_mount_refuses_every_reserved_root_name_with_zero_statements(path: str, reserved: str) -> None:
+    """Mutant: drop the reserved-name check in add_mount, and a mount lands under a reserved root name."""
+    storage = RecorderStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    with pytest.raises(MountError) as refused_mount:
+        await fs.add_mount(InMemoryStorage(name="child"), path, parents=True, authority=Authority.system())
+    assert refused_mount.value.result is not None
+    [error] = refused_mount.value.result.errors
+    assert error.kind is ErrorKind.invalid
+    assert error.path == Path(path)
+    assert reserved in str(refused_mount.value)
+    assert storage.calls == []
+    assert [mount.path for mount in fs.mounts()] == [Path("/")]
+    await fs.close()
+
+
+async def test_add_mount_admits_reserved_name_inside_a_mount() -> None:
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mount(InMemoryStorage(), "/data", authority=Authority.system())
+    await fs.add_mount(InMemoryStorage(), "/data/bin", parents=True, authority=Authority.system())
+    assert Path("/data/bin") in [mount.path for mount in fs.mounts()]
+    await fs.close()
+
+
+async def test_ls_root_lists_views_mounts_and_session_tmp() -> None:
+    """Mutant: omit views from ls / or show /tmp outside a session, and the root listing drifts."""
+    fs = AsyncVirtualFileSystem()
+    system = Authority.system()
+    ann = Authority.of(Principal("ann"))
+    await fs.add_mount(InMemoryStorage(), "/data", authority=system)
+
+    listed = await fs.ls("/", authority=system)
+    assert listed.success
+    assert listed.paths == ("/bin", "/data", "/dev", "/home", "/mcp", "/trash")
+    assert all(row.kind == "directory" for row in listed.rows)
+    assert (await fs.stat("/proc", authority=system)).errors[0].kind is ErrorKind.not_found
+
+    session = await fs.session("s1", principal="ann")
+    assert (await fs.ls("/", authority=system)).paths == ("/bin", "/data", "/dev", "/home", "/mcp", "/tmp", "/trash")
+    assert (await fs.ls("/", authority=ann)).paths == ("/bin", "/data", "/dev", "/home", "/mcp", "/trash")
+    assert (await session.ls("/")).paths == ("/bin", "/data", "/dev", "/home", "/mcp", "/tmp", "/trash")
+    await fs.close()
+
+
+@pytest.mark.parametrize("path", ["/bin", "/bin/x"])
+async def test_no_storage_is_mounted_at_bin(path: str) -> None:
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    with pytest.raises(MountError, match="bin"):
+        await fs.add_mount(InMemoryStorage(name="child"), path, parents=True, authority=Authority.system())
+    assert [mount.path for mount in fs.mounts()] == [Path("/")]
+    await fs.close()

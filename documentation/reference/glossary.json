@@ -20,6 +20,26 @@
     "types": []
   },
   {
+    "term": "Connected server",
+    "summary": "An external MCP server attached under /mcp/<name> by add_mcp, served from an immutable snapshot according to the caller's rung.",
+    "types": []
+  },
+  {
+    "term": "Context",
+    "summary": "The per-call handle handed to a host tool, carrying the file system's verbs as the tool's caller with relative paths resolved from cwd.",
+    "types": ["ToolContext", "AsyncToolContext"]
+  },
+  {
+    "term": "Credential",
+    "summary": "The secret a connected server asks of whoever calls it, with the one header it is sent in.",
+    "types": ["Credential"]
+  },
+  {
+    "term": "Credential store",
+    "summary": "A host's own object whose coroutine get answers the credential for one caller on one connected server.",
+    "types": ["CredentialStore", "CredentialRequest"]
+  },
+  {
     "term": "Deleted row",
     "summary": "A file or directory that was deleted and is kept, so it can be restored, while its name is free at once.",
     "types": []
@@ -55,6 +75,11 @@
     "types": ["GrepHit", "SearchHit"]
   },
   {
+    "term": "Home",
+    "summary": "The directory beneath /home where a caller with exactly one subject may always write, and others see only what it shares.",
+    "types": ["paths.home_path"]
+  },
+  {
     "term": "Interrupt",
     "summary": "A question a stopped job asks its caller to answer, with a message, the form of the answer, and a preview of the change.",
     "types": []
@@ -68,6 +93,16 @@
     "term": "Kernel",
     "summary": "The object that holds the file tree, checks every call and sends it to the storage that holds the path.",
     "types": ["AsyncVirtualFileSystem"]
+  },
+  {
+    "term": "Manifest",
+    "summary": "A file named SKILL.md whose YAML frontmatter holds a skill's name and description, and then its instructions.",
+    "types": ["skills.manifest_head", "skills.manifest_faults"]
+  },
+  {
+    "term": "Manual",
+    "summary": "The UTF-8 text a tool's path under /bin reads as: its docstring, its argument rows, and its JSON schemas, built once on registration.",
+    "types": []
   },
   {
     "term": "Mount",
@@ -85,6 +120,11 @@
     "types": []
   },
   {
+    "term": "Per-caller server",
+    "summary": "A connected server registered with a credential store, holding one connection for each caller.",
+    "types": []
+  },
+  {
     "term": "Policy",
     "summary": "A host async function that sees each matching step before it runs and allows it, denies it, or asks its caller.",
     "types": ["Policy", "Decision"]
@@ -92,6 +132,11 @@
   {
     "term": "Request key",
     "summary": "A caller-chosen name for one mutating call so a resend replays the committed answer instead of applying the change twice.",
+    "types": []
+  },
+  {
+    "term": "Reserved name",
+    "summary": "One of the seven Unix names kept at the root of a file tree (bin, dev, home, mcp, proc, tmp, trash); ordinary inside a mount.",
     "types": []
   },
   {
@@ -120,6 +165,11 @@
     "types": []
   },
   {
+    "term": "Skill",
+    "summary": "A directory that holds a well-formed SKILL.md whose name is the directory's own name, stored anywhere.",
+    "types": ["skills.Skill"]
+  },
+  {
     "term": "Stamp",
     "summary": "A note a session keeps that the agent was shown one file, and at which version.",
     "types": []
@@ -135,8 +185,18 @@
     "types": ["StorageBackend"]
   },
   {
+    "term": "Token audience",
+    "summary": "The service a token names as the one it is for: a connected server's resource.",
+    "types": []
+  },
+  {
+    "term": "Tool",
+    "summary": "A host-written Python function marked with @tool and registered on a file system, served under /bin by the caller's access level.",
+    "types": ["Tool"]
+  },
+  {
     "term": "Trash",
-    "summary": "The view at /.vfs/trash that lists the newest deleted row at each path, where each can be read and restored.",
+    "summary": "The unified view at /trash that lists deleted rows from every mount by their whole path, kept in the storage that held each row.",
     "types": []
   },
   {
@@ -153,5 +213,10 @@
     "term": "Vid",
     "summary": "A short code, named for version and id, that stands for one file at one version, so a change can require it.",
     "types": ["Vid"]
+  },
+  {
+    "term": "View",
+    "summary": "A reserved root name (dev, mcp, proc, trash) answered directly by the kernel and stored in no storage.",
+    "types": []
   }
 ]

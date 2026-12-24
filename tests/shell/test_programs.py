@@ -759,6 +759,7 @@ async def test_each_program_resolved_by_the_host_is_listed_for_the_machine() -> 
         "mkedge",
         "rmedge",
         "versions",
+        "skills",
     }
     assert not set(programs_module.PROGRAMS) & set(host_module.library_programs())
 
@@ -790,6 +791,7 @@ async def test_a_served_grep_leaves_out_a_file_the_caller_may_list_but_not_read(
     ok(await fs.write(path="/s/open.txt", content="alpha open\n", parents=True, authority=SYSTEM))
     ok(await fs.write(path="/s/secret.txt", content="alpha secret\n", authority=SYSTEM))
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    ok(await fs.set_posture("/bin", "read", authority=SYSTEM))
     ok(await fs.grant("/s", "agent", "list", authority=SYSTEM))
     ok(await fs.grant("/s/open.txt", "agent", "read", authority=SYSTEM))
     served = await run_line(fs, "grep -r alpha /s", AGENT, cwd="/", env=ENVIRONMENT)
@@ -840,6 +842,7 @@ async def test_a_verb_answer_cut_short_prints_what_it_holds_and_says_so(
 async def test_grants_of_a_path_the_caller_cannot_see_reads_as_its_unix_error() -> None:
     fs = await _graph()
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    ok(await fs.set_posture("/bin", "read", authority=SYSTEM))
     result = await fs.cli("grants /g/a.md; echo $?", authority=Authority.of(Principal("grace")))
     await fs.close()
     assert (result.stdout, result.stderr) == ("1\n", "grants: /g/a.md: No such file or directory\n")
@@ -921,7 +924,7 @@ UNREAD = "standard input was not read; add --files-from=- to read paths from it\
         ("search -n 5 token /d | traverse inbound --files-from=-", "/d/b.md\n/d/sub/c.md\n/d/a.md\n"),
         ("search refund /d | grep -n '30 days' --files-from=-", "/d/a.md:2:30 days\n"),
         (
-            "{ search -n 3 policy; search -n 3 expiry; } | traverse meet --files-from=-",
+            "{ search -n 3 policy /d; search -n 3 expiry /d; } | traverse meet --files-from=-",
             "/d/a.md\n/d/sub/c.md\n/d/b.md\n",
         ),
         ("glob -t d sub | grep -l refund --files-from=-", "/d/sub/c.md\n"),
@@ -1401,6 +1404,7 @@ async def test_a_refusal_names_the_list_as_the_line_wrote_it_and_a_hidden_direct
     ok(await fs.write(path="/secret/list", content="/d\n", parents=True, authority=SYSTEM))
     ok(await fs.write(path="/secret/s.md", content="refund\n", authority=SYSTEM))
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    ok(await fs.set_posture("/bin", "read", authority=SYSTEM))
     ok(await fs.grant("/d", "agent", "read", authority=SYSTEM))
     absent = "No such file or directory\n"
     for name, words in (("glob", "'*'"), ("search", "refund"), ("traverse", "inbound"), ("grep", "-l refund")):
@@ -1546,3 +1550,11 @@ async def test_cli_mkedge_stamps_provenance_from_caller_authority(
         assert any(row["provenance"] == expected for row in rows)
     finally:
         await fs.close()
+
+
+async def test_a_lines_search_prints_a_tool() -> None:
+    fs = AsyncVirtualFileSystem(tool_vectors=False)
+    result = await run_line(fs, 'search -n 3 "count words lines bytes"', AGENT, cwd="/", env=ENVIRONMENT)
+    assert result.exit_code == 0
+    assert "/bin/wc" in result.stdout.splitlines()
+    await fs.close()

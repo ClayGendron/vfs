@@ -20,7 +20,7 @@ import secrets
 from typing import TYPE_CHECKING, Final
 
 from vfs.exceptions import ValidationError, VFSError, exception_for_kind
-from vfs.paths import AGENTS_ROOT, MAX_SEGMENT_LENGTH, METADATA_ROOT, normalize_path, validate_segment
+from vfs.paths import MAX_SEGMENT_LENGTH, METADATA_ROOT, normalize_path, validate_segment
 from vfs.results import ErrorKind, Outcome, ResultError, classified
 
 if TYPE_CHECKING:
@@ -29,10 +29,9 @@ if TYPE_CHECKING:
 SESSION_ID_MAX_BYTES: Final = MAX_SEGMENT_LENGTH
 """The longest session id, in UTF-8 bytes, which is the longest segment of a path."""
 
-# A storage mounted at /tmp reads /tmp/.vfs and /tmp/.agents as its own reserved roots.
+# ``.vfs`` is refused as a segment a caller writes everywhere else, so a session's folder is never named by it.
 _RESERVED_IDS: Final[dict[str, str]] = {
     METADATA_ROOT.lstrip("/"): "the name of a mount's reserved tree",
-    AGENTS_ROOT.lstrip("/"): "the name of a mount's tools and skills",
 }
 _MADE_ID_PREFIX: Final = "ses_"
 _TOKEN_BYTES: Final = 16
@@ -49,7 +48,7 @@ def check_session_id(id: object, *, op: str = "session") -> str:
     A lawful id is one segment of a vfs path, written as a path keeps it, of at most
     :data:`SESSION_ID_MAX_BYTES` bytes in UTF-8. It is not empty or blank. It holds no ``/``, NUL,
     control character or lone surrogate, and none of the format and bidi characters a path refuses.
-    It is not ``.``, ``..``, ``.vfs`` or ``.agents``. It is in NFC and has no space at either end,
+    It is not ``.``, ``..`` or ``.vfs``. It is in NFC and has no space at either end,
     because an id that normalisation would change is refused rather than changed. So the folder
     ``/tmp/<owner>/<id>`` is exactly the folder of that id.
 

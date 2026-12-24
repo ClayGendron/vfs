@@ -83,6 +83,23 @@ _VERB_CEILINGS: Final[ContextVar[VerbCeilings | None]] = ContextVar("vfs_verb_ce
 _READ_BUDGET: Final[ContextVar[ReadBudget | None]] = ContextVar("vfs_read_budget", default=None)
 _STORED_PATH_BUDGET: Final[ContextVar[int | None]] = ContextVar("vfs_stored_path_budget", default=None)
 _INTERNAL_READ: Final[ContextVar[bool]] = ContextVar("vfs_internal_read", default=False)
+_EXEC_DEPTH: Final[ContextVar[int]] = ContextVar("vfs_exec_depth", default=0)
+
+
+def current_exec_depth() -> int:
+    """Return the active nesting depth of ``exec`` calls (tools and scripts), ``0`` outside ``exec``."""
+    return _EXEC_DEPTH.get()
+
+
+@contextmanager
+def exec_depth() -> Generator[int]:
+    """Increment the active ``exec`` nesting depth by one for the duration of this block."""
+    depth = _EXEC_DEPTH.get() + 1
+    token = _EXEC_DEPTH.set(depth)
+    try:
+        yield depth
+    finally:
+        _EXEC_DEPTH.reset(token)
 
 
 def current_row_ceiling() -> int | None:
@@ -166,6 +183,22 @@ def verb_ceilings(
         _VERB_CEILINGS.reset(token)
 
 
+@contextmanager
+def no_reply_ceilings() -> Generator[None]:
+    """Lift the ambient row ceiling and every verb ceiling for the duration of this block.
+
+    A door that sends a verb's answer as its reply bounds the verb by them. A tool's
+    own calls answer the tool and are no reply, so the context a tool runs in is made
+    under this block, and only what the tool returns is cut for the door.
+    """
+    rows, verbs = _ROW_CEILING.set(None), _VERB_CEILINGS.set(None)
+    try:
+        yield
+    finally:
+        _VERB_CEILINGS.reset(verbs)
+        _ROW_CEILING.reset(rows)
+
+
 def current_read_budget() -> ReadBudget | None:
     """Return the active shared byte ledger for an in-flight batch ``read``, or ``None``."""
     return _READ_BUDGET.get()
@@ -242,6 +275,12 @@ class Stopwatch:
     def elapsed_ns(self) -> int:
         """Whole nanoseconds elapsed since :meth:`start`, never negative."""
         return max(0, round((monotonic() - self.started) * 1_000_000_000))
+
+
+def clock_millis() -> int:
+    """This module's monotonic clock in whole milliseconds, from no fixed start: two readings measure
+    what ran between them, as a shell's ``timeout`` measures each call it starts."""
+    return int(monotonic() * 1000)
 
 
 # ---------------------------------------------------------------------------

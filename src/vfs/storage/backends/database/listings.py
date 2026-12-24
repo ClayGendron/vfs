@@ -22,26 +22,26 @@ SELECTs; none begins or commits.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, column, func, or_, select, values
 
 from vfs.deadline import WALL_TIME_BUDGET, Deadline, current_row_ceiling
 from vfs.models import EntryRow
-from vfs.models.rows import LIVE_CHILDREN_INDEX, LIVE_PATH_INDEX
+from vfs.models.rows import LIVE_CHILDREN_INDEX, LIVE_PATH_INDEX, TRASHED_PATH_INDEX
 from vfs.offload import wall_truncation
 from vfs.paths import METADATA_ROOT, TRASH_ROOT, Path, address_of, trash_path_of
 from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused
 from vfs.storage.backends.database.descent import (
     descendant_filter,
     liveness_filters,
-    reported_path,
     rows_by_path,
     tombstoned_roots,
 )
-from vfs.storage.backends.database.dialects import arms_within, chunked
+from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.keyset import LISTING_FILL_CEILING, filled, keyed, seek, stored_order
 from vfs.storage.backends.database.membership import membership
+from vfs.storage.backends.database.ranges import pinned, pinned_join
 from vfs.storage.backends.database.reads import (
     effective_columns,
     entry_columns,
@@ -51,7 +51,7 @@ from vfs.storage.backends.database.reads import (
     road_observation,
     screen,
 )
-from vfs.storage.backends.database.rights import RIGHTS_FIELDS
+from vfs.storage.backends.database.rights import DELETED_TEST_BINDS, RIGHTS_FIELDS, deleted_shown
 from vfs.storage.backends.database.roads import ROAD, children_with_roads
 
 if TYPE_CHECKING:
@@ -70,9 +70,6 @@ if TYPE_CHECKING:
 
     # The statement of one stream, read strictly after a path and at most a batch of rows.
     Build = Callable[[str | None, int | None], Select[Any]]
-
-# The binds of one directory's range one level down: its two bounds and its depth.
-_LEVEL_BINDS: Final = 3
 
 # ---------------------------------------------------------------------------
 # ls
@@ -123,12 +120,15 @@ async def ls_rows(
     )
     shown, road, missing = await screen(session, tables, profile, membership_budget, targets, found, view)
     directories = [t for t in targets if t in road or ((f := shown.get(t)) is not None and f["kind"] == "directory")]
+    live = [t for t in directories if not address_of(str(t)).trashed]
+    buried = [address.stored for t in directories if (address := address_of(str(t))).trashed]
+    deleted: dict[str, list[EntryRow]] = {}
     children, capped, walled = await _children_by_parent(
         session,
         tables.entry,
         profile,
         membership_budget,
-        directories,
+        live,
         found.by_target,
         fetched,
         view=view,
@@ -136,6 +136,12 @@ async def ls_rows(
         row_limit=cap,
         deadline=deadline,
     )
+    if buried:
+        most = None if cap is None else cap + 1
+        deleted, late = await _trash_children(
+            session, tables.entry, profile, membership_budget, buried, fetched, view, mint, deadline, limit=most
+        )
+        walled = walled or late
     roots: list[EntryRow] | None = None
     rows: list[EntryRow] = []
     errors: list[ResultError] = []
@@ -154,6 +160,8 @@ async def ls_rows(
             errors.append(missing[target])
         elif mapping is not None and mapping["kind"] != "directory":
             rows.append(observe_for(view, mapping, fetched, mint))
+        elif (address := address_of(str(target))).trashed:
+            rows.extend(deleted.get(address.stored, ()))
         else:
             listed = list(children.get(found.by_target[target]["entry_id"], ()))
             if target == METADATA_ROOT:
@@ -201,7 +209,8 @@ async def tree_rows(
     at ``list`` (once per clause, merged), every row still passes the
     view — bare where the caller holds only ``list`` — and each named
     row's hidden ancestors inside the tree show as bare names, the road
-    down to it.
+    down to it. In the trash the same holds with no view, since a path
+    above a deleted row need never have been deleted itself.
 
     With ``after`` or ``limit`` the call lists one page: the rows
     strictly after the key, which lies beneath *path*, and ``next_after``
@@ -233,15 +242,14 @@ async def tree_rows(
         stmt = _subtree(tables.entry, profile, address, wanted, max_depth)
         if position is None and batch is None:
             return stmt
-        return _pinned(
-            _ranged(stmt, tables.entry, address, position, batch), tables.entry, profile, address, LIVE_PATH_INDEX
-        )
+        ranged = _ranged(stmt, tables.entry, address, position, batch)
+        return ranged if address.trashed else pinned(ranged, tables.entry, profile, LIVE_PATH_INDEX)
 
     if after is not None or limit is not None:
         page = _TreePage(session, tables.entry, profile, membership_budget, fetched, view, address, mint)
         return await page.read(subtree, after, limit)
     stmt = subtree(None, None)
-    if view is None:
+    if view is None and not address.trashed:
         rows = [observe(mapping, fetched, mint) for mapping in (await session.execute(stmt)).mappings()]
         return Rows[EntryRow](ops=("tree",), rows=rows)
     visible = await _visible_rows(session, stmt, view, address.stored)
@@ -291,11 +299,19 @@ async def _ls_page(
         return refused("ls", missing[target])
     elif mapping is not None and mapping["kind"] != "directory":
         rows, key = keyed([observe_for(view, mapping, fetched, mint)], None, after=after, limit=limit)
+    elif (address := address_of(str(target))).trashed:
+        position = None if after is None else stored_order(after)
+        most = None if limit is None else limit + 1
+        never = Deadline.never()
+        parents = [address.stored]
+        deleted, _ = await _trash_children(
+            session, entry, profile, membership_budget, parents, fetched, view, mint, never, after=position, limit=most
+        )
+        rows, key = keyed(deleted.get(address.stored, ()), None, after=after, limit=limit)
     else:
-        address = address_of(str(target))
         parent = found.by_target[str(target)]["entry_id"]
         children = _children_page(session, entry, profile, parent, address, wanted, view)
-        emit = _children_shown(session, view, fetched, mint, trashed=address.trashed)
+        emit = _children_shown(session, view, fetched, mint)
         found_rows = await filled([children], emit, after=after, limit=limit)
         extras = [road_observation(TRASH_ROOT)] if target == METADATA_ROOT else []
         rows, key = keyed([*found_rows.rows, *extras], found_rows.frontier, after=after, limit=limit)
@@ -316,47 +332,38 @@ def _children_page(
     The key's last segment is the bound, because siblings sort by name as
     they sort by path, so one index serves the equality, the bound and the
     order. Its binds are the parent, the bound, the two meta-exclusion
-    literals and the limit, whatever the directory holds. A directory of
-    the trash view lists the deleted rows one level beneath its stored
-    path, by path, since a deleted row's ``parent_id`` is a record of
-    where it was deleted; that page reads the deleted rows in its range.
-    Where *view* settles a listing's roads in the read of the children
-    (:meth:`Visibility.listing_read`), a live page is that statement
-    and each row carries its verdict.
+    literals and the limit, whatever the directory holds. Where *view*
+    settles a listing's roads in the read of the children
+    (:meth:`Visibility.listing_read`), a page is that statement and each
+    row carries its verdict.
     """
-    read = None if view is None or address.trashed else view.listing_read(address.stored)
+    read = None if view is None else view.listing_read(address.stored)
 
     async def fetch(position: str | None, batch: int | None) -> Sequence[RowMapping]:
-        sided = liveness_filters(entry, profile, include_meta=address.meta, trashed=address.trashed)
+        sided = liveness_filters(entry, profile, include_meta=address.meta)
         last = None if position is None else position.rsplit("/", 1)[1]
         if read is not None:
             columns = entry_columns(entry, wanted)
             judged = children_with_roads(entry, read, parent, address.stored, columns, sided, after=last, limit=batch)
             return (await session.execute(judged)).mappings().all()
-        if address.trashed:
-            stmt = select(*entry_columns(entry, wanted)).where(_one_level(entry, address.stored), *sided)
-            stmt = _ranged(stmt.order_by(entry.c.path), entry, address, position, None)
-        else:
-            stmt = select(*entry_columns(entry, wanted)).where(entry.c.parent_id == parent, *sided)
-            if last is not None:
-                stmt = stmt.where(entry.c.name > last)
-            stmt = _pinned(stmt.order_by(entry.c.name), entry, profile, address, LIVE_CHILDREN_INDEX)
+        stmt = select(*entry_columns(entry, wanted)).where(entry.c.parent_id == parent, *sided)
+        if last is not None:
+            stmt = stmt.where(entry.c.name > last)
+        stmt = pinned(stmt.order_by(entry.c.name), entry, profile, LIVE_CHILDREN_INDEX)
         return (await session.execute(stmt if batch is None else stmt.limit(batch))).mappings().all()
 
     return fetch
 
 
-def _children_shown(
-    session: AsyncSession, view: Visibility | None, fetched: frozenset[str], mint: VidMint, *, trashed: bool
-) -> Emit:
+def _children_shown(session: AsyncSession, view: Visibility | None, fetched: frozenset[str], mint: VidMint) -> Emit:
     """The children a caller is shown from one fetched batch, as :func:`_children_by_parent` shows them."""
 
     async def emit(mappings: Sequence[RowMapping]) -> list[EntryRow]:
         if view is None:
             return [observe(mapping, fetched, mint) for mapping in mappings]
-        road = await _roads_among(session, view, mappings, trashed=trashed)
+        road = await _roads_among(session, view, mappings)
         return [
-            observe_for(view, m, fetched, mint) if view.shows(m) else road_observation(reported_path(m))
+            observe_for(view, m, fetched, mint) if view.shows(m) else road_observation(m["path"])
             for m in mappings
             if view.shows(m) or m["path"] in road
         ]
@@ -377,7 +384,7 @@ class _TreePage(NamedTuple):
     mint: VidMint
 
     async def read(self, subtree: Build, after: Path | None, limit: int | None) -> Rows[EntryRow]:
-        """One page of the subtree: its rows after the key, and under a view the road directories in its range.
+        """One page of the subtree: its rows after the key, and under a view or in the trash the roads in its range.
 
         A hidden directory shows on the page that holds its own path. It is
         the ancestor of a shown row in hand, or it holds no row in hand and
@@ -391,7 +398,7 @@ class _TreePage(NamedTuple):
         streams = _narrowed(self.session, subtree, view, stored)
         found = await filled(streams, _shown_by(view, self.fetched, self.mint), after=after, limit=limit)
         rows, key = keyed(found.rows, found.frontier, after=after, limit=limit)
-        if view is None:
+        if view is None and not trashed:
             return Rows[EntryRow](ops=("tree",), rows=rows, next_after=key)
         since = None if after is None else stored_order(after)
         have = {stored_order(row.path) for row in found.rows}
@@ -419,22 +426,21 @@ class _TreePage(NamedTuple):
     async def _roads_among(self, subtree: Build, candidates: list[str]) -> set[str]:
         """The candidates the whole ``tree`` shows as road directories: each holds a row of the subtree shown here.
 
-        One bounded fetch finds the candidates stored as directories on the
-        root's side of the tombstone. Each of those then reads the subtree's
-        own statement within its range, through the view, until one row is
-        shown or none is left: the rule the whole listing applies, an
-        ancestor of a row it returns, and no wider one.
+        On the live side one bounded fetch finds the candidates stored as
+        directories; in the trash every candidate may be one. Each then reads
+        the subtree's own statement within its range, through the view, until
+        one row is shown or none is left: the rule the whole listing applies,
+        an ancestor of a row it returns, and no wider one.
         """
-        entry, view = self.entry, self.view
-        assert view is not None
-        columns = [entry.c.path, entry.c.kind, entry.c.deleted_at]
-        side = "newest_deleted" if self.address.trashed else "live"
-        found = await rows_by_path(
-            self.session, entry, candidates, columns, self.profile, self.membership_budget, side=side
-        )
-        doors = [p for p, row in found.items() if row["kind"] == "directory"]
+        entry, view, trashed = self.entry, self.view, self.address.trashed
+        doors = candidates
+        if not trashed:
+            columns = [entry.c.path, entry.c.kind, entry.c.deleted_at]
+            found = await rows_by_path(
+                self.session, entry, candidates, columns, self.profile, self.membership_budget, side="live"
+            )
+            doors = [p for p, row in found.items() if row["kind"] == "directory"]
         roads: set[str] = set()
-        trashed = self.address.trashed
         for door in doors:
 
             def beneath(position: str | None, batch: int | None, door: str = door) -> Select[Any]:
@@ -492,17 +498,6 @@ def _ranged(stmt: Select[Any], entry: Table, address: Address, position: str | N
     return stmt if batch is None else stmt.limit(batch)
 
 
-def _pinned(stmt: Select[Any], entry: Table, profile: DialectProfile, address: Address, index: str) -> Select[Any]:
-    """``stmt`` held to ``index``, a partial index over the live rows, where the profile declares a hint for it.
-
-    Only a live page carries the pin: the index holds no tombstone, so a
-    trash-view page could not be served by it.
-    """
-    if profile.live_index_hint is None or address.trashed:
-        return stmt
-    return stmt.with_hint(entry, profile.live_index_hint.format(index=index), profile.name)
-
-
 def _after(stmt: Select[Any], entry: Table, position: str | None, batch: int | None) -> Select[Any]:
     """``stmt``, a statement of the deleted side, read strictly after ``position``, at most ``batch`` rows."""
     stmt = stmt if position is None else stmt.where(seek(entry.c.path, position, trashed=True))
@@ -552,19 +547,9 @@ def _children_chunk_statement(
     chunk: Sequence[str],
     sided: Sequence[ColumnElement[bool]],
     *,
-    trashed: bool,
-    paged: bool,
     after: tuple[str, Any] | None,
 ) -> Select[Any]:
     """One chunked children query for *chunk* of parents, optionally resuming strictly past *after*."""
-    if trashed:
-        where = or_(*(_one_level(entry, stored) for stored in chunk))
-        cols = (entry.c.id, *entry_columns(entry, wanted)) if paged else entry_columns(entry, wanted)
-        stmt = select(*cols).where(where, *sided)
-        if after is not None:
-            last_path, last_id = after
-            stmt = stmt.where(and_(entry.c.path >= last_path, or_(entry.c.path > last_path, entry.c.id > last_id)))
-        return stmt.order_by(entry.c.path, entry.c.id) if paged else stmt.order_by(entry.c.path)
     stmt = select(entry.c.parent_id, *entry_columns(entry, wanted)).where(
         membership(entry.c.parent_id, chunk, profile), *sided
     )
@@ -582,30 +567,20 @@ def _children_chunk_statement(
 async def _admit_children_batch(
     session: AsyncSession,
     raw_rows: Sequence[RowMapping],
-    parents: dict[str, str],
     fetched: frozenset[str],
     view: Visibility | None,
     mint: VidMint,
-    *,
-    trashed: bool,
 ) -> list[tuple[str, EntryRow]]:
     """Filter one fetched batch of child rows through *view* (preserving road directories) in row order."""
     if view is None:
-        return [
-            (
-                parents[(m["path"].rsplit("/", 1)[0] or "/") if trashed else m["parent_id"]],
-                observe(m, fetched, mint),
-            )
-            for m in raw_rows
-        ]
-    road = await _roads_among(session, view, raw_rows, trashed=trashed)
+        return [(m["parent_id"], observe(m, fetched, mint)) for m in raw_rows]
+    road = await _roads_among(session, view, raw_rows)
     emitted: list[tuple[str, EntryRow]] = []
     for mapping in raw_rows:
-        parent_id = parents[(mapping["path"].rsplit("/", 1)[0] or "/") if trashed else mapping["parent_id"]]
         if view.shows(mapping):
-            emitted.append((parent_id, observe_for(view, mapping, fetched, mint)))
+            emitted.append((mapping["parent_id"], observe_for(view, mapping, fetched, mint)))
         elif mapping["path"] in road:
-            emitted.append((parent_id, road_observation(reported_path(mapping))))
+            emitted.append((mapping["parent_id"], road_observation(mapping["path"])))
     return emitted
 
 
@@ -623,44 +598,40 @@ async def _children_by_parent(
     row_limit: int | None = None,
     deadline: Deadline,
 ) -> tuple[dict[str, list[EntryRow]], bool, bool]:
-    """Chunked ``parent_id IN`` children selects, regrouped per parent.
+    """Chunked ``parent_id IN`` children selects of live directories, regrouped per parent.
 
-    One scope per liveness class: meta-addressed targets see meta rows,
-    and trash-view targets see the deleted rows one level beneath the
-    stored path of the directory beneath the head, by path, in chunks of
-    path ranges, since a deleted row's ``parent_id`` is only a record. Chunks partition parents, so each
-    parent's children arrive whole and name-ordered; the dict preserves
-    that order per parent. Under a view a child the caller holds only
-    ``list`` on shows bare, a hidden child directory stays in its place
-    as a bare name when it is on the road, and every other hidden child
-    drops. When *row_limit* is set, each chunk streams in bounded keyset
-    pages and counts only admitted visible/road rows toward *row_limit*.
-    One live directory read alone is read with its roads where *view*
-    settles them in that statement (:meth:`Visibility.listing_read`).
+    One scope per liveness class: meta-addressed targets see meta rows.
+    Chunks partition parents, so each parent's children arrive whole and
+    name-ordered; the dict preserves that order per parent. Under a view
+    a child the caller holds only ``list`` on shows bare, a hidden child
+    directory stays in its place as a bare name when it is on the road,
+    and every other hidden child drops. When *row_limit* is set, each
+    chunk streams in bounded keyset pages and counts only admitted
+    visible/road rows toward *row_limit*. One directory read alone is
+    read with its roads where *view* settles them in that statement
+    (:meth:`Visibility.listing_read`).
     """
     paged = row_limit is not None
     wanted = fetched | {"deleted_at"} | (RIGHTS_FIELDS if view is not None else frozenset())
     if paged:
         wanted |= {"name"}
-    scopes: dict[tuple[bool, bool], dict[str, str]] = {}
+    scopes: dict[bool, set[str]] = {}
     stored: dict[str, str] = {}
     for target in directories:
-        address = address_of(str(target))
-        key = address.stored if address.trashed else found[str(target)]["entry_id"]
-        scopes.setdefault((address.meta, address.trashed), {})[key] = found[str(target)]["entry_id"]
-        stored[key] = address.stored
+        address, parent = address_of(str(target)), found[str(target)]["entry_id"]
+        scopes.setdefault(address.meta, set()).add(parent)
+        stored[parent] = address.stored
     children: dict[str, list[EntryRow]] = {}
     collected = 0
     capped = False
     walled = False
-    for (include_meta, trashed), parents in sorted(scopes.items()):
-        sided = liveness_filters(entry, profile, include_meta=include_meta, trashed=trashed)
-        size = arms_within(profile, membership_budget, _LEVEL_BINDS) if trashed else membership_budget
-        for chunk in chunked(sorted(parents), size):
+    for include_meta in sorted(scopes):
+        sided = liveness_filters(entry, profile, include_meta=include_meta)
+        for chunk in chunked(sorted(scopes[include_meta]), membership_budget):
             batch = None if row_limit is None else min(max(row_limit - collected + 1, 64), LISTING_FILL_CEILING)
             cursor_key: tuple[str, Any] | None = None
             read = None
-            if view is not None and not trashed and len(chunk) == 1:
+            if view is not None and len(chunk) == 1:
                 read = view.listing_read(stored[chunk[0]])
             while True:
                 if deadline.expired():
@@ -673,14 +644,12 @@ async def _children_by_parent(
                         entry, read, chunk[0], stored[chunk[0]], columns, sided, after=last, limit=batch
                     )
                 else:
-                    stmt = _children_chunk_statement(
-                        entry, profile, wanted, chunk, sided, trashed=trashed, paged=paged, after=cursor_key
-                    )
+                    stmt = _children_chunk_statement(entry, profile, wanted, chunk, sided, after=cursor_key)
                     stmt = stmt if batch is None else stmt.limit(batch)
                 raw_rows = (await session.execute(stmt)).mappings().all()
                 if not raw_rows:
                     break
-                emitted = await _admit_children_batch(session, raw_rows, parents, fetched, view, mint, trashed=trashed)
+                emitted = await _admit_children_batch(session, raw_rows, fetched, view, mint)
                 for parent_id, row in emitted:
                     if row_limit is not None and collected >= row_limit:
                         capped = True
@@ -690,7 +659,7 @@ async def _children_by_parent(
                 if capped or batch is None or len(raw_rows) < batch:
                     break
                 last = raw_rows[-1]
-                cursor_key = (last["path"], last["id"]) if trashed else (last["parent_id"], last["name"])
+                cursor_key = (last["parent_id"], last["name"])
                 batch = min(batch * 2, LISTING_FILL_CEILING)
             if walled or capped:
                 break
@@ -699,26 +668,79 @@ async def _children_by_parent(
     return children, capped, walled
 
 
-async def _roads_among(
-    session: AsyncSession, view: Visibility, mappings: Sequence[RowMapping], *, trashed: bool
-) -> set[str]:
+async def _trash_children(
+    session: AsyncSession,
+    entry: Table,
+    profile: DialectProfile,
+    membership_budget: int,
+    parents: Sequence[str],
+    fetched: frozenset[str],
+    view: Visibility | None,
+    mint: VidMint,
+    deadline: Deadline,
+    *,
+    after: str | None = None,
+    limit: int | None = None,
+) -> tuple[dict[str, list[EntryRow]], bool]:
+    """The children of the trash directories at *parents*, by stored path, and whether *deadline* passed first.
+
+    A deleted row's ``parent_id`` is a record of where it was deleted, so
+    children go by path. A child is each path one level down that a
+    deleted row the caller may name lies at or beneath: the newest row
+    deleted there where the caller may name it, else a road, a bare name.
+    One statement a chunk of parents reads the deleted rows in their
+    ranges and answers each child once, the first *limit* past *after*,
+    and one point read brings the rows of the children found.
+    """
+    tests = deleted_shown(entry, profile, view, include_meta=True)
+    children: set[str] = set()
+    for chunk in chunked(sorted(parents), max(1, membership_budget // 2 - DELETED_TEST_BINDS)):
+        doors = values(column("p", entry.c.path.type), name="parents").data([(path,) for path in chunk]).cte("doors")
+        rest = func.substr(entry.c.path, func.char_length(doors.c.p) + 2)
+        # Trimmed of every leading character but a slash, the rest starts at its first slash or is empty.
+        deeper = func.ltrim(rest, func.replace(rest, "/", ""))
+        name = func.substr(rest, 1, func.char_length(rest) - func.char_length(deeper))
+        child = doors.c.p.concat("/").concat(name)
+        beneath = and_(entry.c.path > doors.c.p.concat("/"), entry.c.path < doors.c.p.concat("0"))
+        for test in tests:
+            if deadline.expired():
+                return {}, True
+            listed = child.label("child")
+            stmt = select(listed).select_from(pinned_join(doors, entry, beneath, profile)).where(test)
+            stmt = pinned(stmt.distinct().order_by(listed), entry, profile, TRASHED_PATH_INDEX)
+            if after is not None:
+                stmt = stmt.where(entry.c.path > after, child > after)
+            children.update((await session.execute(stmt if limit is None else stmt.limit(limit))).scalars())
+    paths = sorted(children)[:limit]
+    columns = entry_columns(entry, fetched | {"deleted_at"} | (RIGHTS_FIELDS if view is not None else frozenset()))
+    newest = await rows_by_path(session, entry, paths, columns, profile, membership_budget, side="newest_deleted")
+    shown: dict[str, list[EntryRow]] = {}
+    for path in paths:
+        mapping = newest.get(path)
+        named = mapping is not None and (view is None or view.shows(mapping))
+        observed = observe_for(view, mapping, fetched, mint) if named else road_observation(trash_path_of(path))
+        shown.setdefault(path.rsplit("/", 1)[0], []).append(observed)
+    return shown, False
+
+
+async def _roads_among(session: AsyncSession, view: Visibility, mappings: Sequence[RowMapping]) -> set[str]:
     """The hidden directories among *mappings* that are on the road: by each row's verdict where it carries one."""
     hidden = [m for m in mappings if m["kind"] == "directory" and not view.shows(m)]
     if not hidden:
         return set()
     if ROAD in hidden[0]:
         return await view.road_among(session, {m["path"]: m[ROAD] for m in hidden})
-    return await view.road(session, [m["path"] for m in hidden], trashed=trashed)
+    return await view.road(session, [m["path"] for m in hidden])
 
 
 async def _visible_rows(
-    session: AsyncSession, stmt: Select[Any], view: Visibility, scope: str | None
+    session: AsyncSession, stmt: Select[Any], view: Visibility | None, scope: str | None
 ) -> dict[str, RowMapping]:
     """*stmt* narrowed by the view (one statement, or one per clause), merged by path, every row passing it."""
     merged: dict[str, RowMapping] = {}
-    for statement in view.narrow(stmt, scope):
+    for statement in [stmt] if view is None else view.narrow(stmt, scope):
         for mapping in (await session.execute(statement)).mappings():
-            if view.holds(mapping, view.need):
+            if view is None or view.holds(mapping, view.need):
                 merged[mapping["path"]] = mapping
     return merged
 
@@ -779,11 +801,6 @@ async def _trash_roots(
 def _with_trash_view(listed: list[EntryRow]) -> list[EntryRow]:
     """The meta root's listing with the synthesized trash view in its name order — no row is ever stored there."""
     return sorted([*listed, road_observation(TRASH_ROOT)], key=lambda row: row.path.name)
-
-
-def _one_level(entry: Table, stored: str) -> ColumnElement[bool]:
-    """The rows one level beneath *stored*, by path: its range, sargable on every engine, at one more segment."""
-    return and_(entry.c.path > stored + "/", entry.c.path < stored + "0", _slash_count(entry) == _depth(stored) + 1)
 
 
 def _depth(stored: str) -> int:

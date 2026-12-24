@@ -21,7 +21,7 @@ from vfs.kernel_store.stamps import STAMP_TRIMS, STAMPS, Stamp, TurnStamps, stam
 from vfs.kernel_store.store import KernelStoreUnavailable
 from vfs.kernel_store.turns import SESSION_NOT_STORED
 from vfs.models import Change
-from vfs.ops import TwoPathOperation
+from vfs.ops import LINE_METHODS, TwoPathOperation
 from vfs.paths import Path
 from vfs.result_errors import KIND_CONTRACTS, classified
 from vfs.results import ErrorKind, Rows, Severity
@@ -307,6 +307,7 @@ async def test_a_change_at_a_path_the_caller_may_not_change_is_refused_for_right
     """The leak test: a stale stamp never tells a caller with no right to change a file that it changed."""
     await rival(fs, "/d/a.md", "first")
     assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+    assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
     assert (await fs.grant("/d", "bob", "read", authority=SYSTEM)).success
     assert (await fs.grant("/d", "ann", "read_write", authority=SYSTEM)).success
     writer = await fs.session("room", audience=["ann", "bob"], actor="ann-bot")
@@ -426,6 +427,7 @@ async def test_a_read_refused_for_rights_leaves_a_stamp_that_holds_no_vid(fs: As
     """A read masked for rights is answered as a file that is not there, and is remembered as one."""
     await rival(fs, "/d/a.md", "first")
     assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+    assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
     session = await fs.session("thread-7", principal="ann")
 
     refused = await session.read("/d/a.md")
@@ -1222,7 +1224,8 @@ async def test_every_other_verb_of_a_line_is_the_file_systems_own(op: Op) -> Non
 
 def test_the_guard_answers_every_verb_a_line_can_ask() -> None:
     asked = {name for name in vars(Router) if not name.startswith("_")}
-    assert asked == {"read", "write", "edit", "delete", "move", "copy", "chmod", *FORWARDED, *RIGHTS}
+    line_only = {*LINE_METHODS, "hop_budget", "keeps_homes"}
+    assert asked == {"read", "write", "edit", "delete", "move", "copy", "chmod", *FORWARDED, *RIGHTS, *line_only}
     assert asked <= set(vars(SessionGuard))
 
 

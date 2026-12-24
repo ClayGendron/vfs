@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
 def shown_rights(result: Rows[EntryRow], columns: frozenset[str] | None, listing: MountListing) -> Rows[EntryRow]:
     """*result* with each row's ``can_write`` as the router's write gate leaves it, when ``columns`` asks."""
-    if columns is None or not columns & CALLER_FIELDS:
+    if columns is None or not CALLER_FIELDS.intersection(columns):
         return result
     rows = [_judged_row(row, listing) for row in result.rows]
     return result.model_copy(update={"rows": rows})
@@ -55,7 +55,7 @@ def _judged_row(row: EntryRow, listing: MountListing) -> EntryRow:
     assert holder is not None, "a routed row lies under a mount"
     refused = (
         "write" not in holder.caps
-        or not check_target_path(row.path, verb="write")[0]
+        or not check_target_path(row.path, verb="write", at_root=True)[0]
         or not check_target_path(row.path.without_mount(holder.path), verb="write")[0]
         or check_writable_composed(listing.permission_layers(row.path), "write") is not None
     )

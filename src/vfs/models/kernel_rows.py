@@ -43,7 +43,7 @@ from sqlalchemy import (
 from vfs.models.rows import MAX_PATH_LENGTH, MAX_PRINCIPAL_ID_LENGTH, BytewiseString, ULIDKey
 from vfs.vid import VID_LENGTH
 
-KERNEL_FORMAT_VERSION: Final = 7
+KERNEL_FORMAT_VERSION: Final = 8
 """The shape of the kernel's tables that this build keeps; a store made by another is refused."""
 
 KERNEL_TABLE_PREFIXES: Final = ("vfs_kernel_", "vfs_session", "vfs_job", "vfs_call", "vfs_audience")
@@ -83,6 +83,7 @@ class KernelTables(NamedTuple):
     metadata: MetaData
     meta: Table
     calls: Table
+    call_claims: Table
     call_subjects: Table
     call_writers: Table
     call_losses: Table
@@ -103,6 +104,7 @@ class KernelTables(NamedTuple):
             self.call_losses.name,
             self.call_writers.name,
             self.call_subjects.name,
+            self.call_claims.name,
             self.calls.name,
             self.meta.name,
         )
@@ -181,6 +183,22 @@ def build_kernel_tables(schema: str | None = None) -> KernelTables:
             "turn_id",
             **_where("session_id IS NOT NULL"),
         ),
+        schema=schema,
+    )
+    call_claims = Table(
+        "vfs_call_claims",
+        metadata,
+        Column("call_id", ULIDKey(), primary_key=True),
+        Column("claimed_at", DateTime(timezone=True), nullable=False),
+        Column("server", BytewiseString(64), nullable=False),
+        Column("tool", BytewiseString(255), nullable=False),
+        Column("actor", BytewiseString(MAX_PRINCIPAL_ID_LENGTH), nullable=False),
+        Column("actor_kind", String(16), nullable=False),
+        Column("session_owner_id", BytewiseString(MAX_PRINCIPAL_ID_LENGTH), nullable=True),
+        Column("session_id", BytewiseString(MAX_LABEL_LENGTH), nullable=True),
+        Column("answered_at", DateTime(timezone=True), nullable=True),
+        Column("exit_code", Integer, nullable=True),
+        Column("error_kind", String(MAX_ERROR_KIND_LENGTH), nullable=True),
         schema=schema,
     )
     call_subjects = Table(
@@ -295,6 +313,7 @@ def build_kernel_tables(schema: str | None = None) -> KernelTables:
         metadata=metadata,
         meta=meta,
         calls=calls,
+        call_claims=call_claims,
         call_subjects=call_subjects,
         call_writers=call_writers,
         call_losses=call_losses,

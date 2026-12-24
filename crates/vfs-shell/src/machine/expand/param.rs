@@ -61,11 +61,7 @@ where
         let name = param_name(&expansion.param);
         match &expansion.op {
             ParamOp::Invalid(text) => {
-                sh.error_text(&format!(
-                    "bash: line {}: {}: bad substitution\n",
-                    sh.lineno, text
-                ))
-                .await?;
+                sh.error_line(&format!("{text}: bad substitution")).await?;
                 return Err(Flow::CommandFailed(1));
             }
             ParamOp::PrefixNames(at) => {
@@ -93,11 +89,7 @@ where
             _ => {}
         }
         if matches!(&expansion.param, Param::Named(name) if name.is_empty()) {
-            sh.error_text(&format!(
-                "bash: line {}: ${{}}: bad substitution\n",
-                sh.lineno
-            ))
-            .await?;
+            sh.error_line("${}: bad substitution").await?;
             return Err(Flow::CommandFailed(1));
         }
         // `${!ref}` where `ref` is a nameref names its target.
@@ -121,11 +113,8 @@ where
                     if sh.options.nounset {
                         return unbound(sh, &name).await;
                     }
-                    sh.error_text(&format!(
-                        "bash: line {}: {}: invalid indirect expansion\n",
-                        sh.lineno, name
-                    ))
-                    .await?;
+                    sh.error_line(&format!("{name}: invalid indirect expansion"))
+                        .await?;
                     return Err(Flow::Discard(1));
                 }
             };
@@ -133,11 +122,8 @@ where
                 got = Got::Unset;
             } else {
                 let Some(param) = parse_param_ref(&target) else {
-                    sh.error_text(&format!(
-                        "bash: line {}: {}: invalid variable name\n",
-                        sh.lineno, target
-                    ))
-                    .await?;
+                    sh.error_line(&format!("{target}: invalid variable name"))
+                        .await?;
                     return Err(Flow::Discard(1));
                 };
                 got = lookup_owned(ctx, sh, &param).await?;
@@ -225,11 +211,8 @@ where
                                 .await?;
                             }
                             _ => {
-                                sh.error_text(&format!(
-                                    "bash: line {}: ${}: cannot assign in this way\n",
-                                    sh.lineno, name
-                                ))
-                                .await?;
+                                sh.error_line(&format!("${name}: cannot assign in this way"))
+                                    .await?;
                                 return Err(Flow::Discard(1));
                             }
                         }
@@ -249,11 +232,7 @@ where
                         } else {
                             message
                         };
-                        sh.error_text(&format!(
-                            "bash: line {}: {}: {}\n",
-                            sh.lineno, name, message
-                        ))
-                        .await?;
+                        sh.error_line(&format!("{name}: {message}")).await?;
                         Err(Flow::ExpansionExit)
                     }
                 }
@@ -350,11 +329,7 @@ pub(super) async fn default_word(
 }
 
 pub(super) async fn unbound<T>(sh: &mut Shell, name: &str) -> Result<T, Flow> {
-    sh.error_text(&format!(
-        "bash: line {}: {}: unbound variable\n",
-        sh.lineno, name
-    ))
-    .await?;
+    sh.error_line(&format!("{name}: unbound variable")).await?;
     Err(Flow::ExpansionExit)
 }
 
@@ -482,8 +457,8 @@ pub(super) async fn lookup(ctx: &Ctx<'_>, sh: &mut Shell, param: &Param) -> Resu
             if let super::super::exec::Index::Number(n) = index
                 && before_first(sh, &name, n)
             {
-                let text = format!("bash: line {}: {name}: bad array subscript\n", sh.lineno);
-                sh.error_text(&text).await?;
+                sh.error_line(&format!("{name}: bad array subscript"))
+                    .await?;
                 return Ok(Got::Unset);
             }
             Ok(element(sh, &name, &index))

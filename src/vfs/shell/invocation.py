@@ -19,24 +19,24 @@ in one place (:func:`named_paths`), which passes each through the path gate.
 
 from __future__ import annotations
 
-import posixpath
 from functools import partial
-from typing import TYPE_CHECKING, Final, Literal, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 
 from vfs.deadline import current_verb_ceilings
 from vfs.offload import at_the_wall, call_offloaded, offload_pool
-from vfs.paths import resolve_path
+from vfs.paths import absolute_from_cwd, resolve_path
 from vfs.results import ErrorKind, kind_family
 from vfs.results.kinds import KIND_CONTRACTS
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from vfs.authority import Authority
     from vfs.models import Change, EdgeChange, EntryRow, GrepHit
     from vfs.ops import AuthoredProvenance, CaseMode, GrepOutputMode, Rung
     from vfs.paths import ObjectKind
     from vfs.results import Grants, Graph, Outcome, Ranking, ResultError, Rows, Versions
+    from vfs.results.execution import ExecStreams
 
 FILES_FROM: Final = "files-from"
 """The long option that names a list of paths; it has no letter."""
@@ -97,8 +97,8 @@ class Router(Protocol):
 
     async def read(
         self,
-        path: str,
-        /,
+        path: str | None = ...,
+        paths: Sequence[str] | None = ...,
         *,
         columns: frozenset[str],
         authority: Authority | None,
@@ -143,7 +143,9 @@ class Router(Protocol):
         paths: Sequence[str] | None,
         kind: ObjectKind | None,
         max_count: int | None = ...,
+        after: str | None = ...,
         limit: int | None = ...,
+        columns: frozenset[str] | None = ...,
         authority: Authority | None,
     ) -> Rows[EntryRow]: ...
 
@@ -236,6 +238,42 @@ class Router(Protocol):
     async def revoke(self, path: str, principal: str, /, *, authority: Authority | None) -> Grants: ...
 
     async def grants(self, path: str, /, *, authority: Authority | None) -> Grants: ...
+
+    async def exec_takes_input(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str] = ...,
+        /,
+        *,
+        authority: Authority | None = ...,
+    ) -> bool: ...
+
+    async def exec_streams(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str] = ...,
+        *,
+        arguments: dict[str, Any] | None = ...,
+        stdin: bytes | None = ...,
+        cwd: str = ...,
+        env: Mapping[str, str] | None = ...,
+        authority: Authority | None = ...,
+    ) -> ExecStreams: ...
+
+    def hop_budget(self) -> int:
+        """How deeply nested ``exec`` calls may run, the ceiling a line's ``bash FILE`` is held to."""
+        ...
+
+    async def _shell_words_held(self, *, authority: Authority) -> frozenset[str] | list[ResultError]:
+        """The words vfs ships that *authority* holds at ``read``, by one rights question, or its errors.
+
+        Private on purpose: the shell host alone asks it, once a machine, and it is no verb of the public file system.
+        """
+        ...
+
+    def keeps_homes(self) -> bool:
+        """Whether each named caller has a home beneath ``/home``, which a line's ``HOME`` names."""
+        ...
 
 
 class Caller(Protocol):
@@ -403,7 +441,7 @@ def quoted(word: str) -> str:
 
 def absolute(cwd: str, path: str) -> str:
     """``path`` as an absolute vfs path, read from ``cwd`` as the machine reads it."""
-    return "/" + posixpath.normpath(posixpath.join(cwd, path)).lstrip("/")
+    return absolute_from_cwd(cwd, path)
 
 
 def listed(data: bytes, cwd: str) -> list[tuple[str, str]]:

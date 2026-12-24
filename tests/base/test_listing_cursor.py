@@ -207,9 +207,9 @@ async def test_the_trash_head_pages_on_any_key() -> None:
     ok(await fs.write(files("/t", 9), parents=True, authority=SYSTEM))
     for index in range(0, 9, 2):
         ok(await fs.delete(f"/t/f{index:05d}.txt", authority=SYSTEM))
-    whole = sorted(ok(await fs.ls("/.vfs/trash")).paths)
+    whole = sorted(ok(await fs.ls("/trash")).paths)
     assert len(whole) == 5
-    rows, _pages = await drain(fs.ls, 2, path="/.vfs/trash")
+    rows, _pages = await drain(fs.ls, 2, path="/trash")
     assert rows == whole
 
 
@@ -518,8 +518,8 @@ async def test_long_mount_and_high_unicode_shadowed_rows_skip_in_bounded_queries
     ok(await parent_store.write(entries=shadow_entries, parents=True, authority=SYSTEM))
 
     parent_store.listings.clear()
-    page = ok(await fs.tree("/", after=long_mount, limit=1, authority=SYSTEM))
-    assert page.paths == ("/z.txt",)
+    page = ok(await fs.tree("/", after=long_mount, limit=2, authority=SYSTEM))
+    assert page.paths == ("/trash", "/z.txt")
     assert page.next_after is None
     assert len(parent_store.listings) <= 2
 
@@ -537,31 +537,42 @@ async def test_long_mount_and_high_unicode_shadowed_rows_skip_in_bounded_queries
         )
     )
     parent2.listings.clear()
-    resumed = ok(await fs2.tree("/", after="/sub/a.txt", limit=1, authority=SYSTEM))
-    assert resumed.paths == ("/z.txt",)
+    resumed = ok(await fs2.tree("/", after="/sub/a.txt", limit=2, authority=SYSTEM))
+    assert resumed.paths == ("/trash", "/z.txt")
     assert len(parent2.listings) == 1
     await fs.close()
     await fs2.close()
 
 
-async def test_mixed_live_and_trash_paged_glob_keeps_parent_trash_rows_under_submount() -> None:
-    """Guards: jumping ``_past_mount`` during trash-touching globs and dropping ``/.vfs/trash/sub/...`` rows."""
+async def test_mixed_live_and_trash_paged_glob_keeps_submount_trash_and_hides_shadowed_parent_trash() -> None:
+    """Guards: jumping ``_past_mount`` during mixed live+trash globs while Decision 7 hides shadowed parent trash."""
     parent_store = InMemoryStorage()
+    sub_store = InMemoryStorage()
     fs = AsyncVirtualFileSystem(storage=parent_store)
     ok(await fs.write(path="/sub/old.txt", content="trashed", parents=True, authority=SYSTEM))
     ok(await fs.delete("/sub/old.txt", authority=SYSTEM))
+    ok(await fs.write(path="/z.txt", content="z", authority=SYSTEM))
+    await fs.add_mount(sub_store, "/sub", authority=SYSTEM)
+    ok(await parent_store.write(entries=[Entry(path=Path("/sub/h1.txt"), content="s")], parents=True, authority=SYSTEM))
+    ok(await fs.write(path="/sub/live.txt", content="live", authority=SYSTEM))
+    ok(await fs.write(path="/sub/own.txt", content="own", authority=SYSTEM))
+    ok(await fs.delete("/sub/own.txt", authority=SYSTEM))
     ok(await fs.write(path="/sub/zdir/in_dir.txt", content="d", parents=True, authority=SYSTEM))
     ok(await fs.delete("/sub/zdir", cascade=True, authority=SYSTEM))
-    ok(await fs.write(path="/z.txt", content="z", authority=SYSTEM))
-    await fs.add_mount(InMemoryStorage(), "/sub", authority=SYSTEM)
-    ok(await parent_store.write(entries=[Entry(path=Path("/sub/h1.txt"), content="s")], parents=True, authority=SYSTEM))
 
-    # Pattern form: /sub/h1.txt precedes /.vfs/trash/sub/old.txt in DB order; skipping /sub/h1.txt must keep old.txt.
-    by_pattern = ok(await fs.glob("{/sub/*,/.vfs/trash/sub/*}", limit=1, authority=SYSTEM))
-    assert by_pattern.paths == ("/.vfs/trash/sub/old.txt",)
-    # Scope-root form also detects trash via ScopeChannel.roots and keeps /.vfs/trash/sub/zdir/in_dir.txt.
-    by_scope = ok(await fs.glob("*.txt", paths=("/.vfs/trash/sub/zdir",), limit=1, authority=SYSTEM))
-    assert by_scope.paths == ("/.vfs/trash/sub/zdir/in_dir.txt",)
+    # Mixed live + trash paged glob skips parent's shadowed /sub/h1.txt and /sub/old.txt and keeps /sub's trash.
+    whole = sorted(ok(await fs.glob("*.txt", paths=("/", "/trash"), authority=SYSTEM)).paths)
+    assert whole == ["/sub/live.txt", "/trash/sub/own.txt", "/trash/sub/zdir/in_dir.txt", "/z.txt"]
+    rows, _pages = await drain(fs.glob, 1, pattern="*.txt", paths=("/", "/trash"))
+    assert rows == whole
+    # Scope-root form on /trash/sub/zdir pages cleanly.
+    by_scope = ok(await fs.glob("*.txt", paths=("/trash/sub/zdir",), limit=1, authority=SYSTEM))
+    assert by_scope.paths == ("/trash/sub/zdir/in_dir.txt",)
+    # After unmounting /sub, parent's deleted /sub/old.txt is reachable again at /trash/sub/old.txt.
+    ok(await parent_store.delete(path=Path("/sub/h1.txt"), authority=SYSTEM))
+    await fs.remove_mount("/sub")
+    restored_view, _ = await drain(fs.glob, 1, pattern="*.txt", paths=("/trash/sub",))
+    assert restored_view == ["/trash/sub/h1.txt", "/trash/sub/old.txt"]
     await fs.close()
 
 

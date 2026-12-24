@@ -112,6 +112,7 @@ async def media_fs() -> AsyncIterator[AsyncVirtualFileSystem]:
         assert (await fs.grant("/notes", "alice", "read", authority=SYSTEM)).success
         assert (await fs.grant("/secret", "alice", "read", authority=SYSTEM)).success
         assert (await fs.grant("/notes", "bob", "read", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
         yield fs
     finally:
         await fs.close()

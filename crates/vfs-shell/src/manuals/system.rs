@@ -29,9 +29,9 @@ Examples:
         text: r"Usage: env [--] [NAME=VALUE]... [COMMAND [ARG]...]
 Run COMMAND with each NAME set to VALUE, or print the variables.
 
-Each NAME is exported at VALUE to COMMAND alone. COMMAND is a builtin
-or a program, never a function. With no COMMAND, env prints the
-exported variables and the assignments, NAME=VALUE one a line, by name.
+Each NAME is exported at VALUE to COMMAND alone. COMMAND is a builtin,
+a program, or a file on PATH, never a function. With no COMMAND, env
+prints exported variables and assignments, NAME=VALUE one a line.
 ",
         tail: r"Exit status: COMMAND's status, or 0 when none ran; 125 a misuse; 127
 COMMAND not found.
@@ -79,9 +79,9 @@ Example:
 Run COMMAND, and stop it where it would wait past DURATION.
 
 DURATION is an interval as sleep reads it; 0 runs COMMAND unbounded.
-It bounds what COMMAND waits on the host's clock, each sleep in it.
-COMMAND's verb calls are bounded by the line's deadline, not by
-DURATION. COMMAND is a builtin or a program, never a function.
+It bounds each sleep and each exec call COMMAND starts; other verb
+calls stay bounded by the line's deadline. COMMAND is a builtin, a
+program, or a file on PATH, never a function.
 ",
         tail: r"Exit status: COMMAND's status; 124 DURATION passed; 125 a misuse; 127
 COMMAND not found.
@@ -111,15 +111,18 @@ Example:
         name: "which",
         follows: "",
         text: r"Usage: which [NAME]...
-Print the file each NAME runs; here no NAME has one.
+Print the runnable file each NAME resolves to on PATH.
 
-Every command word of this shell is a builtin, at no path, so which
-prints nothing. type NAME says what a NAME is.
+A NAME with a slash is checked at that path. A builtin prints the file
+of its name on PATH, such as /bin/cd, where there is one, though the
+shell runs the builtin. Keywords and functions print nothing. type NAME
+says what a NAME is.
 ",
-        tail: r"Exit status: 1 always, as no NAME has a file; 2 a misuse.
+        tail: r"Exit status: 0 every NAME resolved to a runnable file; 1 any did not
+or no NAME was given; 2 a misuse.
 
 Example:
-  type grep   # grep is a shell builtin
+  which deploy
 ",
     },
     Manual {

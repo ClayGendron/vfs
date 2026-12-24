@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import pytest_asyncio
 
-from tests.support.base_doubles import CannedStorage, RecorderStorage
+from tests.support.base_doubles import NO_TOOLS, CannedStorage, RecorderStorage
 from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Entry, SearchHit, SearchRegion
 from vfs.paths import Path
@@ -56,9 +56,12 @@ def _paths(result: Ranking) -> list[str]:
 
 
 async def _two_mounts(
-    rerankers: tuple[Any, ...] | None = None,
+    rerankers: tuple[Any, ...] | None = None, *, tool_vectors: bool = True
 ) -> tuple[AsyncVirtualFileSystem, CannedStorage, CannedStorage]:
-    root = AsyncVirtualFileSystem() if rerankers is None else AsyncVirtualFileSystem(rerankers=rerankers)
+    if rerankers is None:
+        root = AsyncVirtualFileSystem(tool_vectors=tool_vectors)
+    else:
+        root = AsyncVirtualFileSystem(rerankers=rerankers, tool_vectors=tool_vectors)
     low = _mount(
         [_row("/l1", 0.2, "lease lease lease"), _row("/l2", 0.1, "nothing")], lexical_stats=STATS, legs={"m": 1}
     )
@@ -74,7 +77,8 @@ async def _two_mounts(
 
 
 async def test_two_mounts_merge_by_the_query_not_by_their_own_scores() -> None:
-    root, low, high = await _two_mounts()
+    # The unscoped merge's answerers are pinned; a manual's vector would answer "lease" from /bin.
+    root, low, high = await _two_mounts(tool_vectors=False)
     result = await root.search("lease", limit=3)
     assert result.success is True
     assert result.paths == ("/low/l1", "/high/h1", "/high/h2")
@@ -145,7 +149,7 @@ async def test_a_dead_mount_among_answering_ones_is_loss_on_record() -> None:
     )
     await root.add_mount(live, "/live")
     await root.add_mount(dead, "/dead")
-    result = await root.search("lease", limit=5)
+    result = await root.search("lease", limit=5, globs_not=NO_TOOLS)
     assert result.success is True and result.paths == ("/live/a",)
     assert [e.kind for e in result.warnings] == [ErrorKind.unavailable]
 
@@ -167,7 +171,7 @@ class _Reverse:
 
 async def test_stages_are_configured_on_the_instance_and_the_law_binds_them() -> None:
     root, _low, _high = await _two_mounts(rerankers=(BM25Rerank(), _Reverse()))
-    result = await root.search("lease", limit=4)
+    result = await root.search("lease", limit=4, globs_not=NO_TOOLS)
     assert _legs(result)["merge"]["rerankers"] == ["BM25Rerank()", "_Reverse()"]
     paths = _paths(result)
     assert paths.index("/low/l1") < paths.index("/low/l2") and paths.index("/high/h1") < paths.index("/high/h2")
@@ -175,7 +179,7 @@ async def test_stages_are_configured_on_the_instance_and_the_law_binds_them() ->
 
 async def test_no_stages_means_the_mounts_scores_under_the_law() -> None:
     root, _low, _high = await _two_mounts(rerankers=())
-    result = await root.search("lease", limit=4)
+    result = await root.search("lease", limit=4, globs_not=NO_TOOLS)
     assert result.paths == ("/high/h1", "/high/h2", "/low/l1", "/low/l2")
 
 
@@ -241,7 +245,7 @@ async def two_real_mounts() -> AsyncIterator[tuple[AsyncVirtualFileSystem, tuple
     }
     for path, content in files.items():
         assert (await fs.write(path=path, content=content, parents=True)).success is True
-    found = (await fs.glob("**/*", kind="file")).paths
+    found = tuple(path for path in (await fs.glob("**/*", kind="file")).paths if not path.startswith("/bin/"))
     assert len(found) == 5
     yield fs, found
     await fs.close()
@@ -366,7 +370,7 @@ async def test_a_path_in_a_mount_that_cannot_search_refuses_the_call() -> None:
 
 async def test_a_trash_path_handed_on_is_filtered_like_any_other() -> None:
     fs = await _memory({"/gone.md": "alpha trashed"}, deleted=("/gone.md",))
-    held = ("/.vfs/trash/gone.md",)
+    held = ("/trash/gone.md",)
     plain = await fs.search("alpha", paths=held)
     assert len(plain.rows) == 1
     assert (await fs.search("alpha", paths=held, globs=("*.md",))).paths == plain.paths
@@ -380,13 +384,13 @@ async def test_paths_on_both_sides_of_the_trash_view_are_refused_whatever_the_fi
     fs = await _memory(
         {"/x.txt": "alpha beta", "/y.md": "alpha gamma", "/gone.md": "alpha trashed"}, deleted=("/gone.md",)
     )
-    held = ("/.vfs/trash/gone.md", "/x.txt", "/y.md")
-    filters: tuple[dict[str, Any], ...] = ({}, {"globs_not": ("/.vfs/**",)})
+    held = ("/trash/gone.md", "/x.txt", "/y.md")
+    filters: tuple[dict[str, Any], ...] = ({}, {"globs_not": ("/trash/**",)})
     for chosen in filters:
         [error] = (await fs.search("alpha", paths=held, **chosen)).errors
         assert (error.kind, error.message) == (
             ErrorKind.invalid,
-            "Invalid: a scope under '/.vfs/trash' cannot mix with live paths",
+            "Invalid: a scope under '/trash' cannot mix with live paths",
         )
     await fs.close()
 

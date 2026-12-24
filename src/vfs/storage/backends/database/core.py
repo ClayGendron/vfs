@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import random
+import weakref
 from typing import TYPE_CHECKING, Any, Final, TypeVar
 
 from sqlalchemy import event, func, inspect, select
@@ -52,6 +53,7 @@ from vfs.storage.backends.database.attempts import (
     refuse_statements_of_marked_attempts,
     run_out_of_reach,
 )
+from vfs.storage.backends.database.closing import StorageClosed
 from vfs.storage.backends.database.commits import CommitInDoubt
 from vfs.storage.backends.database.dialects import (
     DialectProfile,
@@ -95,6 +97,9 @@ restores the value it lowered.
 
 # The connection record's note of the busy_timeout a BEGIN lowered, which the next checkout restores.
 _LOWERED_FROM: Final = "vfs_busy_timeout_lowered_from"
+
+# The connection record's finalizer closing a newly created async DBAPI connection if connect listeners abort.
+_CONNECT_CLEANUP: Final = "vfs_connect_cleanup"
 
 
 # ---------------------------------------------------------------------------
@@ -168,6 +173,8 @@ class EngineCore:
         self.session_factory = sessions
         if self._profile.name == "sqlite":
             _install_sqlite_transaction_control(bind, self._profile, vector=vector)
+        if bind.dialect.is_async and bind.dialect.has_terminate:
+            _install_abandoned_connect_cleanup(bind)
         self._retry_attempts = retry_attempts
         self._retry_base_delay = retry_base_delay
 
@@ -238,10 +245,13 @@ class EngineCore:
         forever would disguise the bug as an operating condition. A
         commit in doubt is ``unavailable.in_doubt`` and never retryable,
         and a stale snapshot that outlived the retry a retryable
-        ``conflict``. Every branch but the commit in doubt carries the
-        engine's own code in ``vfs.engine_error`` where the driver
-        reports one (``failures.py``).
+        ``conflict``. A session refused because the storage was closed is
+        ``unavailable.backend``, as a closed file system is. Every other
+        branch carries the engine's own code in ``vfs.engine_error``
+        where the driver reports one (``failures.py``).
         """
+        if isinstance(exc, StorageClosed):
+            return classified(ErrorKind.backend_unavailable, detail=str(exc))
         if isinstance(exc, CommitInDoubt):
             detail = f"{context} failed at its commit: {exc.context}"
             return classified(ErrorKind.in_doubt, retryable=False, detail=detail)
@@ -393,3 +403,33 @@ def _lower_busy_timeout(dbapi_connection: Any, info: dict[Any, Any], cap: int) -
             info.setdefault(_LOWERED_FROM, int(current))
     finally:
         cursor.close()
+
+
+def _close_abandoned_connection(dbapi_connection: Any) -> None:
+    """Force-close an async DBAPI connection whose ``connect`` listeners did not finish.
+
+    SQLAlchemy's ``_ConnectionRecord.__connect`` creates the DBAPI connection and then
+    dispatches ``connect`` listeners (codec setup, dialect initialization, session settings)
+    without cleaning up the connection if a cancellation or error aborts that dispatch.
+    Calling ``_terminate_force_close()`` closes the underlying driver connection synchronously
+    so no socket or worker thread is leaked when the unpooled record is collected.
+    """
+    dbapi_connection._terminate_force_close()
+
+
+def _install_abandoned_connect_cleanup(sync_engine: Engine) -> None:
+    """Close any newly created async DBAPI connection if ``connect`` listeners abort before pooling."""
+
+    @event.listens_for(sync_engine, "connect", insert=True)
+    def _arm_connect_cleanup(dbapi_connection, record) -> None:  # noqa: ANN001
+        record.info[_CONNECT_CLEANUP] = weakref.finalize(record, _close_abandoned_connection, dbapi_connection)
+
+    @event.listens_for(sync_engine, "connect")
+    def _disarm_connect_cleanup(_dbapi_connection, record) -> None:  # noqa: ANN001
+        record.info.pop(_CONNECT_CLEANUP).detach()
+
+    @event.listens_for(sync_engine, "invalidate")
+    def _disarm_on_invalidate(_dbapi_connection, record, _exception) -> None:  # noqa: ANN001
+        # SQLAlchemy closes the connection itself when invalidating a pooled record on a failed reconnect.
+        if (cleanup := record.info.pop(_CONNECT_CLEANUP, None)) is not None:
+            cleanup.detach()

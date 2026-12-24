@@ -490,7 +490,7 @@ class AsyncSession:
             path, paths, to=to, parents=parents, request_key=request_key, authority=self._authority
         )
 
-    async def destroy(self, path: str = "/.vfs/trash") -> Rows[Change]:
+    async def destroy(self, path: str = "/trash") -> Rows[Change]:
         return await self._guard().destroy(path, authority=self._authority)
 
     async def accept_body(self, path: str) -> Rows[Change]:
@@ -740,8 +740,25 @@ class AsyncSession:
         cwd: str = "/",
         env: Mapping[str, str] | None = None,
     ) -> Run:
-        asked = {"arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env}
-        return await self._fs.exec(path, args, authority=self._authority, **asked)
+        """Run the thing at ``path`` as the session's authority, cutting and saving long streams.
+
+        A stored script run through the handle is one of the session's calls, as a line is:
+        what it reads is remembered, and what it changes is held to what the session was shown
+        and filed under the handle's turn. A script never reads or updates the session's stored
+        shell state. A tool's words are bound by its schema, and connected ``stdin`` is bound to
+        one argument or the call is refused with status ``2``; any ``@path`` reads and tool body
+        verbs run inside the session's scope without passing through the write guard.
+        """
+        return await self._fs._session_exec(
+            self._guard(),
+            path,
+            args,
+            arguments=arguments,
+            stdin=stdin,
+            cwd=cwd,
+            env=env,
+            authority=self._authority,
+        )
 
     # -------------------------------------------------------------------
     # grants

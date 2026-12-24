@@ -1,6 +1,6 @@
 # A storage closed under a call neither strands the call nor holds a connection after close
 
-A draft, written on 2026-12-04 against `dev` at `bd9bc4d1`. It is not reviewed, and nothing is built. It was found while [the close-refusal spec](../2026-11-21-a-close-during-a-planning-hop-answers-one-refusal/spec.md) was reviewed.
+A draft, written on 2026-12-04 against `dev` at `bd9bc4d1`. It is not reviewed, and nothing is built. Built on 2026-12-22, as "Choices to confirm" says. It was found while [the close-refusal spec](../2026-11-21-a-close-during-a-planning-hop-answers-one-refusal/spec.md) was reviewed.
 
 ## The outcome wanted
 
@@ -21,6 +21,8 @@ A process that closes its file system and goes on, or a test that closes and rem
 ## Choices to confirm
 
 Either `close()` waits for storage calls in flight (a counter in `_call_storage`, waited within `close_timeout`), or the storage's close is made to win (a closed latch that a revival after a router close does not cross). The first is additive to the router and the cheaper to reverse, and is the side this draft takes; it adds a counter update to every storage call and makes `close()` wait up to `close_timeout`, which changes what a caller of `close()` sees.
+
+Built, and changed on 2026-12-22: both, and in the storage rather than in the router. A closed storage stays closed until its host calls `first_touch()`, so a verb no longer revives it. `close()` waits for the sessions in hand, not for the calls: a call inside a transaction finishes, and a call between two transactions is refused. A close whose `close_timeout` runs out raises `TimeoutError`, and the last session in hand disposes the engine. The gate that counts and refuses the sessions is `src/vfs/storage/backends/database/closing.py`.
 
 ## Tests
 

@@ -104,11 +104,11 @@ async def _listed(storage: InMemoryStorage, targets: list[Path], who: Authority,
 
 
 def _children_statements(storage: InMemoryStorage) -> list[str]:
-    """Every statement *storage* sends from now on that reads children by their parent or by a path range."""
+    """Every statement *storage* sends from now on that reads live children by their parent."""
     seen: list[str] = []
 
     def record(conn, cursor, statement, parameters, context, executemany) -> None:
-        if "ORDER BY vfs_entries.parent_id" in statement or "ORDER BY vfs_entries.path, vfs_entries.id" in statement:
+        if "ORDER BY vfs_entries.parent_id" in statement:
             seen.append(statement)
 
     event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
@@ -121,8 +121,8 @@ async def test_a_batch_listing_read_in_several_pages_is_the_listing_read_whole(
 ) -> None:
     """Guards the keyset of the paged read: a row dropped or repeated at a page's edge, live or deleted.
 
-    The paged read sends more children statements than the whole one, so the cursor is
-    known to have moved; without that count a page that never fills would pass.
+    The paged read sends more statements for the live children than the whole one, so the cursor is known to
+    have moved; without that count a page that never fills would pass. A trash directory is one statement.
     """
     whole = await storage.ls(paths=TARGETS, authority=who)
     statements = _children_statements(storage)
@@ -131,7 +131,7 @@ async def test_a_batch_listing_read_in_several_pages_is_the_listing_read_whole(
     assert _shown(paged) == _shown(whole)
     assert _cut_warnings(paged) == []
     assert [error.kind for error in paged.errors] == [error.kind for error in whole.errors]
-    assert len(statements) >= (BIG + WIDE + GONE) // PAGE
+    assert len(statements) >= (BIG + WIDE) // PAGE
 
 
 @pytest.mark.parametrize("who", CALLERS)

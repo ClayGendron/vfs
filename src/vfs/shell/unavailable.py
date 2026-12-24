@@ -101,7 +101,7 @@ UNAVAILABLE_PROGRAMS: Final[dict[str, str]] = {
 one ``unrecognized`` warning naming the program."""
 
 UNKNOWN_PROGRAMS: Final[dict[str, str]] = {
-    "git": "command not found; vfs keeps versions itself: stat shows a version, /.vfs/trash holds deleted files",
+    "git": "command not found; vfs keeps versions itself: stat shows a version, /trash holds deleted files",
     "sudo": "command not found; a line runs with its caller's rights and no others",
     "python3": "command not found; vfs runs no interpreter inside a line",
     "python": "command not found; vfs runs no interpreter inside a line",

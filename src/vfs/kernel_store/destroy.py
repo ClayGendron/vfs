@@ -19,13 +19,15 @@ flush goes first, so rows written behind wait a chunk and not a pass.
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, TypeAlias
 
-from sqlalchemy import and_, exists, select
+from sqlalchemy import and_, delete, exists, select
+
+from vfs.call_ids import floor_ulid
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Sequence
-    from datetime import datetime
 
     from sqlalchemy import Column, Table
 
@@ -133,6 +135,60 @@ def expiry_destroyer(
         return removed
 
     return destroy
+
+
+def cutoff_and_ulid_floor(now: datetime, lifetime: timedelta) -> tuple[datetime, str] | None:
+    """Compute UTC ``(cutoff, floor_ulid(cutoff))``, or ``None`` if *now - lifetime* underflows ``datetime.min``."""
+    utc = now.astimezone(UTC) if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    try:
+        cutoff = utc - lifetime
+    except OverflowError:
+        return None
+    return (cutoff, floor_ulid(cutoff))
+
+
+async def oldest_expired_ulid(
+    transaction: Transaction, key: Column[Any], floor: str, *, after: str | None = None
+) -> str | None:
+    """Return the smallest ULID in *key* below *floor* (and above *after* when set) via its primary key."""
+    predicate = key < floor if after is None else and_(key > after, key < floor)
+    return (await transaction.execute(select(key).where(predicate).order_by(key).limit(1))).scalar_one_or_none()
+
+
+async def delete_ulid_chunk(
+    transaction: Transaction,
+    *,
+    table: Table,
+    key: Column[Any],
+    floor: str,
+    limit: int,
+    cursor: PassCursor,
+    dependents: Sequence[Column[Any]] = (),
+) -> int:
+    """Delete at most *limit* rows from *table* (and *dependents*) in one two-sided ULID primary-key range."""
+    after = cursor.after
+    oldest = await oldest_expired_ulid(transaction, key, floor, after=after)
+    if oldest is None and after is not None:
+        oldest = await oldest_expired_ulid(transaction, key, floor)
+    if oldest is None:
+        return 0
+
+    last = (
+        await transaction.execute(
+            select(key).where(key >= oldest, key < floor).order_by(key).limit(1).offset(limit - 1)
+        )
+    ).scalar_one_or_none()
+
+    for dep_col in dependents:
+        dep_range = (
+            and_(dep_col >= oldest, dep_col < floor) if last is None else and_(dep_col >= oldest, dep_col <= last)
+        )
+        await transaction.execute(delete(dep_col.table).where(dep_range))
+
+    key_range = and_(key >= oldest, key < floor) if last is None else and_(key >= oldest, key <= last)
+    deleted = delete(table).where(key_range).execution_options(preserve_rowcount=True)
+    cursor.stage(last)
+    return (await transaction.execute(deleted)).rowcount  # ty: ignore[missing-attribute]
 
 
 # ---------------------------------------------------------------------------

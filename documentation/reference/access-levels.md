@@ -34,17 +34,25 @@ The table shows each call on a file that someone else created. "Yes" means the c
 | `write` with `if_absent=True` | Permission denied | Permission denied | Permission denied | Already exists | Already exists | Already exists |
 | `edit` | Not found | Permission denied | Permission denied | Permission denied | Yes | Yes |
 | `chmod` | Not found | Permission denied | Permission denied | Permission denied | Yes | Yes |
+| `exec` of a tool (`/bin/<name>` or `/mcp/<server>/tools/<name>`) | Not found | Permission denied | Yes | Yes | Yes | Yes |
+| `exec` with `--help` on a tool | Not found | Permission denied | Yes | Yes | Yes | Yes |
 | `delete`, `move`, `restore` | Not found | Permission denied | Permission denied | Permission denied | Permission denied | Yes |
 | `grant`, `revoke`, `set_posture` | Not found | Permission denied | Permission denied | Permission denied | Permission denied | Yes |
 | `destroy` of a deleted file | Not found | Permission denied | Permission denied | Permission denied | Permission denied | Yes, where everyone holds `read_write` |
 
-`destroy` removes a deleted file for good, and `delete` moves a file to the trash. **Only the system actor destroys a file that everyone does not hold `read_write` on.** Any other caller is refused there with "Permission denied", whatever level it holds and even when it owns the file. The retention pass, `destroy` of `/.vfs/trash`, is refused to any other caller wherever a posture of the mount is below `read_write`. A mount's permission rule covers the path it names and the paths beneath it, and nothing under `/.vfs`: to keep a caller from the retention pass, declare `read` at `/.vfs/trash`.
+`destroy` removes a deleted file for good, and `delete` moves a file to the trash. **Only the system actor destroys a file that everyone does not hold `read_write` on.** Any other caller is refused there with "Permission denied", whatever level it holds and even when it owns the file. The retention pass, `destroy` of `/trash` (or `/trash/<mount>` for another mount), is refused to any other caller wherever a posture of the mount is below `read_write`. A mount's permission map governs writes and retention at the mount's paths, so setting a mount read-only refuses retention there as well.
+
+A registered [tool](glossary.md#tool) at `/bin/<name>` follows the same levels: `read` lets a caller read its [manual](glossary.md#manual), rank it with `search`, and run it with `exec`. `exec` asks `read` of everything it runs: a host's tool, a word vfs ships, a connected server's tool and a stored script alike. A tool a caller may only list is found by `ls` and `glob` and never by `search`.
+
+A tree published at `read` lets every caller who can read a tool run it. Because a level covers a path and everything below it, a caller who holds `read` at `/` may run every tool. **A posture closes a tool to the callers whose level comes from a posture, and never to a caller who was granted `read` above it**: a grant only adds access. A host that keeps a tool from some callers closes it with a posture at the tool's path, and grants the others `read` at the paths they need and not at `/`. An edge may name a tool as either end, a connected server's tool at `/mcp/<server>/tools/<name>` as well, and a tool end needs what a file end needs in its place: `contribute` at the tool's path lets a caller link from the tool (beneath `/bin`, only the system holds above `read`), and `list` lets it link to the tool. A walk shows a tool by the caller's level there, and a tool the caller may not list is in no walk.
+
+A [connected server](glossary.md#connected-server) under `/mcp/<server>` follows the same tree of levels. Because each resource is named from the SHA-256 of its URI, a grant at a resource's path (`/mcp/<server>/resources/<id>`) is a grant on its URI. A grant at a tool's path (`/mcp/<server>/tools/<name>`) is a grant on its name, whatever the server later lists under that name.
 
 An append at `add` keeps every byte the file held, and the file keeps its old body as a version. An append that would turn a text file into a bytes file needs `contribute`, as a write does. Bytes that are not text turn a text file into a bytes file, and a read of it then returns no text.
 
 The shell shows these levels as the `r` and `w` of a mode: `r` on a file where `read` passes, `w` on a file where an overwrite passes, and `w` on a directory where a fresh name beneath it may be created. The shell reference's *Modes* section has the whole rule.
 
-`chmod` sets or clears a file's executable bit, and needs what `edit` needs. The bit marks a file as meant to be run; it is not a right. An append keeps the bit and may not state one, so a caller at `add` never changes another's bit. A caller at `add` may state the bit on a file it creates, since that file is its own.
+`chmod` sets or clears a file's executable bit, and needs what `edit` needs. The bit marks a file as meant to be run; it is not a right. Running a file needs `read` and the bit. A script acts as whoever runs it. Running a file another caller wrote gives that file the runner's rights for the run, and nothing of the rights of the caller who wrote it. A file on `PATH` is found only by a caller who may list it and read it; a hidden file answers as an absent one. A directory on `PATH` is trusted by everyone who searches it: whoever may write there chooses what a typed name runs, with the rights of the caller who typed it. An append keeps the bit and may not state one, so a caller at `add` never changes another's bit. A caller at `add` may state the bit on a file it creates, since that file is its own.
 
 ## Files the Caller Created
 
@@ -53,6 +61,16 @@ A named caller owns each file it creates. **An owner may always read, overwrite,
 Moving a file creates it at a new path, so an owner needs `add` at the destination to move their own file.
 
 A file written by the system, or by a caller with no name, has no owner.
+
+## A Caller's Home
+
+A caller with exactly one subject also holds `read_write` at and beneath its [home](glossary.md#home), `/home` and then a name made from that subject, such as `/home/ann`. No grant row is stored for it: VFS adds the rule each time it compiles the caller's rights. With the owner rule above, it is one of the two rights no stored row gives. A caller holds nothing at another's home but what was granted to it there, and a posture at or beneath `/home` is set by the system alone, so a caller shares from its home by a grant. A set of subjects, the system and a caller with no name have no home. [Give Each Caller a Home](../how-to/give-each-caller-a-home.md) shows it in use.
+
+## Where Tools Stand
+
+A root storage that keeps tools holds every caller but the system at `read` or below at and beneath `/bin`, whatever the posture or any grant there or above gives. There, a named caller holding `read_write` at `/` writes, moves, deletes and destroys nothing and sets no access; only the system does. A posture beneath `/bin` below `read` closes a tool to every caller whose level there comes from a posture, and a posture or a grant above `read` is kept as written and gives `read`. `/mcp` is not held at `read`. It stays a router view whose rights are stored at its seam address (`/.vfs/mcp`), so a caller who holds `read_write` there may grant and set a posture beneath `/mcp`, as at any other path; on a root left open, that is every caller. Mutations to files beneath `/mcp` are refused as a view.
+
+A tool's entry at `/bin/<name>` is a file of the root storage, and only the system writes beneath `/bin`: each process writes the manuals of its tools there as the system, and `remove_tool` moves an entry to the trash. `read` at a tool's path runs the tool, so a caller who holds `read` at `/` by the posture there runs every tool unless a posture at `/bin` or the tool's path closes it, and a caller granted `read` at `/` runs every tool. A grant or a posture at `/bin/<name>` is stored at that path.
 
 ## Who Holds a Level
 

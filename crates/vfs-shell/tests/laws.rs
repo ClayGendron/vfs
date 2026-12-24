@@ -995,3 +995,995 @@ fn pipeline_stages_keep_their_own_substitution_status() {
         "sibling pipeline substitutions inflated each other's xtrace depth:\n{stderr}"
     );
 }
+
+#[test]
+fn a_command_word_is_looked_up_after_a_function_and_a_builtin() {
+    let mut host = MemoryHost::new();
+    host.add_dir("/work/sub");
+    host.add_executable("/work/echo", b"echo from-file\n");
+    host.add_executable("/work/myfn", b"echo from-file\n");
+    host.add_executable("/work/hostcmd", b"echo from-file\n");
+    host.add_executable("/work/curl", b"echo from-file\n");
+    host.add_executable("/work/tool", b"echo from-work\n");
+    host.add_executable("/work/sub/tool", b"echo from-sub\n");
+    host.add_executable("/alt/tool", b"echo from-alt\n");
+    host.add_executable("/bin/tool", b"echo from-bin\n");
+    host.add_program_without_input("hostcmd", |_, _| (b"from-host\n".to_vec(), Vec::new(), 0));
+    host.refuse_program("curl", 126, "network access is not available");
+
+    let run_with = |host: &mut MemoryHost, line: &str| {
+        let mut cfg = config(host, Limits::default());
+        cfg.cwd = "/work".to_owned();
+        cfg.env.push(("PATH".to_owned(), "/bin".to_owned()));
+        cfg.programs
+            .push(("hostcmd".to_owned(), shell::machine::ProgramKind::Host));
+        host.run(line, cfg)
+    };
+
+    // Function beats file; builtin beats file; host program & refused curl send no Lookup.
+    let out = run_with(
+        &mut host,
+        "PATH=/work:/bin; myfn() { echo from-fn; }; myfn; echo from-builtin; hostcmd; curl; echo $?",
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "from-fn\nfrom-builtin\nfrom-host\n126\n"
+    );
+    assert!(
+        !out.requests.iter().any(|r| r.contains("Lookup")),
+        "expected no Lookup for fn/builtin/host/curl: {:?}",
+        out.requests
+    );
+
+    // Prefix assignment of PATH searches only that PATH for that command.
+    let prefix = run_with(&mut host, "PATH=/alt tool");
+    assert_eq!(String::from_utf8(prefix.stdout).unwrap(), "from-alt\n");
+    assert!(
+        prefix
+            .requests
+            .iter()
+            .any(|r| r.contains("Lookup { candidates: [\"/alt/tool\"]")),
+        "{:?}",
+        prefix.requests
+    );
+
+    // Empty component, empty PATH, unset PATH, relative component after cd, deduplication.
+    let empty_comp = run_with(&mut host, "PATH=:/bin::/bin:/alt: tool");
+    assert!(
+        empty_comp
+            .requests
+            .iter()
+            .any(|r| r
+                .contains("Lookup { candidates: [\"/work/tool\", \"/bin/tool\", \"/alt/tool\"]")),
+        "{:?}",
+        empty_comp.requests
+    );
+    let empty_path = run_with(&mut host, "PATH= tool");
+    assert!(
+        empty_path
+            .requests
+            .iter()
+            .any(|r| r.contains("Lookup { candidates: [\"/work/tool\"]")),
+        "{:?}",
+        empty_path.requests
+    );
+    let unset_path = run_with(&mut host, "unset PATH; tool");
+    assert!(
+        unset_path
+            .requests
+            .iter()
+            .any(|r| r.contains("Lookup { candidates: [\"/work/tool\"]")),
+        "{:?}",
+        unset_path.requests
+    );
+    let rel = run_with(&mut host, "cd /work; PATH=sub:/bin tool");
+    assert_eq!(String::from_utf8(rel.stdout).unwrap(), "from-sub\n");
+    assert!(
+        rel.requests
+            .iter()
+            .any(|r| r.contains("Lookup { candidates: [\"/work/sub/tool\", \"/bin/tool\"]")),
+        "{:?}",
+        rel.requests
+    );
+
+    // command -p uses config.default_path even after PATH changed.
+    let cmd_p = run_with(&mut host, "PATH=/alt; command -p tool");
+    assert_eq!(String::from_utf8(cmd_p.stdout).unwrap(), "from-bin\n");
+    assert!(
+        cmd_p
+            .requests
+            .iter()
+            .any(|r| r.contains("Lookup { candidates: [\"/bin/tool\"]")),
+        "{:?}",
+        cmd_p.requests
+    );
+
+    // Slash word names one candidate and sends no Start.
+    let slash = run_with(&mut host, "./sub/tool");
+    assert_eq!(String::from_utf8(slash.stdout).unwrap(), "from-sub\n");
+    assert!(
+        slash
+            .requests
+            .iter()
+            .any(|r| r.contains("Lookup { candidates: [\"/work/sub/tool\"]")),
+        "{:?}",
+        slash.requests
+    );
+    assert!(
+        !slash.requests.iter().any(|r| r.contains("Start {")),
+        "{:?}",
+        slash.requests
+    );
+}
+
+#[test]
+fn the_candidates_of_a_lookup_are_held_against_the_memory_budget() {
+    // 1,000 distinct components and a 200-byte name form about 207 KB of candidates from a
+    // line of about 8 KB, so the candidates alone pass a 64 KiB budget.
+    let path: Vec<String> = (0..1000).map(|i| format!("/d{i:04}")).collect();
+    let path = path.join(":");
+    let name = "t".repeat(200);
+    let small = Limits {
+        memory_bytes: 64 << 10,
+        ..Limits::default()
+    };
+    for line in [
+        format!("PATH={path}; {name}"),
+        format!("PATH={path}; type {name}"),
+    ] {
+        let outcome = run(&line, small, |_| {});
+        assert_eq!(
+            outcome.ended,
+            Some(Fatal::Budget(BudgetKey::MemoryBytes, 64 << 10)),
+            "status {}",
+            outcome.status
+        );
+        assert!(
+            !outcome.requests.iter().any(|r| r.contains("Lookup {")),
+            "the candidates are refused before they are sent"
+        );
+    }
+
+    // Under a budget that holds one lookup's candidates but not ten, ten lookups run: each
+    // lookup's candidates are given back once it is answered.
+    let one = Limits {
+        memory_bytes: 512 << 10,
+        ..Limits::default()
+    };
+    let outcome = run(
+        &format!("PATH={path}; for i in 1 2 3 4 5 6 7 8 9 10; do {name}; done; echo $?"),
+        one,
+        |_| {},
+    );
+    assert_eq!(outcome.ended, None, "status {}", outcome.status);
+    assert_eq!(String::from_utf8(outcome.stdout).unwrap(), "127\n");
+    assert_eq!(
+        outcome
+            .requests
+            .iter()
+            .filter(|r| r.contains("Lookup {"))
+            .count(),
+        10
+    );
+
+    // The same holds for `type`, which looks up every runnable candidate.
+    let outcome = run(
+        &format!("PATH={path}; for i in 1 2 3 4 5 6 7 8 9 10; do type {name}; done"),
+        one,
+        |_| {},
+    );
+    assert_eq!(outcome.ended, None, "status {}", outcome.status);
+    assert_eq!(
+        outcome
+            .requests
+            .iter()
+            .filter(|r| r.contains("Lookup {"))
+            .count(),
+        10
+    );
+}
+
+#[test]
+fn type_command_which_and_hash_report_what_a_command_would_run() {
+    let mut host = MemoryHost::new();
+    host.add_dir("/work");
+    host.add_executable("/first/tool", b"echo 1\n");
+    host.add_executable("/second/tool", b"echo 2\n");
+    host.add_executable("/first/echo", b"echo file-echo\n");
+    host.add_file("/first/nobit", b"echo no\n");
+    host.add_executable("/work/local.sh", b"echo local\n");
+
+    let mut cfg = config(&host, Limits::default());
+    cfg.cwd = "/work".to_owned();
+    cfg.env
+        .push(("PATH".to_owned(), "/first:/second:/first".to_owned()));
+
+    let script = concat!(
+        "f() { :; }\n",
+        "type tool; echo s1=$?\n",
+        "type -t tool; echo s2=$?\n",
+        "type -p tool; echo s3=$?\n",
+        "type -P tool; echo s4=$?\n",
+        "type -a tool; echo s5=$?\n",
+        "type -P echo; echo s6=$?\n",
+        "type -a echo; echo s7=$?\n",
+        "type ./local.sh; type -p ./local.sh; command -v ./local.sh; which ./local.sh\n",
+        "command -v tool; command -V tool\n",
+        "which tool; echo w1=$?; which echo; echo w2=$?; which nobit; echo w3=$?\n",
+        "type nobit 2>/dev/null; echo nb=$?\n",
+        "hash; echo h0=$?\n",
+        "hash tool; echo h1=$?\n",
+        "hash echo; echo h2=$?\n",
+        "hash f; echo h3=$?\n",
+        "hash -t tool; echo h4=$?\n",
+        "hash -t missing 2>&1; echo h5=$?\n",
+        "hash missing 2>&1; echo h6=$?\n",
+        "hash -r; echo h7=$?\n",
+    );
+    let out = host.run(script, cfg);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stdout.contains("tool is /first/tool\ns1=0\n"), "{stdout}");
+    assert!(stdout.contains("file\ns2=0\n"), "{stdout}");
+    assert!(stdout.contains("/first/tool\ns3=0\n"), "{stdout}");
+    assert!(stdout.contains("/first/tool\ns4=0\n"), "{stdout}");
+    // type -a deduplicates repeated /first on PATH.
+    assert!(
+        stdout.contains("tool is /first/tool\ntool is /second/tool\ns5=0\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("/first/echo\ns6=0\n"), "{stdout}");
+    assert!(
+        stdout.contains("echo is a shell builtin\necho is /first/echo\ns7=0\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("./local.sh is ./local.sh\n./local.sh\n./local.sh\n./local.sh\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("/first/tool\ntool is /first/tool\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("/first/tool\nw1=0\n/first/echo\nw2=0\nw3=1\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("nb=1\n"), "{stdout}");
+    assert!(
+        stdout.contains("hash: hash table empty\nh0=0\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("h1=0\nh2=0\nh3=0\n"), "{stdout}");
+    assert!(stdout.contains("/first/tool\nh4=0\n"), "{stdout}");
+    assert!(
+        stdout.contains("hash: missing: not found\nh5=1\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("hash: missing: not found\nh6=1\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("h7=0\n"), "{stdout}");
+    assert!(stderr.is_empty(), "unexpected stderr: {stderr}");
+}
+
+/// Run `source` on a host that misses every `Start` and answers every `Lookup` with `refusal`.
+fn run_refused_lookup(source: &str, refusal: &Reply) -> (i32, String) {
+    use shell::machine::HostError;
+    use shell::programs;
+
+    let cfg = Config {
+        cwd: "/work".to_owned(),
+        env: vec![("PATH".to_owned(), "/w".to_owned())],
+        programs: programs::NAMES
+            .iter()
+            .map(|n| ((*n).to_owned(), ProgramKind::Library))
+            .collect(),
+        ..Config::default()
+    };
+    let mut m = Machine::with_library(source, cfg, Some(programs::run_boxed)).unwrap();
+    let mut replies = Vec::new();
+    let mut stdout = Vec::new();
+    loop {
+        let step = m.step(std::mem::take(&mut replies));
+        for (stream, bytes) in step.output {
+            if stream == shell::machine::Stream::Stdout {
+                stdout.extend_from_slice(&bytes);
+            }
+        }
+        match step.status {
+            Status::Running => {
+                for (key, req) in step.requests {
+                    let reply = match req {
+                        Request::Start { .. } => Reply::Error(HostError::NotFound),
+                        Request::Lookup { .. } => refusal.clone(),
+                        _ => Reply::Done,
+                    };
+                    replies.push((key, reply));
+                }
+            }
+            Status::Done(code) | Status::Ended(_, code) => {
+                return (code, String::from_utf8_lossy(&stdout).into_owned());
+            }
+        }
+    }
+}
+
+#[test]
+fn type_command_which_and_hash_say_a_refused_lookup_was_refused() {
+    use shell::machine::HostError;
+
+    let script = concat!(
+        "type s.sh 2>&1; echo t=$?\n",
+        "type -t s.sh 2>&1; echo tt=$?\n",
+        "type -P s.sh 2>&1; echo tp=$?\n",
+        "type -a echo 2>&1; echo ta=$?\n",
+        "command -v s.sh 2>&1; echo cv=$?\n",
+        "command -V s.sh 2>&1; echo cw=$?\n",
+        "which s.sh 2>&1; echo w=$?\n",
+        "hash -t s.sh 2>&1; echo ht=$?\n",
+        "hash s.sh 2>&1; echo h=$?\n",
+    );
+    let refusals = [
+        (
+            Reply::Refused {
+                status: 126,
+                message: "Permission denied".to_owned(),
+            },
+            "Permission denied",
+        ),
+        (Reply::Error(HostError::Io), "Input/output error"),
+    ];
+    for (refusal, words) in &refusals {
+        let (status, stdout) = run_refused_lookup(script, refusal);
+        assert_eq!(status, 0, "{stdout}");
+        assert!(!stdout.contains("not found"), "{stdout}");
+        for (command, marker) in [
+            ("type", "t=1"),
+            ("type", "tt=1"),
+            ("type", "tp=1"),
+            ("command", "cv=1"),
+            ("command", "cw=1"),
+            ("which", "w=1"),
+            ("hash", "ht=1"),
+            ("hash", "h=1"),
+        ] {
+            let said = format!("{command}: s.sh: {words}\n{marker}\n");
+            assert!(stdout.contains(&said), "{said:?} in {stdout}");
+        }
+        // A builtin found before the lookup keeps its line and status; the refusal is said after it.
+        let said = format!("echo is a shell builtin\nbash: line 4: type: echo: {words}\nta=0\n");
+        assert!(stdout.contains(&said), "{said:?} in {stdout}");
+    }
+}
+
+#[test]
+fn xargs_env_and_timeout_resolve_a_command_as_a_line_does() {
+    let mut host = MemoryHost::new();
+    host.add_dir("/work");
+    host.add_executable("/work/s.sh", b"echo \"A=$A args=$*\"\n");
+
+    let run_with = |host: &mut MemoryHost, line: &str| {
+        let mut cfg = config(host, Limits::default());
+        cfg.cwd = "/work".to_owned();
+        cfg.env.push(("PATH".to_owned(), "/bin".to_owned()));
+        host.run(line, cfg)
+    };
+
+    let env_out = run_with(&mut host, "env A=1 ./s.sh hi");
+    assert_eq!(
+        env_out.status,
+        0,
+        "stderr: {:?}",
+        String::from_utf8_lossy(&env_out.stderr)
+    );
+    assert_eq!(String::from_utf8(env_out.stdout).unwrap(), "A=1 args=hi\n");
+    assert!(
+        env_out
+            .requests
+            .iter()
+            .any(|r| r.contains("Lookup { candidates: [\"/work/s.sh\"]"))
+    );
+    assert!(
+        env_out
+            .requests
+            .iter()
+            .any(|r| r.contains("Execute { path: \"/work/s.sh\""))
+    );
+
+    let xargs_out = run_with(&mut host, "printf 'one two\\n' | xargs ./s.sh");
+    assert_eq!(
+        xargs_out.status,
+        0,
+        "stderr: {:?}",
+        String::from_utf8_lossy(&xargs_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(xargs_out.stdout).unwrap(),
+        "A= args=one two\n"
+    );
+    assert!(
+        xargs_out
+            .requests
+            .iter()
+            .any(|r| r.contains("Execute { path: \"/work/s.sh\""))
+    );
+
+    let timeout_out = run_with(&mut host, "timeout 5 ./s.sh ok");
+    assert_eq!(
+        timeout_out.status,
+        0,
+        "stderr: {:?}",
+        String::from_utf8_lossy(&timeout_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(timeout_out.stdout).unwrap(),
+        "A= args=ok\n"
+    );
+    assert!(
+        timeout_out
+            .requests
+            .iter()
+            .any(|r| r.contains("Execute { path: \"/work/s.sh\"")
+                && r.contains("timeout_ms: Some(5000)")),
+        "{:?}",
+        timeout_out.requests
+    );
+
+    // find -exec stays refused.
+    let find_out = run_with(&mut host, "find /work -exec ./s.sh {} \\;");
+    assert_ne!(find_out.status, 0);
+
+    // Trailing slash on a regular file is 126 Not a directory, not executable, and bash refuses it too.
+    let slash_out = run_with(&mut host, "./s.sh/");
+    assert_eq!(slash_out.status, 126);
+    assert!(
+        String::from_utf8_lossy(&slash_out.stderr).contains("Not a directory"),
+        "{:?}",
+        String::from_utf8_lossy(&slash_out.stderr)
+    );
+    let type_slash = run_with(&mut host, "type ./s.sh/");
+    assert_eq!(type_slash.status, 1);
+    let bash_slash = run_with(&mut host, "bash ./s.sh/");
+    assert_eq!(bash_slash.status, 126);
+    assert!(
+        String::from_utf8_lossy(&bash_slash.stderr).contains("Not a directory"),
+        "{:?}",
+        String::from_utf8_lossy(&bash_slash.stderr)
+    );
+
+    // Bare `..` never lexically collapses a PATH component to execute a regular file.
+    let dotdot_out = run_with(&mut host, "PATH=/work/s.sh/anything ..");
+    assert_eq!(dotdot_out.status, 127);
+
+    // hash -l with no operands prints nothing and exits 0.
+    let hash_l = run_with(&mut host, "hash -l");
+    assert_eq!(hash_l.status, 0);
+    assert!(hash_l.stdout.is_empty());
+
+    // refused_programs (e.g. curl) are never reported on PATH by type/which/command/hash.
+    host.add_executable("/work/curl", b"echo no\n");
+    let mut cfg = config(&host, Limits::default());
+    cfg.cwd = "/work".to_owned();
+    cfg.env.push(("PATH".to_owned(), "/work:/bin".to_owned()));
+    cfg.refused_programs = vec!["curl".to_owned()];
+    let refused_queries = host.run(
+        "type curl 2>/dev/null; echo t=$?; which curl; echo w=$?; command -v curl; echo c=$?; hash -t curl 2>/dev/null; echo h=$?",
+        cfg,
+    );
+    assert_eq!(
+        String::from_utf8(refused_queries.stdout).unwrap(),
+        "t=1\nw=1\nc=1\nh=1\n"
+    );
+    assert!(
+        !refused_queries
+            .requests
+            .iter()
+            .any(|r| r.contains("Lookup")),
+        "{:?}",
+        refused_queries.requests
+    );
+}
+
+#[test]
+fn execute_timed_out_marks_timeout_bounds_reached() {
+    use shell::machine::{EntryKind, LookupEntry, Machine, Reply, Request, Status};
+    use shell::programs;
+
+    let run_timed = |source: &str| -> (i32, String, String, usize) {
+        let cfg = Config {
+            cwd: "/work".to_owned(),
+            env: vec![("PATH".to_owned(), "/bin".to_owned())],
+            programs: programs::NAMES
+                .iter()
+                .map(|n| ((*n).to_owned(), ProgramKind::Library))
+                .collect(),
+            ..Config::default()
+        };
+        let mut m = Machine::with_library(source, cfg, Some(programs::run_boxed)).unwrap();
+        let mut replies = Vec::new();
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut exec_count = 0usize;
+        loop {
+            let step = m.step(std::mem::take(&mut replies));
+            for (stream, bytes) in step.output {
+                match stream {
+                    shell::machine::Stream::Stdout => stdout.extend_from_slice(&bytes),
+                    shell::machine::Stream::Stderr => stderr.extend_from_slice(&bytes),
+                }
+            }
+            match step.status {
+                Status::Running => {
+                    for (key, req) in step.requests {
+                        let reply = match req {
+                            Request::Lookup { .. } => Reply::Found {
+                                entries: vec![LookupEntry {
+                                    index: 0,
+                                    kind: EntryKind::File,
+                                    executable: true,
+                                    readable: true,
+                                }],
+                            },
+                            Request::Execute { .. } => {
+                                exec_count += 1;
+                                Reply::TimedOut
+                            }
+                            _ => Reply::Done,
+                        };
+                        replies.push((key, reply));
+                    }
+                }
+                Status::Done(code) | Status::Ended(_, code) => {
+                    return (
+                        code,
+                        String::from_utf8_lossy(&stdout).into_owned(),
+                        String::from_utf8_lossy(&stderr).into_owned(),
+                        exec_count,
+                    );
+                }
+            }
+        }
+    };
+
+    let (rc_kill, _, _, _) = run_timed("timeout -s KILL 1 ./hang.sh");
+    assert_eq!(rc_kill, 137);
+    let (rc_pres, _, _, _) = run_timed("timeout --preserve-status 1 ./hang.sh");
+    assert_eq!(rc_pres, 143);
+    let (rc_verb, _, err_verb, _) = run_timed("timeout -v 1 ./hang.sh");
+    assert_eq!(rc_verb, 124);
+    assert!(err_verb.contains("sending signal TERM"), "{err_verb}");
+    let (rc_xargs, _, _, execs) =
+        run_timed("printf 'a\\nb\\nc\\n' | timeout 1 xargs -n1 ./hang.sh");
+    assert_eq!(rc_xargs, 124);
+    assert_eq!(execs, 1);
+}
+
+/// A host whose every `Execute` spends `cost` milliseconds of its clock, or is ended at its
+/// `timeout_ms` when that is less, and whose clock answers `Value { Clock }`.
+fn run_charged(source: &str, cost: u64) -> (i32, usize, usize, Vec<String>) {
+    use shell::machine::{EntryKind, HostError, LookupEntry, ValueKind};
+    use shell::programs;
+
+    let cfg = Config {
+        cwd: "/work".to_owned(),
+        env: vec![("PATH".to_owned(), "/bin".to_owned())],
+        programs: programs::NAMES
+            .iter()
+            .map(|n| ((*n).to_owned(), ProgramKind::Library))
+            .collect(),
+        ..Config::default()
+    };
+    let mut m = Machine::with_library(source, cfg, Some(programs::run_boxed)).unwrap();
+    let mut replies = Vec::new();
+    let (mut clock, mut started, mut finished) = (0u64, 0usize, 0usize);
+    let mut asked = Vec::new();
+    loop {
+        let step = m.step(std::mem::take(&mut replies));
+        match step.status {
+            Status::Running => {
+                for (key, req) in step.requests {
+                    asked.push(format!("{req:?}"));
+                    let reply = match req {
+                        Request::Start { .. } => Reply::Error(HostError::NotFound),
+                        Request::Lookup { .. } => Reply::Found {
+                            entries: vec![LookupEntry {
+                                index: 0,
+                                kind: EntryKind::File,
+                                executable: true,
+                                readable: true,
+                            }],
+                        },
+                        Request::Value {
+                            kind: ValueKind::Clock,
+                        } => Reply::Text(clock.to_string()),
+                        Request::Execute { timeout_ms, .. } => {
+                            started += 1;
+                            match timeout_ms {
+                                Some(left) if left < cost => {
+                                    clock += left;
+                                    Reply::TimedOut
+                                }
+                                _ => {
+                                    clock += cost;
+                                    Reply::Started { input: false }
+                                }
+                            }
+                        }
+                        Request::Feed { .. } => {
+                            finished += 1;
+                            Reply::Output {
+                                stdout: Vec::new(),
+                                stderr: Vec::new(),
+                                status: Some(0),
+                            }
+                        }
+                        _ => Reply::Done,
+                    };
+                    replies.push((key, reply));
+                }
+            }
+            Status::Done(code) | Status::Ended(_, code) => return (code, started, finished, asked),
+        }
+    }
+}
+
+#[test]
+fn timeout_charges_the_time_each_started_call_spent() {
+    // 4 calls of 600 ms under 1 s: the first ends at 600, the second is given 400 and cut there.
+    let (rc, started, finished, _) = run_charged(
+        "printf '1\\n2\\n3\\n4\\n' | timeout 1 xargs -n1 ./s.sh",
+        600,
+    );
+    assert_eq!((rc, started, finished), (124, 2, 1));
+
+    // Two calls spend 1.2 s exactly: nothing is left, so no third call starts.
+    let (rc, started, finished, _) = run_charged(
+        "printf '1\\n2\\n3\\n4\\n' | timeout 1.2 xargs -n1 ./s.sh",
+        600,
+    );
+    assert_eq!((rc, started, finished), (124, 2, 2));
+
+    // A /bin tool by its bare word is charged the same way.
+    let (rc, started, finished, asked) =
+        run_charged("printf '1\\n2\\n3\\n' | timeout 1 xargs -n1 tool", 600);
+    assert_eq!((rc, started, finished), (124, 2, 1));
+    assert!(
+        asked
+            .iter()
+            .any(|r| r.contains("Execute { path: \"/bin/tool\"")),
+        "{asked:?}"
+    );
+
+    // Calls that fit run to the end; with no `timeout` the clock is never read.
+    let (rc, started, finished, _) =
+        run_charged("printf '1\\n2\\n3\\n' | timeout 2 xargs -n1 ./s.sh", 600);
+    assert_eq!((rc, started, finished), (0, 3, 3));
+    let (rc, started, finished, asked) =
+        run_charged("printf '1\\n2\\n3\\n4\\n' | xargs -n1 ./s.sh", 600);
+    assert_eq!((rc, started, finished), (0, 4, 4));
+    assert!(!asked.iter().any(|r| r.contains("Clock")), "{asked:?}");
+}
+
+#[test]
+fn which_finds_a_shell_word_and_type_names_it_a_builtin() {
+    let mut host = MemoryHost::new();
+    host.add_dir("/work");
+    host.add_executable("/bin/grep", b"echo from-file\n");
+    host.add_executable("/bin/cd", b"echo from-file\n");
+    let make = |host: &MemoryHost| {
+        let mut cfg = config(host, Limits::default());
+        cfg.env.push(("PATH".to_owned(), "/bin".to_owned()));
+        cfg
+    };
+
+    let script = concat!(
+        "type grep; echo t1=$?\n",
+        "type -t grep; echo t2=$?\n",
+        "type -a grep; echo t3=$?\n",
+        "type -P grep; echo t4=$?\n",
+        "command -v grep; echo c1=$?\n",
+        "which grep; echo w1=$?\n",
+        "which cd; echo w2=$?\n",
+        "PATH=/nowhere which grep; echo w3=$?\n",
+    );
+    let out = host.run(script, make(&host));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        stdout,
+        concat!(
+            "grep is a shell builtin\nt1=0\n",
+            "builtin\nt2=0\n",
+            "grep is a shell builtin\ngrep is /bin/grep\nt3=0\n",
+            "/bin/grep\nt4=0\n",
+            "grep\nc1=0\n",
+            "/bin/grep\nw1=0\n",
+            "/bin/cd\nw2=0\n",
+            "w3=1\n",
+        )
+    );
+
+    // A bare word of the shell is the shell's own: no Lookup and no Execute.
+    let bare = host.run("echo a | grep a", make(&host));
+    assert_eq!(String::from_utf8(bare.stdout).unwrap(), "a\n");
+    assert!(
+        !bare
+            .requests
+            .iter()
+            .any(|r| r.contains("Lookup") || r.contains("Execute")),
+        "{:?}",
+        bare.requests
+    );
+
+    // With its slash the word is the file at that path, started by one Execute.
+    let slashed = host.run("/bin/grep a", make(&host));
+    let executes = slashed
+        .requests
+        .iter()
+        .filter(|r| r.contains("Execute { path: \"/bin/grep\""))
+        .count();
+    assert_eq!(executes, 1, "{:?}", slashed.requests);
+
+    // A machine handed tables without the word looks it up once and runs the file on PATH.
+    let mut trimmed = make(&host);
+    trimmed.programs.retain(|(name, _)| name != "grep");
+    let looked = host.run("grep a", trimmed);
+    let lookups = looked
+        .requests
+        .iter()
+        .filter(|r| r.contains("Lookup {"))
+        .count();
+    assert_eq!(lookups, 1, "{:?}", looked.requests);
+    assert_eq!(String::from_utf8(looked.stdout).unwrap(), "from-file\n");
+}
+
+#[test]
+fn a_refused_special_builtin_ends_the_shell_that_runs_it() {
+    let special = [
+        "break", ":", ".", "continue", "eval", "exec", "exit", "export", "readonly", "return",
+        "set", "shift", "times", "trap", "unset",
+    ];
+    // A refused construct (`.`, `eval`, `exec`, `trap`) is refused when the line is parsed, before any word runs.
+    let parsed = |word: &&str| !shell::syntax::REFUSED.iter().any(|(name, _)| name == word);
+    for word in special.into_iter().filter(parsed) {
+        let mut host = world();
+        let make = |host: &MemoryHost| {
+            let mut cfg = config(host, Limits::default());
+            cfg.refused_builtins = vec![word.to_owned()];
+            cfg
+        };
+        for script in [
+            format!("{word}; echo after"),
+            format!("f() {{ {word}; echo inner; }}; f; echo after"),
+        ] {
+            let cfg = make(&host);
+            let out = host.run(&script, cfg);
+            assert_eq!(
+                (out.status, out.stdout.as_slice()),
+                (126, &b""[..]),
+                "{script}"
+            );
+        }
+        let cfg = make(&host);
+        let out = host.run(&format!("( {word} ); echo \"sub $?\""), cfg);
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            "sub 126\n",
+            "{word}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_builtin_is_a_file_on_path() {
+    let mut host = world();
+    let mut cfg = config(&host, Limits::default());
+    cfg.env.push(("PATH".to_owned(), "/bin".to_owned()));
+    cfg.refused_builtins = vec!["cd".to_owned()];
+    let out = host.run("cd /; echo after", cfg);
+    assert_eq!(
+        (out.status, String::from_utf8(out.stdout).unwrap().as_str()),
+        (0, "after\n")
+    );
+    let lookups = |name: &str| {
+        out.requests
+            .iter()
+            .filter(|r| r.contains("Lookup") && r.contains(&format!("/bin/{name}\"")))
+            .count()
+    };
+    assert_eq!(
+        (lookups("cd"), lookups("echo")),
+        (1, 0),
+        "{:?}",
+        out.requests
+    );
+}
+
+/// Every request `source` asks, on a host that starts `./s.sh` and `prog`, each reading its input, and
+/// answers each feed with a chunk of standard output, and no status before the `last` feed.
+fn asked_of_a_program_left(
+    source: &str,
+    last: usize,
+    fails: impl Fn(&Request) -> bool,
+) -> Vec<Request> {
+    use shell::machine::{EntryKind, HostError, LookupEntry};
+    use shell::programs;
+
+    let cfg = Config {
+        cwd: "/work".to_owned(),
+        programs: programs::NAMES
+            .iter()
+            .map(|n| ((*n).to_owned(), ProgramKind::Library))
+            .collect(),
+        ..Config::default()
+    };
+    let mut m = Machine::with_library(source, cfg, Some(programs::run_boxed)).unwrap();
+    let mut world = world();
+    world.read_chunk = Some(4);
+    let mut replies = Vec::new();
+    let mut asked = Vec::new();
+    let mut feeds = 0usize;
+    loop {
+        let step = m.step(std::mem::take(&mut replies));
+        if step.status != Status::Running {
+            return asked;
+        }
+        for (key, request) in step.requests {
+            let reply = if fails(&request) {
+                Reply::Error(HostError::Io)
+            } else {
+                match &request {
+                    Request::Start { name, .. } if name != "prog" => {
+                        Reply::Error(HostError::NotFound)
+                    }
+                    Request::Lookup { .. } => Reply::Found {
+                        entries: vec![LookupEntry {
+                            index: 0,
+                            kind: EntryKind::File,
+                            executable: true,
+                            readable: true,
+                        }],
+                    },
+                    Request::Start { piped, .. } | Request::Execute { piped, .. } => {
+                        Reply::Started { input: *piped }
+                    }
+                    Request::Feed { eof, .. } => {
+                        feeds += usize::from(*eof);
+                        Reply::Output {
+                            stdout: if *eof { b"line\n".to_vec() } else { Vec::new() },
+                            stderr: Vec::new(),
+                            status: (feeds >= last).then_some(0),
+                        }
+                    }
+                    Request::Drop { .. } => Reply::Done,
+                    other => world.answer_keyed(&key, other),
+                }
+            };
+            asked.push(request);
+            replies.push((key, reply));
+        }
+    }
+}
+
+#[test]
+fn a_program_the_machine_leaves_is_dropped_once_and_a_finished_one_never() {
+    let started = |asked: &[Request]| {
+        asked
+            .iter()
+            .filter(|r| matches!(r, Request::Start { name, .. } if name == "prog"))
+            .count()
+            + asked
+                .iter()
+                .filter(|r| matches!(r, Request::Execute { .. }))
+                .count()
+    };
+    let dropped = |asked: &[Request]| {
+        asked
+            .iter()
+            .filter(|r| matches!(r, Request::Drop { .. }))
+            .count()
+    };
+    let nothing = |_: &Request| false;
+    for command in ["prog", "./s.sh", "bash s.sh"] {
+        // Its reader has gone before the program said its last.
+        let left = asked_of_a_program_left(&format!("{command} | :"), usize::MAX, nothing);
+        assert_eq!(
+            (started(&left), dropped(&left)),
+            (1, 1),
+            "{command}: {left:?}"
+        );
+
+        // Its input cannot be read to the end: the first chunk comes and the second does not.
+        let source = format!("{command} < a.txt");
+        let lost = asked_of_a_program_left(
+            &source,
+            1,
+            |request| matches!(request, Request::Read { offset, .. } if *offset > 0),
+        );
+        assert_eq!(
+            (started(&lost), dropped(&lost)),
+            (1, 1),
+            "{command}: {lost:?}"
+        );
+
+        // It said its status, so the host holds nothing: with a reader, and as its reader goes.
+        for source in [command.to_owned(), format!("{command} | :")] {
+            let ended = asked_of_a_program_left(&source, 1, nothing);
+            assert_eq!(
+                (started(&ended), dropped(&ended)),
+                (1, 0),
+                "{source}: {ended:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_script_reads_what_the_line_has_written_to_a_file_it_still_has_open() {
+    let on_the_host = |line: &str| {
+        let mut host = world();
+        host.add_executable("/work/step.sh", b"echo detail >> log.txt\n");
+        host.add_executable("/work/count.sh", b"grep -c . \"$1\"\n");
+        let mut cfg = config(&host, Limits::default());
+        cfg.env.push(("PATH".to_owned(), "/work".to_owned()));
+        let out = host.run(line, cfg);
+        (
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+            out.status,
+        )
+    };
+    for (line, stdout, stderr) in [
+        (
+            "{ echo start; ./step.sh; echo end; } >> log.txt; cat log.txt",
+            "start\ndetail\nend\n",
+            "",
+        ),
+        (
+            "{ echo a; echo b; ./count.sh out.txt >&2; } > out.txt",
+            "",
+            "2\n",
+        ),
+        (
+            "{ echo a; echo b; count.sh out.txt >&2; } > out.txt",
+            "",
+            "2\n",
+        ),
+        ("{ echo 'echo hi'; bash o.sh >&2; } > o.sh", "", "hi\n"),
+    ] {
+        assert_eq!(
+            on_the_host(line),
+            (stdout.to_owned(), stderr.to_owned(), 0),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn help_and_man_know_no_word_the_caller_does_not_hold() {
+    let mut host = world();
+    let mut cfg = config(&host, Limits::default());
+    cfg.refused_builtins = vec!["cd".to_owned(), "eval".to_owned()];
+    let script = concat!(
+        "help cd; echo h=$?; man cd; echo m=$?; help eval; echo e=$?; help -d cd pwd; echo d=$?\n",
+        "for word in $(help) $(help -d); do case $word in cd|eval|pwd) echo $word;; esac; done",
+    );
+    let out = host.run(script, cfg);
+    let (stdout, stderr) = (
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    );
+    assert_eq!(
+        stdout,
+        "h=1\nm=16\ne=1\npwd - Print the working directory.\nd=0\npwd\npwd\n"
+    );
+    assert_eq!(
+        stderr,
+        concat!(
+            "bash: line 1: help: no help topics match `cd'.  Try `help' to list the builtins.\n",
+            "No manual entry for cd\n",
+            "bash: line 1: help: no help topics match `eval'.  Try `help' to list the builtins.\n",
+        )
+    );
+}

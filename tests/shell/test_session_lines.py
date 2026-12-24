@@ -21,7 +21,7 @@ from vfs.kernel_store.store import KernelStoreUnavailable
 from vfs.kernel_store.turns import STATE_TURN_REMOVED, TURN_REMOVED
 from vfs.native import extension
 from vfs.paths import MAX_PATH_LENGTH
-from vfs.results import ErrorKind, Severity, classified
+from vfs.results import ErrorKind, SavedStream, Severity, classified
 from vfs.shell.host import ENVIRONMENT, HOST_SET, START_STATE
 from vfs.storage.backends.database import seams
 from vfs.storage.backends.memory import InMemoryStorage
@@ -234,13 +234,15 @@ async def test_an_exported_variable_reaches_the_next_line_and_an_unexported_one_
     second = await session.cli('echo "$K|$L|${U-none}|${OLDPWD-none}|$HOME"; type f')
 
     assert first == "hi\n"
-    assert second.stdout == "v|w|none|none|/\n" and second.exit_code != 0
+    assert second.stdout == "v|w|none|none|/home/ann\n" and second.exit_code != 0
 
 
-async def test_an_unset_of_a_host_variable_is_kept(fs: AsyncVirtualFileSystem, session: AsyncSession) -> None:
-    assert await printed(session, "unset HOME; export -n TZ") == ""
+async def test_an_unset_of_home_lasts_the_line_and_an_unset_of_tz_is_kept(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    assert await printed(session, 'unset HOME; export -n TZ; echo "[${HOME-unset}]"') == "[unset]\n"
 
-    assert await printed(session, 'echo "[${HOME-unset}][${TZ-unset}][$LC_ALL]"') == "[unset][unset][C.UTF-8]\n"
+    assert await printed(session, 'echo "[${HOME-unset}][${TZ-unset}][$LC_ALL]"') == "[/home/ann][unset][C.UTF-8]\n"
     kept = dict(decode_shell_state((await states(fs))[NO_TURN]).env)
     assert sorted(kept) == ["LC_ALL", "PATH"]
 
@@ -397,7 +399,11 @@ async def test_a_line_past_its_reply_through_a_session_is_cut_and_saved_and_its_
 
     if session.temp_path is None:
         pytest.skip("the root storage keeps no session folders")
-    assert cut.exit_code == 0 and len(cut.stdout) < 50_000 and [saved.stream for saved in cut.saved] == ["stdout"]
+    assert (
+        cut.exit_code == 0
+        and len(cut.stdout) < 50_000
+        and [saved.stream for saved in cut.saved if isinstance(saved, SavedStream)] == ["stdout"]
+    )
     assert order == ["record", "write"]
     assert await printed(session, "pwd; echo $K") == "/notes\nv\n"
 
@@ -480,7 +486,9 @@ async def test_variables_over_the_bound_keep_the_directory_and_warn_truncated(
 
     over = await session.cli('cd /notes; export BIG="$(cat /big.txt)"; export K=w')
 
-    counted = sum(len(name) + len(value) for name, value in [*ENVIRONMENT, ("K", "w"), ("BIG", "x" * bound)])
+    # The machine counts the HOME the host sets, though a session keeps none.
+    exported = [*ENVIRONMENT, ("HOME", "/home/ann"), ("K", "w"), ("BIG", "x" * bound)]
+    counted = sum(len(name) + len(value) for name, value in exported)
     assert over.exit_code == 0 and over.success
     [warning] = over.errors
     assert (warning.kind, warning.severity) == (ErrorKind.truncated, Severity.warning)

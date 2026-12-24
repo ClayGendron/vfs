@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 from typing import TYPE_CHECKING, Any, cast
 
+from tests.support.base_doubles import NO_TOOLS
 from tests.support.database_helpers import _url
 from tests.support.integrity_contract import plant_rewrite
 from vfs import AsyncVirtualFileSystem, Entry, VirtualFileSystem
@@ -158,7 +159,7 @@ async def test_chained_grep_and_shell_cat_on_damaged_file(tmp_path: FsPath) -> N
     await plant_rewrite(db, "/bad.txt", "needle corrupted")
 
     # grep is unverified (returns hits as pointers); following up with verified read refuses /bad.txt as integrity.
-    hits = await fs.grep("needle", allow_scan=True)
+    hits = await fs.grep("needle", globs_not=NO_TOOLS, allow_scan=True)
     assert [str(r.path) for r in hits.rows] == ["/bad.txt", "/ok.txt"]
     verified = await fs.read(paths=hits.paths)
     assert [str(r.path) for r in verified.rows] == ["/ok.txt"]

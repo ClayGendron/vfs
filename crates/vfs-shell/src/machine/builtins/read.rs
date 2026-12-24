@@ -502,8 +502,7 @@ pub(super) async fn mapfile(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: &[S
     }
     if let Some(var) = sh.vars.get(&target) {
         if var.has(vars::READONLY) {
-            let line = sh.lineno;
-            sh.error_text(&format!("bash: line {line}: {target}: readonly variable\n"))
+            sh.error_line(&format!("{target}: readonly variable"))
                 .await?;
             return Ok(1);
         }

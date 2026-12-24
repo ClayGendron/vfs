@@ -41,7 +41,7 @@ from dataclasses import KW_ONLY, InitVar, dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Final, Literal, cast, get_args
 
-from vfs.paths import TMP_ROOT, normalize_path, validate_path
+from vfs.paths import TMP_ROOT, home_path, normalize_path, validate_path
 from vfs.result_errors import ErrorKind, ResultError, classified
 
 if TYPE_CHECKING:
@@ -405,7 +405,8 @@ class Authority:
         A single subject owns what it makes. A set owns nothing: the row's
         container governs it, so ``None``. The system actor owns nothing,
         and so does anonymous — else every anonymous caller would own
-        every anonymous row.
+        every anonymous row. The subject named here is also the one that
+        has a :term:`home`, at :func:`home_of`.
         """
         if len(self.subjects) != 1 or self.is_anonymous:
             return None
@@ -414,6 +415,18 @@ class Authority:
 
 
 _ANONYMOUS_AUTHORITY: Final = Authority.anonymous()
+
+
+def home_of(authority: Authority) -> str | None:
+    """Return the home of *authority* beneath ``/home``, or ``None`` for a caller that has none.
+
+    A caller with exactly one subject that is neither the system nor without a name has a home,
+    the callers :attr:`Authority.owner_subject` names, at :func:`~vfs.paths.home_path` of that
+    subject. A set of subjects, the system and a caller with no name have none. The call does no
+    I/O and says nothing about whether the home stands.
+    """
+    owner = authority.owner_subject
+    return None if owner is None else home_path(owner)
 
 
 # ---------------------------------------------------------------------------

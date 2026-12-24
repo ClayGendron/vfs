@@ -19,6 +19,7 @@ import vfs.command_line
 import vfs.mcp.command
 from tests.support import command_line as command_line_support
 from tests.support.tokens import other_private_key, private_key, public_pem
+from vfs import InMemoryStorage, tool
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.cli import _run
@@ -821,8 +822,10 @@ async def test_serve_stdio_verbs_flag_exposes_all_agent_verbs(
     ):
         await session.initialize()
         listed = await session.list_tools()
-        assert len(listed.tools) == 22
-        assert "cli" not in {tool.name for tool in listed.tools}
+        assert len(listed.tools) == 23
+        names = {tool.name for tool in listed.tools}
+        assert "exec" in names
+        assert "cli" not in names
 
 
 async def test_run_serve_async_handles_unsupported_sigterm(
@@ -844,3 +847,35 @@ async def test_run_serve_async_handles_unsupported_sigterm(
     monkeypatch.setattr(vfs.mcp.command, "serve", _serves)
     await vfs.mcp.command._run_serve_async(fs, StdioTransport(authority=Authority.anonymous(), allow_open=True))
     assert signal.SIGTERM is not None
+
+
+def test_the_command_line_exits_78_with_the_tools_named(
+    sqlite_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``vfs serve`` exits 78 naming open tools on stderr with zero stdout when ``open_kernel`` holds tools."""
+
+    @tool
+    def deploy(env: str) -> str:
+        """Deploy the service."""
+        return env
+
+    @tool
+    def alpha(x: str) -> str:
+        """Alpha helper."""
+        return x
+
+    def fake_open_kernel(*_args: Any, **_kwargs: Any) -> AsyncVirtualFileSystem:
+        fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+        fs.add_tool(deploy)
+        fs.add_tool(alpha)
+        return fs
+
+    monkeypatch.setattr(vfs.mcp.command, "open_kernel", fake_open_kernel)
+
+    out, err = io.StringIO(), io.StringIO()
+    code = _run(["serve", "--url", sqlite_url, "--transport", "stdio", "--as", "alice"], stdout=out, stderr=err)
+    assert code == EX_CONFIG
+    assert out.getvalue() == ""
+    err_text = err.getvalue()
+    assert "a caller with no name could call: /bin/alpha, /bin/deploy; pass allow_open=True to override" in err_text
