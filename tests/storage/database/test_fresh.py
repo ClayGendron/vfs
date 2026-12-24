@@ -18,6 +18,7 @@ from sqlalchemy.dialects import postgresql, sqlite
 
 from tests.support.documents import pdf_bytes
 from tests.support.integrity_contract import plant_blob_rewrite, plant_rewrite
+from tests.support.lantern_files import lantern_body
 from tests.support.oracles.words import pure_chunk_words
 from tests.support.partial_callers import BOB, SYSTEM
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
@@ -51,6 +52,7 @@ from vfs.storage.replace import EditOperation
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping, Sequence
 
+    from vfs.models import SearchHit
     from vfs.results import Rows
 
 LEGS = [pytest.param(None, id="sqlite"), *ENGINE_LEGS]
@@ -111,6 +113,19 @@ def grammars(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(chunking, "chunk_spans", refused)
     return asked
+
+
+@pytest.fixture
+def splits(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
+    """The text and the thread of every split a search makes."""
+    seen: list[tuple[str, int]] = []
+
+    def spied(text: str) -> Any:
+        seen.append((text, threading.get_ident()))
+        return split_with_line_ranges(text)
+
+    monkeypatch.setattr(search_module, "split_with_line_ranges", spied)
+    return seen
 
 
 # ---------------------------------------------------------------------------
@@ -983,13 +998,135 @@ class TestSearchCountsAPendingFileFromItsWords:
         assert await _searched(storage, "zebracorn") == ["/a.md"]
         assert len(threads) == 1 and threads[0] != threading.get_ident()
 
-    async def test_the_answer_is_one_region_of_the_live_body(self, storage: DatabaseStorage) -> None:
+    async def test_a_pending_file_answers_with_the_chunks_that_ranked(self, storage: DatabaseStorage) -> None:
+        """Guards: a pending file shown as one region of its whole body, or a region beside the lines it names."""
+        text = "".join(f"## Part {n}\n\n{_filler(n)}{' zebracorn' if n % 20 == 7 else ''}\n\n" for n in range(60))
+        await _write(storage, {"/a.md": text})
+        lines, cut = text.splitlines(keepends=True), split_with_line_ranges(text)
+        matching = {(piece, start, end) for piece, start, end in cut if "zebracorn" in piece}
+        assert 1 < len(matching) < len(cut)
+        [row] = (await storage.search(query="zebracorn", authority=SYSTEM)).rows
+        assert {(region.content, region.start, region.end) for region in row.regions} == matching
+        assert row.region_count == len(row.regions) == len(matching)
+        for region in row.regions:
+            held = "".join(lines[region.start - 1 : region.end])
+            assert region.content is not None and region.content.strip() in held
+            assert region.preview is not None and "**zebracorn**" in region.preview
+
+    async def test_a_pending_file_without_words_answers_as_one_whole_document(self, storage: DatabaseStorage) -> None:
         text = "".join(f"## Part {n}\n\n{_filler(n)}\n\n" for n in range(40)) + "the zebracorn line\n"
         await _write(storage, {"/a.md": text})
+        await _forget_words(storage)
+        [row] = (await storage.search(query="zebracorn", authority=SYSTEM)).rows
+        assert _whole(row, text)
+        assert "the **zebracorn** line" in (row.regions[0].preview or "")
+
+    async def test_a_body_altered_behind_the_store_answers_whole(self, storage: DatabaseStorage) -> None:
+        """Guards: a region at lines of a text its score was not earned on."""
+        text = "".join(f"zebracorn part {n} {_filler(n)}\n\n" for n in range(40))
+        await _write(storage, {"/a.md": text})
+        await plant_rewrite(storage, "/a.md", text.replace("zebracorn", "quaggaling"))
+        [row] = (await storage.search(query="zebracorn", authority=SYSTEM)).rows
+        assert _whole(row, text)
+
+    async def test_a_chunk_the_body_does_not_have_answers_whole(self, storage: DatabaseStorage) -> None:
+        """Guards: a call that fails, or a file with no region, where stored words count more chunks than the text."""
+        await _write(storage, {"/a.md": "zebracorn words\n"})
+        ((lengths, words),) = extension().chunk_words([["plain", "plain", "zebracorn"]])
+        async with storage._host.engine.begin() as conn:
+            await conn.execute(update(storage._host.tables.fresh).values(chunk_lengths=lengths, words=words))
+        [row] = (await storage.search(query="zebracorn", authority=SYSTEM)).rows
+        assert _whole(row, "zebracorn words\n")
+
+    @pytest.mark.parametrize("worded", [True, False], ids=["words", "no-words"])
+    async def test_a_body_that_is_not_utf8_answers_whole(self, tmp_path: Any, worded: bool) -> None:
+        """Guards: one damaged body that ends every search which reaches it. Only SQLite can hold such a text."""
+        storage = SQLiteStorage(path=tmp_path / "vfs.db")
+        await _write(storage, {"/a.md": "zebracorn words\n"})
+        if not worded:
+            await _forget_words(storage)
+        content = storage._host.tables.content
+        async with storage._host.engine.begin() as conn:
+            await conn.execute(update(content).values(content=cast(literal(b"zebracorn \xff\xfe\n"), Text)))
+        [row] = (await storage.search(query="zebracorn", authority=SYSTEM)).rows
+        assert _whole(row, "one line\n")
+        assert row.regions[0].preview == "**zebracorn** \ufffd\ufffd"
+        await storage.close()
+
+    async def test_a_body_that_is_not_utf8_answers_whole_when_its_chunk_is_gone(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        storage = SQLiteStorage(path=tmp_path / "vfs.db")
+        await _indexed(storage, {"/a.md": "zebracorn words\n"})
+        tables = storage._host.tables
+        async with storage._host.engine.begin() as conn:
+            await conn.execute(tables.chunks.delete())
+            await conn.execute(update(tables.content).values(content=cast(literal(b"zebracorn \xff\n"), Text)))
+        [row] = (await storage.search(query="zebracorn", authority=SYSTEM)).rows
+        assert _whole(row, "one line\n") and row.regions[0].preview == "**zebracorn** \ufffd"
+        await storage.close()
+
+    async def test_a_copied_file_of_extracted_text_answers_whole(self, storage: DatabaseStorage) -> None:
+        """Guards: the hash of a file's bytes taken for the hash of the text extracted from them."""
+        await _indexed(storage)
+        await _write_bytes(storage, {"/a.pdf": pdf_bytes(["zebracorn in a pdf"])})
+        assert (await storage.refresh()).success is True
+        assert (await storage.copy(operations=[_pair("/a.pdf", "/b.pdf")], authority=SYSTEM)).success is True
+        assert await _pending(storage) == {"/b.pdf"} and "/b.pdf" in await _worded(storage)
+        found = {str(row.path): row for row in (await storage.search(query="zebracorn", authority=SYSTEM)).rows}
+        [region] = found["/b.pdf"].regions
+        assert (region.start, region.content, found["/b.pdf"].region_count) == (1, None, 1)
+        assert found["/a.pdf"].regions[0].content is not None
+
+    async def test_the_pending_split_leaves_the_event_loop(
+        self, storage: DatabaseStorage, splits: list[tuple[str, int]]
+    ) -> None:
+        """Guards: every other call stopped while the bodies of an answer are hashed and split."""
+        await _write(storage, {"/a.md": "zebracorn words\n"})
+        splits.clear()
+        assert await _searched(storage, "zebracorn") == ["/a.md"]
+        [(text, thread)] = splits
+        assert text == "zebracorn words\n" and thread != threading.get_ident()
+
+    async def test_only_the_files_that_answer_are_split(
+        self, storage: DatabaseStorage, splits: list[tuple[str, int]]
+    ) -> None:
+        """Guards: a split paid for every pending file that matches, or a second one for a file already split."""
+        await _write(storage, {f"/{n}.md": f"{'zebracorn ' * (n + 1)}{_filler(n)}\n" for n in range(8)})
+        await _write(storage, {"/plain.md": "plain words\n"})
+        splits.clear()
+        found = await storage.search(query="zebracorn", limit=2, authority=SYSTEM)
+        assert len(found.rows) == 2 and len(splits) == 2
+
+    async def test_a_spent_deadline_splits_no_body(
+        self, storage: DatabaseStorage, splits: list[tuple[str, int]], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: a call past its wall that goes on to split every body of the answer, and says nothing."""
+        await _write(storage, {"/a.md": "zebracorn words\n", "/b.md": "zebracorn words\n"})
+        monkeypatch.setattr(storage, "_search_wall_seconds", 1_000.0)
+        late, clock, inner = [0.0], deadline_module.monotonic, search_module._overlay_bodies
+        monkeypatch.setattr(deadline_module, "monotonic", lambda: clock() + late[0])
+
+        async def passing(*args: Any) -> Any:
+            late[0] = 1e6
+            return await inner(*args)
+
+        monkeypatch.setattr(search_module, "_overlay_bodies", passing)
+        splits.clear()
         found = await storage.search(query="zebracorn", authority=SYSTEM)
-        ((region,),) = [row.regions for row in found.rows]
-        assert (region.start, region.end, region.content) == (1, text.count("\n"), None)
-        assert region.preview is not None and "the **zebracorn** line" in region.preview
+        assert [str(row.path) for row in found.rows] == ["/a.md", "/b.md"] and splits == []
+        assert all(_whole(row, "zebracorn words\n") for row in found.rows)
+        assert len([error for error in found.errors if WALL_TIME_CAUSE in (error.message or "")]) == 1
+
+    async def test_pending_and_indexed_chunks_share_one_total(self, storage: DatabaseStorage) -> None:
+        """Guards: a total for each state, and a pending chunk or an indexed one always cut before the other."""
+        await _indexed(storage, {"/i.md": lantern_body(40_500, seed=1).replace("lantern", "zebracorn")})
+        await _write(storage, {"/p.md": lantern_body(40_500, seed=2).replace("lantern", "zebracorn")})
+        assert await _pending(storage) == {"/p.md"}
+        rows = (await storage.search(query="zebracorn", limit=2, authority=SYSTEM)).rows
+        assert {str(row.path): row.region_count for row in rows} == {"/i.md": 20, "/p.md": 20}
+        assert sum(len(row.regions) for row in rows) == 12
+        assert all("zebracorn" in (region.content or "") for row in rows for region in row.regions)
 
     async def test_a_body_altered_behind_the_store_is_ranked_by_the_text_its_entry_names(
         self, storage: DatabaseStorage
@@ -1287,6 +1424,20 @@ async def _searched(storage: DatabaseStorage, query: str) -> list[str]:
     found = await storage.search(query=query, limit=50, authority=SYSTEM)
     assert found.success is True, found.errors
     return [str(row.path) for row in found.rows]
+
+
+async def _forget_words(storage: DatabaseStorage) -> None:
+    """Take the words from every fresh row and leave the rest, as a write past the words' limits does."""
+    bare = update(storage._host.tables.fresh).values(words_tag=None, chunk_lengths=None, words=None)
+    async with storage._host.engine.begin() as conn:
+        await conn.execute(bare)
+
+
+def _whole(row: SearchHit, text: str) -> bool:
+    """Whether *row* answers as one region over every line of *text*, at the row's own score."""
+    [region] = row.regions
+    whole = (region.start, region.end, region.content, region.score) == (1, text.count("\n"), None, row.score)
+    return whole and row.region_count == 1
 
 
 def _filler(seed: int) -> str:

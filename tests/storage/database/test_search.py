@@ -774,8 +774,8 @@ class TestOverlay:
         assert result.success is True, result.errors
         assert _paths(result)[0] == "/notes.txt"
         [region] = result.rows[0].regions
-        assert (region.start, region.end, region.content) == (1, 1, None)
-        # The overlay's preview is cut from the live body, read once more for the entries that answer — no chunk row.
+        # The region is the live body's one chunk: the body is read once more for the entries that answer.
+        assert (region.start, region.end, region.content) == (1, 1, CORPUS["/notes.txt"])
         assert region.preview == "A stream of **tokens**, **tokens**, **tokens**."
         assert (region.preview_start, region.preview_end) == (1, 1)
         assert result.lexical_stats is not None and result.lexical_stats["n_docs"] == 0
@@ -1153,12 +1153,12 @@ class TestOverlay:
         blocks, idfs, avg_dl = search_module._overlay_blocks(nothing, ["beta"], stats)
         assert blocks == [] and avg_dl == 0.0 and len(idfs) == 1
 
-    async def test_an_overlay_hit_spans_its_whole_body_and_previews_the_best_window(self, tmp_path: Any) -> None:
+    async def test_an_overlay_hit_of_one_chunk_carries_it_and_previews_the_best_window(self, tmp_path: Any) -> None:
         body = "".join(f"line {i} of prose\n" for i in range(1, 9)) + "the lantern line\nlast line\n"
         storage = await _fresh(tmp_path, {"/fresh.md": body})
         [row] = (await storage.search(query="lantern")).rows
         [region] = row.regions
-        assert (region.start, region.end, region.content) == (1, 10, None)
+        assert (region.start, region.end, region.content) == (1, 10, body)
         assert region.preview is not None and region.preview.endswith("line 8 of prose\nthe **lantern** line")
         assert (region.preview_start, region.preview_end) == (6, 9)  # the earliest window holding the hit
         await storage.close()
