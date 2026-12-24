@@ -1,0 +1,197 @@
+
+[Traced] one row added
+  bun: status 0, 16 verb calls, '', []
+    open t.db; open t.db-journal; write t.db-journal x7; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db [J] x2; SYNC t.db [J]; close t.db-journal [J]; remove t.db-journal; close t.db
+  sqlite3: status 0, 25 verb calls, '2|1,9 | ok', []
+    open t.db; close t.db
+  stored: ['t.db']; t.db holds other bytes
+
+[Traced] one row added
+  sqlite3: status 0, 32 verb calls, '', []
+    open t.db; open t.db-journal; write t.db-journal x7; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db [J] x2; SYNC t.db [J]; close t.db-journal [J]; remove t.db-journal; close t.db
+  sqlite3: status 0, 25 verb calls, '2|1,9 | ok', []
+    open t.db; close t.db
+  stored: ['t.db']; t.db holds other bytes
+
+[Traced] one row added
+  python3: status 0, 26 verb calls, '', []
+    open t.db; open t.db-journal; write t.db-journal x7; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db [J] x2; SYNC t.db [J]; close t.db-journal [J]; remove t.db-journal; close t.db
+  sqlite3: status 0, 25 verb calls, '2|1,9 | ok', []
+    open t.db; close t.db
+  stored: ['t.db']; t.db holds other bytes
+
+[Traced] every row of a large table changed and committed
+  bun: status 0, 34 verb calls, '', []
+    open t.db; open t.db-journal; write t.db-journal x1306; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db-journal [J]; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; ... 3131 more: ['SYNC t.db-journal [J]', 'write t.db [J]', 'write t.db-journal [J]']; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; SYNC t.db-journal [J]; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db [J] x438; SYNC t.db [J]; close t.db-journal [J]; remove t.db-journal; close t.db
+  sqlite3: status 0, 62 verb calls, '4|1EF6,29E5,3DB9,4607 | ok', []
+    open t.db; close t.db
+  stored: ['t.db']; t.db holds other bytes
+
+[Traced] the same, rolled back
+  bun: status 0, 33 verb calls, '', []
+    open t.db; open t.db-journal; write t.db-journal x1306; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db-journal [J]; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; ... 3129 more: ['SYNC t.db-journal [J]', 'write t.db [J]', 'write t.db-journal [J]']; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; cut-to-8216576 t.db [J]; write t.db [J] x1746; SYNC t.db [J]; close t.db-journal [J]; remove t.db-journal; close t.db
+  sqlite3: status 0, 54 verb calls, '4|1EF6,29E5,3DB9,4607 | ok', []
+    open t.db; close t.db
+  stored: ['t.db']; t.db holds the bytes before
+
+[Traced] a throw inside the large change
+  bun: status 1, 31 verb calls, '1', []
+    open t.db; open t.db-journal; write t.db-journal x1306; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db-journal [J]; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; ... 3125 more: ['SYNC t.db-journal [J]', 'write t.db [J]', 'write t.db-journal [J]']; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; close t.db [J]; close t.db-journal [J]
+  sqlite3: status 0, 49 verb calls, '4|1EF6,29E5,3DB9,4607 | ok', []
+    open t.db; open t.db-journal; SYNC t.db-journal; cut-to-8216576 t.db; write t.db x1746; SYNC t.db; close t.db-journal; remove t.db-journal; close t.db
+  stored: ['t.db']; t.db holds the bytes before
+
+[Traced] os._exit inside the large change
+  python3: status 0, 39 verb calls, '', []
+    open t.db; open t.db-journal; write t.db-journal x1306; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db-journal [J]; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; ... 3125 more: ['SYNC t.db-journal [J]', 'write t.db [J]', 'write t.db-journal [J]']; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; close t.db [J]; close t.db-journal [J]
+  sqlite3: status 0, 49 verb calls, '4|1EF6,29E5,3DB9,4607 | ok', []
+    open t.db; open t.db-journal; SYNC t.db-journal; cut-to-8216576 t.db; write t.db x1746; SYNC t.db; close t.db-journal; remove t.db-journal; close t.db
+  stored: ['t.db', 't.db.lock']; t.db holds the bytes before
+
+[Traced] carol saves first, then a read
+  bun: status 1, 16 verb calls, 've) |     at evalSnippet (<wasiverse-bootstrap>:1565:44) |     at __wasiverse_main (<wasiverse-bootstrap>:1730', ['warning vfs.conflict /work/t.db']
+  sqlite3: status 0, 35 verb calls, '1|1 | ok', []
+  stored: ['t.db']; t.db holds the bytes before
+
+[Traced] carol saves first, then a read
+  sqlite3: status 1, 32 verb calls, 'Error in 2nd command line argument: disk I/O error', ['warning vfs.conflict /work/t.db']
+  sqlite3: status 0, 35 verb calls, '1|1 | ok', []
+  stored: ['t.db']; t.db holds the bytes before
+
+[Traced] carol saves first, then a read
+  python3: status 1, 26 verb calls, 'ng>", line 4, in <module> |     db.commit(); db.close() |     ~~~~~~~~~^^ | sqlite3.OperationalError: disk I/O', ['warning vfs.conflict /work/t.db']
+  sqlite3: status 0, 35 verb calls, '1|1 | ok', []
+  stored: ['t.db']; t.db holds the bytes before
+
+[Traced] carol saves first, and the script tries again
+  python3: status 0, 70 verb calls, 'disk I/O error | attempt to write a readonly database | saved at turn 2', ['warning vfs.conflict /work/t.db']
+  sqlite3: status 0, 25 verb calls, '2|1,9 | ok', []
+  stored: ['t.db']; t.db holds other bytes
+
+[Ruled] one row added
+  bun: status 0, 12 verb calls, '', []
+    open t.db; open t.db-journal; write t.db-journal x7; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db [J] x2; SYNC t.db [J]; close t.db-journal [J]; remove t.db-journal [J]; close t.db
+  sqlite3: status 0, 25 verb calls, '2|1,9 | ok', []
+    open t.db; close t.db
+  stored: ['t.db']; t.db holds other bytes
+
+[Ruled] one row added
+  sqlite3: status 0, 28 verb calls, '', []
+    open t.db; open t.db-journal; write t.db-journal x7; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db [J] x2; SYNC t.db [J]; close t.db-journal [J]; remove t.db-journal [J]; close t.db
+  sqlite3: status 0, 25 verb calls, '2|1,9 | ok', []
+    open t.db; close t.db
+  stored: ['t.db']; t.db holds other bytes
+
+[Ruled] one row added
+  python3: status 0, 22 verb calls, '', []
+    open t.db; open t.db-journal; write t.db-journal x7; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db [J] x2; SYNC t.db [J]; close t.db-journal [J]; remove t.db-journal [J]; close t.db
+  sqlite3: status 0, 25 verb calls, '2|1,9 | ok', []
+    open t.db; close t.db
+  stored: ['t.db']; t.db holds other bytes
+
+[Ruled] every row of a large table changed and committed
+  bun: status 0, 22 verb calls, '', []
+    open t.db; open t.db-journal; write t.db-journal x1306; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db-journal [J]; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; ... 3131 more: ['SYNC t.db-journal [J]', 'write t.db [J]', 'write t.db-journal [J]']; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; SYNC t.db-journal [J]; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db [J] x438; SYNC t.db [J]; close t.db-journal [J]; remove t.db-journal [J]; close t.db
+  sqlite3: status 0, 62 verb calls, '4|1EF6,29E5,3DB9,4607 | ok', []
+    open t.db; close t.db
+  stored: ['t.db']; t.db holds other bytes
+
+[Ruled] the same, rolled back
+  bun: status 0, 22 verb calls, '', []
+    open t.db; open t.db-journal; write t.db-journal x1306; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db-journal [J]; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; ... 3129 more: ['SYNC t.db-journal [J]', 'write t.db [J]', 'write t.db-journal [J]']; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; cut-to-8216576 t.db [J]; write t.db [J] x1746; SYNC t.db [J]; close t.db-journal [J]; remove t.db-journal [J]; close t.db
+  sqlite3: status 0, 54 verb calls, '4|1EF6,29E5,3DB9,4607 | ok', []
+    open t.db; close t.db
+  stored: ['t.db']; t.db holds the bytes before
+
+[Ruled] a throw inside the large change
+  bun: status 1, 21 verb calls, '1', ['warning vfs.cancelled /work/t.db']
+    open t.db; open t.db-journal; write t.db-journal x1306; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db-journal [J]; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; ... 3125 more: ['SYNC t.db-journal [J]', 'write t.db [J]', 'write t.db-journal [J]']; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; close t.db [J]; close t.db-journal
+  sqlite3: status 0, 54 verb calls, '4|1EF6,29E5,3DB9,4607 | ok', []
+    open t.db; close t.db
+  stored: ['t.db']; t.db holds the bytes before
+
+[Ruled] os._exit inside the large change
+  python3: status 0, 29 verb calls, '', ['warning vfs.cancelled /work/t.db']
+    open t.db; open t.db-journal; write t.db-journal x1306; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db-journal [J]; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; ... 3125 more: ['SYNC t.db-journal [J]', 'write t.db [J]', 'write t.db-journal [J]']; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; write t.db [J]; write t.db-journal [J] x3; close t.db [J]; close t.db-journal
+  sqlite3: status 0, 54 verb calls, '4|1EF6,29E5,3DB9,4607 | ok', []
+    open t.db; close t.db
+  stored: ['t.db', 't.db.lock']; t.db holds the bytes before
+
+[Ruled] carol saves first, then a read
+  bun: status 1, 13 verb calls, 've) |     at evalSnippet (<wasiverse-bootstrap>:1565:44) |     at __wasiverse_main (<wasiverse-bootstrap>:1730', ['warning vfs.conflict /work/t.db']
+  sqlite3: status 0, 25 verb calls, '2|1,100 | ok', []
+  stored: ['t.db']; t.db holds carol's bytes
+
+[Ruled] carol saves first, then a read
+  sqlite3: status 1, 29 verb calls, 'Error in 2nd command line argument: disk I/O error', ['warning vfs.conflict /work/t.db']
+  sqlite3: status 0, 25 verb calls, '2|1,100 | ok', []
+  stored: ['t.db']; t.db holds carol's bytes
+
+[Ruled] carol saves first, then a read
+  python3: status 1, 23 verb calls, 'ng>", line 4, in <module> |     db.commit(); db.close() |     ~~~~~~~~~^^ | sqlite3.OperationalError: disk I/O', ['warning vfs.conflict /work/t.db']
+  sqlite3: status 0, 25 verb calls, '2|1,100 | ok', []
+  stored: ['t.db']; t.db holds carol's bytes
+
+[Ruled] carol saves first, and the script tries again
+  python3: status 0, 52 verb calls, 'disk I/O error | attempt to write a readonly database | saved at turn 2', ['warning vfs.conflict /work/t.db']
+  sqlite3: status 0, 25 verb calls, '3|1,100,9 | ok', []
+  stored: ['t.db']; t.db holds other bytes
+
+[Ruled] pragma journal_mode=persist, one row added
+  sqlite3: status 0, 28 verb calls, 'persist', []
+    open t.db; open t.db-journal; write t.db-journal x7; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db [J] x2; SYNC t.db [J]; write t.db-journal; SYNC t.db-journal; close t.db-journal; close t.db
+  sqlite3: status 0, 25 verb calls, '2|1,9 | ok', []
+    open t.db; close t.db
+  stored: ['t.db']; t.db holds other bytes
+
+[Ruled] pragma journal_mode=truncate, one row added
+  sqlite3: status 0, 28 verb calls, 'truncate', []
+    open t.db; open t.db-journal; write t.db-journal x7; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db [J] x2; SYNC t.db [J]; cut-to-0 t.db-journal; SYNC t.db-journal; close t.db-journal; close t.db
+  sqlite3: status 0, 25 verb calls, '2|1,9 | ok', []
+    open t.db; close t.db
+  stored: ['t.db']; t.db holds other bytes
+
+[Ruled] pragma synchronous=off, one row added
+  sqlite3: status 0, 27 verb calls, '', []
+    open t.db; open t.db-journal; write t.db-journal [J] x7; write t.db [J] x2; close t.db-journal [J]; remove t.db-journal [J]; close t.db
+  sqlite3: status 0, 25 verb calls, '2|1,9 | ok', []
+    open t.db; close t.db
+  stored: ['t.db']; t.db holds other bytes
+
+[Ruled] pragma locking_mode=exclusive, one row added
+  sqlite3: status 0, 27 verb calls, 'exclusive', []
+    open t.db; open t.db-journal; write t.db-journal x7; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db [J] x2; SYNC t.db [J]; write t.db-journal; SYNC t.db-journal x2; close t.db-journal; remove t.db-journal; close t.db
+  sqlite3: status 0, 25 verb calls, '2|1,9 | ok', []
+    open t.db; close t.db
+  stored: ['t.db']; t.db holds other bytes
+
+[Ruled] pragma journal_mode=wal, one row added
+  sqlite3: status 0, 28 verb calls, 'delete', []
+    open t.db; open t.db-journal; write t.db-journal x7; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db [J] x2; SYNC t.db [J]; close t.db-journal [J]; remove t.db-journal [J]; close t.db
+  sqlite3: status 0, 25 verb calls, '2|1,9 | ok', []
+    open t.db; close t.db
+  stored: ['t.db']; t.db holds other bytes
+
+[Ruled] which mode a request for wal is answered with
+  bun: status 0, 7 verb calls, '{ journal_mode: "delete" }', []
+  stored: ['t.db']; t.db holds the bytes before
+
+[Ruled] which mode a request for wal is answered with
+  python3: status 0, 11 verb calls, "[('delete',)]", []
+  stored: ['t.db']; t.db holds the bytes before
+
+[Ruled] carol saves first under persist, then a read
+  sqlite3: status 1, 29 verb calls, 'persist', ['warning vfs.conflict /work/t.db']
+  sqlite3: status 0, 25 verb calls, '2|1,100 | ok', []
+  stored: ['t.db']; t.db holds carol's bytes
+
+[Ruled] a transaction over two databases
+  sqlite3: status 0, 47 verb calls, '', []
+    open t.db; open t.db-journal; write t.db-journal x4; open t.db-mjB4051D971; write t.db-mjB4051D971 x2; SYNC t.db-mjB4051D971; write t.db-journal x8; SYNC t.db-journal; write t.db-journal [J]; SYNC t.db-journal [J]; write t.db [J] x2; SYNC t.db [J]; close t.db-mjB4051D971 [J]; remove t.db-mjB4051D971 [J]; close t.db-journal [J]; remove t.db-journal [J]; close t.db
+  sqlite3: status 0, 25 verb calls, '2|1,9 | ok', []
+    open t.db; close t.db
+  stored: ['t.db', 'u.db']; t.db holds other bytes
+
+[Ruled] a program that is not SQLite writes notes and notes-journal
+  awk: status 0, 8 verb calls, '', []
+  stored: ['notes', 'notes-journal', 't.db']; t.db holds the bytes before

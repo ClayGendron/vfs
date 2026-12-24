@@ -14,6 +14,8 @@ uv pip install --group dev --group docs
 
 Requires Python 3.11+.
 
+On Windows, clone with `git clone -c core.longpaths=true -c core.autocrlf=false https://github.com/ClayGendron/vfs.git`: some paths are longer than Windows allows by default.
+
 ## Day-to-Day Checks
 
 ```bash

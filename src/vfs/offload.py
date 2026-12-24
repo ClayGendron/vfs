@@ -46,7 +46,9 @@ process pool; the shell's pool (:func:`shell_pool`), as wide, on which
 every line's machine is made and every slice of it runs, so a line can
 delay other lines and never a hop of this pool; the engine's rayon workers, a global pool the Rust kernels
 start on their first parallel call, as wide as the machine, which the
-Python side neither owns nor re-makes; the synchronous face's loop
+Python side neither owns nor re-makes; the thread that loads or makes the
+image of Python at the first run of a process, and then ends
+(``vfs.programs.image``); the synchronous face's loop
 thread (``vfs.sync``); the executor a local embedding provider is
 constructed with; and the shell runtime's epoch thread, one per process
 in the extension, which advances the WebAssembly engine's clock every
@@ -56,7 +58,10 @@ from a shell pool worker with a stack of the module's own size; and the
 daemon thread each admitted plain host tool call (or offloaded large tool
 check or return conversion) runs on, bounded per file system by
 :class:`ToolPlaces` (:data:`TOOL_WORKERS`, 32, unless its host sets
-``tool_places``) and started by :func:`run_in_tool_thread`.
+``tool_places``) and started by :func:`run_in_tool_thread`; and the
+threads each file system's programs are stepped on
+(:class:`ProgramThreads`), as many as it runs programs at once, made at
+its first run and ended at its close.
 
 Across a fork, a child forgets the inherited pools and makes each anew
 on its first hop to it, and resets every live :class:`ToolPlaces` count to
@@ -394,6 +399,10 @@ class ToolPlaces:
     before it ran. A place handed to a waiter whose loop closed before it ran is
     taken back by the next acquire or release.
 
+    A second count of the same kind bounds the programs one file system runs at
+    once. Such a place is held by the run's task and given back as that task ends
+    (:meth:`release_when_done`), and :class:`ProgramThreads` has a thread for each.
+
     Guarded by its own lock so a file system may be used from one event loop
     after another, and tracked weakly so a forked child resets every live
     instance to zero held places when parent threads vanish.
@@ -408,6 +417,8 @@ class ToolPlaces:
         self._held = 0
         self._waiters: deque[_ToolWaiter] = deque()
         self._handed: list[_ToolWaiter] = []
+        # The tasks that each hold one place; whoever takes one out gives its place back.
+        self._tasks: set[asyncio.Task[Any]] = set()
         with _places_lock:
             _tool_places.add(self)
 
@@ -461,6 +472,16 @@ class ToolPlaces:
         """Hand one held place to the longest live waiter, or return it to the count when none waits."""
         self._reclaim_stranded()
         self._hand_on()
+
+    def release_when_done(self, task: asyncio.Task[Any]) -> None:
+        """Give back the place held for *task* once, as it ends, however it ends and whether or not it ever ran.
+
+        A task left unfinished on a loop that was closed never ends. Its place is
+        taken back by the next acquire or release.
+        """
+        with self.lock:
+            self._tasks.add(task)
+        task.add_done_callback(self._task_ended)
 
     def take_back(self, lease: PlaceBorrow) -> None:
         """Hand the place *lease* lent to the longest live waiter beneath it, or end the loan when none waits."""
@@ -521,22 +542,35 @@ class ToolPlaces:
             with suppress(ValueError):
                 queue.remove(waiter)
 
+    def _task_ended(self, task: asyncio.Task[Any]) -> None:
+        """Give back the place *task* held, unless it was already taken back."""
+        with self.lock:
+            if task not in self._tasks:
+                return
+            self._tasks.remove(task)
+        self.release()
+
     def _reclaim_stranded(self) -> None:
-        """Pass on every place handed to a waiter whose loop closed before the waiter could run."""
+        """Pass on every place whose holder's loop closed: a waiter handed one it never took, or a task cut short."""
         with self.lock:
             stranded = [w for w in self._handed if w.loop.is_closed()]
             for waiter in stranded:
                 self._handed.remove(waiter)
+            cut_short = [task for task in self._tasks if task.get_loop().is_closed()]
+            self._tasks.difference_update(cut_short)
         for waiter in stranded:
             assert waiter.source is not None
             waiter.source.release()
+        for _ in cut_short:
+            self._hand_on()
 
     def _reset_after_fork(self) -> None:  # pragma: no cover - runs only in a forked child
-        """Reset lock, held count, and waiters in a forked child where no parent thread runs."""
+        """Reset lock, held count, waiters and tasks in a forked child where no parent thread or loop runs."""
         self.lock = threading.Lock()
         self._held = 0
         self._waiters = deque()
         self._handed = []
+        self._tasks = set()
 
 
 class PlaceBorrow:
@@ -730,6 +764,69 @@ async def run_in_tool_thread(
 
 
 # ---------------------------------------------------------------------------
+# The threads of the programs a file system runs
+# ---------------------------------------------------------------------------
+
+_program_threads: weakref.WeakSet[ProgramThreads] = weakref.WeakSet()
+
+
+class ProgramThreads:
+    """The threads one file system's programs are stepped on, ``limit`` of them, named ``vfs-program``.
+
+    A program takes one step at a time and holds its thread until the step ends. With as many threads as the file
+    system runs programs, a step never waits behind another run's, on this file system or on another, so a run
+    that is stopped ends as soon as its own step does.
+
+    The threads are made at the first run. :meth:`close` ends them without waiting, once no run is under way, so a
+    run that outlives its file system's close takes its last steps on them.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        # Reentrant: a run left on a closed loop leaves when it is collected, which may be while the lock is held.
+        self.lock = threading.RLock()
+        self._pool: ThreadPoolExecutor | None = None
+        self._runs = 0
+        self._closed = False
+        with _places_lock:
+            _program_threads.add(self)
+
+    @contextmanager
+    def lent(self) -> Generator[ThreadPoolExecutor]:
+        """The threads for one run, which are not shut before it leaves."""
+        with self.lock:
+            self._runs += 1
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(max_workers=self.limit, thread_name_prefix="vfs-program")
+            pool = self._pool
+        try:
+            yield pool
+        finally:
+            with self.lock:
+                if self._pool is pool:  # it is not in a forked child, which counts no run of its parent's
+                    self._runs -= 1
+                    self._shut_if_done()
+
+    def close(self) -> None:
+        """End the threads now, or as the last run under way leaves; a second call does no harm."""
+        with self.lock:
+            self._closed = True
+            self._shut_if_done()
+
+    def _shut_if_done(self) -> None:
+        """Shut the pool of a closed file system that no run is on; the lock is held."""
+        if self._closed and not self._runs and self._pool is not None:
+            pool, self._pool = self._pool, None
+            pool.shutdown(wait=False)
+
+    def _reset_after_fork(self) -> None:  # pragma: no cover - runs only in a forked child
+        """Drop the lock, the pool and the runs a forked child inherited, whose threads it does not have."""
+        self.lock = threading.RLock()
+        self._pool = None
+        self._runs = 0
+
+
+# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 
@@ -804,7 +901,7 @@ def _deliver_tool_result(
 
 
 def _before_fork() -> None:  # pragma: no cover - fork hook
-    """Quiesce ``_places_lock`` before ``os.fork()`` so the child never sees ``_tool_places`` mid-mutation."""
+    """Quiesce ``_places_lock`` before ``os.fork()`` so the child never sees a set it guards mid-mutation."""
     _places_lock.acquire()
 
 
@@ -818,7 +915,8 @@ def _forget_pool() -> None:  # pragma: no cover - runs only in a forked child; p
 
     The inherited executors' threads do not exist in the child, so they are
     dropped without a shutdown; a lock another thread held at the fork is
-    replaced; and every live :class:`ToolPlaces` is reset to zero held places.
+    replaced; every live :class:`ToolPlaces` is reset to zero held places, and
+    every live :class:`ProgramThreads` to no pool and no run.
     """
     global _pool, _shell_pool, _lock, _places_lock
     _pool = None
@@ -827,6 +925,8 @@ def _forget_pool() -> None:  # pragma: no cover - runs only in a forked child; p
     _places_lock = threading.Lock()
     for places in list(_tool_places):
         places._reset_after_fork()
+    for threads in list(_program_threads):
+        threads._reset_after_fork()
 
 
 if hasattr(os, "register_at_fork"):

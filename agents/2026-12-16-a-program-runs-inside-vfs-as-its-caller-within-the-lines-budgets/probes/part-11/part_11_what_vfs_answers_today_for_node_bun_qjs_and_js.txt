@@ -1,0 +1,24 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+A. in the hint table: {'js': False, 'node': False, 'bun': False, 'qjs': False, 'npm': True, 'npx': True, 'deno': False, 'tsc': False, 'ts-node': False, 'yarn': False, 'pnpm': False}
+B. js: exec 127 errors=[('vfs.not_found', 'Not found')] stdout='' stderr='' | stat ['vfs.not_found'] | read ['vfs.not_found'] | takes input False
+B. node: exec 127 errors=[('vfs.not_found', 'Not found')] stdout='' stderr='' | stat ['vfs.not_found'] | read ['vfs.not_found'] | takes input False
+B. bun: exec 127 errors=[('vfs.not_found', 'Not found')] stdout='' stderr='' | stat ['vfs.not_found'] | read ['vfs.not_found'] | takes input False
+B. qjs: exec 127 errors=[('vfs.not_found', 'Not found')] stdout='' stderr='' | stat ['vfs.not_found'] | read ['vfs.not_found'] | takes input False
+C. line 'node x.js' -> 127 'bash: line 1: node: command not found' ''
+C. line 'bun run x.js' -> 127 'bash: line 1: bun: command not found' ''
+C. line 'qjs x.js' -> 127 'bash: line 1: qjs: command not found' ''
+C. line 'js x.js' -> 127 'bash: line 1: js: command not found' ''
+C. line "echo 'console.log(1)' | node" -> 127 'bash: line 1: node: command not found' ''
+C. line "node -e 'console.log(1)'" -> 127 'bash: line 1: node: command not found' ''
+C. line 'node --help' -> 127 'bash: line 1: node: command not found' ''
+C. line 'npm install' -> 127 'bash: line 1: npm: command not found; host build and package tools are unavailable inside this shell' ''
+C. line 'which node; echo which=$?' -> 0 '' 'which=1'
+D. '#!/usr/bin/env node': exec 126 errors=[('vfs.wrong_kind', 'Wrong kind: node: bad interpreter: No such file or directory')] stdout='' stderr=''
+D. '#!/usr/bin/env node': line ./s.mjs -> 126 'bash: line 1: ./s.mjs: node: bad interpreter: No such file or directory'
+D. '#!/usr/bin/node': exec 126 errors=[('vfs.wrong_kind', 'Wrong kind: /usr/bin/node: bad interpreter: No such file or directory')] stdout='' stderr=''
+D. '#!/usr/bin/node': line ./s.mjs -> 126 'bash: line 1: ./s.mjs: /usr/bin/node: bad interpreter: No such file or directory'
+D. '#!/usr/bin/env bun': exec 126 errors=[('vfs.wrong_kind', 'Wrong kind: bun: bad interpreter: No such file or directory')] stdout='' stderr=''
+D. '#!/usr/bin/env bun': line ./s.mjs -> 126 'bash: line 1: ./s.mjs: bun: bad interpreter: No such file or directory'
+D. '#!/usr/bin/qjs': exec 126 errors=[('vfs.wrong_kind', 'Wrong kind: /usr/bin/qjs: bad interpreter: No such file or directory')] stdout='' stderr=''
+D. '#!/usr/bin/qjs': line ./s.mjs -> 126 'bash: line 1: ./s.mjs: /usr/bin/qjs: bad interpreter: No such file or directory'
+E. add_tool named node: taken; tools ['node']

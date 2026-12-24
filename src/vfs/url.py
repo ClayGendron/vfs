@@ -20,6 +20,7 @@ from vfs.storage.grants import GRANT_LEVELS, Posture
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from os import PathLike
 
     from vfs.storage.protocol import StorageBackend
 
@@ -35,6 +36,7 @@ def kernel_from_url(
     posture: Posture = "read_write",
     authority: Authority | None = None,
     engine_arguments: Mapping[str, Any] | None = None,
+    python_image: str | PathLike[str] | None = None,
 ) -> AsyncVirtualFileSystem:
     """Build the kernel, an :class:`~vfs.base.AsyncVirtualFileSystem`, over the database at *url*.
 
@@ -45,7 +47,7 @@ def kernel_from_url(
     SQLite URLs to :class:`~vfs.storage.backends.DatabaseStorage`, PostgreSQL
     URLs to :class:`~vfs.storage.backends.PostgresStorage`, and any other async
     dialect to :class:`~vfs.storage.backends.DatabaseStorage` on the generic
-    floor. Never echoes credentials from *url* in error messages or tracebacks.
+    floor. ``python_image`` is the kernel's own. Never echoes credentials from *url* in error messages or tracebacks.
     """
     parsed = _parse_url(url)
 
@@ -77,7 +79,7 @@ def kernel_from_url(
     except ArgumentError:
         # The URL parsed, but the engine refuses its shape (a SQLite URL with a user, for one).
         raise ValueError(_INVALID_URL) from None
-    return AsyncVirtualFileSystem(storage=storage, default_authority=authority)
+    return AsyncVirtualFileSystem(storage=storage, default_authority=authority, python_image=python_image)
 
 
 # ---------------------------------------------------------------------------

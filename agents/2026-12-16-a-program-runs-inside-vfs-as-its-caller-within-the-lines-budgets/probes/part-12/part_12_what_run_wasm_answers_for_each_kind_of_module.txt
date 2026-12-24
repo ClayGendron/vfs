@@ -1,0 +1,128 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+stats before: {'compiled': 0, 'loaded': 0, 'written': 0, 'snapshots_made': 0, 'snapshots_restored': 0, 'sessions_open': 0, 'tool_threads_running': 0}
+--- a command shows argv, env, its preopen and a file read by a relative name (802 bytes)
+    exit 7 trapped None fuel_used 156
+    stdout b'm.wasm\x00x y\x00--help\x00|K=v\x00|/|alpha\n'
+    stderr b''
+    0.02 s; provider saw [('read', '/work/a.txt')]
+--- the same, argv empty and env None (802 bytes)
+    exit 7 trapped None fuel_used 156
+    stdout b'guest.wasm\x00||/|alpha\n'
+    stderr b''
+    0.00 s; provider saw [('read', '/work/a.txt')]
+--- the same, env PWD=/work: the relative name still resolves from / (802 bytes)
+    exit 7 trapped None fuel_used 156
+    stdout b'm\x00|PWD=/work\x00|/|alpha\n'
+    stderr b''
+    0.00 s; provider saw [('read', '/work/a.txt')]
+--- the same, no mount at all (802 bytes)
+    exit 7 trapped None fuel_used 128
+    stdout b'm\x00|||'
+    stderr b''
+    0.00 s; provider saw None
+--- stdin handed as bytes (292 bytes)
+    exit 0 trapped None fuel_used 28
+    stdout b'from stdin\n'
+    stderr b''
+    0.00 s; provider saw None
+--- _start returns (36 bytes)
+    exit 0 trapped None fuel_used 1
+    stdout b''
+    stderr b''
+    0.00 s; provider saw None
+--- _start hits unreachable (37 bytes)
+    exit None trapped 'wasm `unreachable` instruction executed' fuel_used 1
+    stdout b''
+    stderr b''
+    0.00 s; provider saw None
+--- a reactor: _initialize and run, no _start (71 bytes)
+    raised RuntimeError: 'missing required guest export `_start`'
+    0.00 s; provider saw None
+--- no exports (24 bytes)
+    raised RuntimeError: 'missing required guest export `_start`'
+    0.00 s; provider saw None
+--- imports env.foo (49 bytes)
+    raised RuntimeError: 'disallowed guest import `env::foo`: only wasi_snapshot_preview1 and the host door may be imported'
+    0.00 s; provider saw None
+--- imports a name WASI p1 does not have (72 bytes)
+    raised RuntimeError: 'disallowed guest import `wasi_snapshot_preview1::no_such`: not a recognized WASI preview1 function'
+    0.00 s; provider saw None
+--- imports the host door, not enabled (69 bytes)
+    raised RuntimeError: 'disallowed guest import `wasiverse_host::call`: host door import is not enabled for this run'
+    0.00 s; provider saw None
+--- imports a memory (48 bytes)
+    raised RuntimeError: 'disallowed guest import `env::m`: memory imports are forbidden'
+    0.00 s; provider saw None
+--- the magic and version, then garbage (11 bytes)
+    raised RuntimeError: 'Wasmtime error: failed to compile arbitrary wasm: failed to parse WebAssembly module: malformed section id (at offset 0x8)'
+    0.00 s; provider saw None
+--- the magic and version alone (an empty module) (8 bytes)
+    raised RuntimeError: 'missing required guest export `_start`'
+    0.00 s; provider saw None
+--- a component header (8 bytes)
+    raised RuntimeError: 'Wasmtime error: failed to compile arbitrary wasm: failed to parse WebAssembly module: unknown binary version and encoding combination: 0xd and 0x1, note: encoded as a component but the WebAssembly component model feature is not enabled - enable the feature to allow component validation (at offset 0x0)'
+    0.00 s; provider saw None
+--- declares 5,000 pages (312.5 MiB) at memory_bytes 256 MiB (42 bytes)
+    exit None trapped 'memory limit exceeded' fuel_used 0
+    stdout b''
+    stderr b''
+    0.00 s; provider saw None
+--- declares 65,536 pages (4 GiB) at memory_bytes 256 MiB (43 bytes)
+    raised RuntimeError: 'Wasmtime error: failed to compile arbitrary wasm: module memory does not fit in pooling allocator requirements: memory index 0 is unsupported in this pooling allocator configuration: memory has a minimum byte size of 4294967296 which exceeds the limit of 0x40000000 bytes'
+    0.00 s; provider saw None
+--- declares a table of 200,000 elements (44 bytes)
+    raised RuntimeError: 'Wasmtime error: failed to compile arbitrary wasm: module table does not fit in pooling allocator requirements: table index 0 has a minimum element size of 200000 which exceeds the limit of 100000'
+    0.00 s; provider saw None
+--- declares a table of 100,000 elements (44 bytes)
+    exit 0 trapped None fuel_used 1
+    stdout b''
+    stderr b''
+    0.00 s; provider saw None
+--- declares a shared memory (threads) (42 bytes)
+    raised RuntimeError: 'Wasmtime error: failed to compile arbitrary wasm: failed to parse WebAssembly module: threads must be enabled for shared memories (at offset 0x15)'
+    0.00 s; provider saw None
+--- declares a 64-bit memory (41 bytes)
+    exit 0 trapped None fuel_used 1
+    stdout b''
+    stderr b''
+    0.00 s; provider saw None
+--- declares two memories (56 bytes)
+    raised RuntimeError: 'Wasmtime error: failed to compile arbitrary wasm: module memory does not fit in pooling allocator requirements: defined memories count of 2 exceeds the per-instance limit of 1'
+    0.00 s; provider saw None
+--- a start section that loops, fuel 100,000,000 (69 bytes)
+    exit None trapped 'out of fuel' fuel_used 100000000
+    stdout b''
+    stderr b''
+    0.04 s; provider saw None
+--- a start section that loops, deadline_s 1, no fuel (69 bytes)
+    exit None trapped 'deadline' fuel_used None
+    stdout b''
+    stderr b''
+    1.00 s; provider saw None
+--- _start loops, fuel 100,000,000 (56 bytes)
+    exit None trapped 'out of fuel' fuel_used 100000000
+    stdout b''
+    stderr b''
+    0.05 s; provider saw None
+--- _start recurses without end (57 bytes)
+    exit None trapped 'stack overflow' fuel_used 349516
+    stdout b''
+    stderr b''
+    0.01 s; provider saw None
+--- grows memory 1 MiB a step until refused, memory_bytes 64 MiB; exit is the count (209 bytes)
+    exit 63 trapped None fuel_used 1662
+    stdout b''
+    stderr b''
+    0.00 s; provider saw None
+--- the same bytes again, the same memory class
+--- a command shows argv... again (802 bytes)
+    exit 7 trapped None fuel_used 156
+    stdout b'm\x00||/|alpha\n'
+    stderr b''
+    0.00 s; provider saw [('read', '/work/a.txt')]
+compiled before 18 after 18
+--- an env key beginning _PYTHON_ for a module
+--- _PYTHON_X in env (36 bytes)
+    raised ValueError: "env key '_PYTHON_X' is reserved"
+    0.00 s; provider saw None
+stats after: {'compiled': 18, 'loaded': 0, 'written': 0, 'snapshots_made': 0, 'snapshots_restored': 0, 'sessions_open': 0, 'tool_threads_running': 0}

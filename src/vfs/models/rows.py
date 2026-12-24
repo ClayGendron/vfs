@@ -43,6 +43,14 @@ written in the transaction of the membership change that moves them. Cold
 rights resolution reads a caller's groups from it in one statement, and a
 read statement joins it to ``vfs_grants`` to read a caller's grants itself,
 so no copy of them is kept per caller.
+
+Full-rebuild lexical epochs assign dense path-ordered ``lex_ordinal``
+values on ``vfs_lex_docs`` in ``(entry.path, chunk_index)`` order, and
+every lexical epoch writes one row a file to ``vfs_lex_entry_ranges``
+keyed by its path, with its chunks' first and last number, so a
+partial caller's spans resolve to number intervals by index seeks;
+files moved, trashed or indexed again since the base was built are
+recorded in ``vfs_lex_drift``.
 """
 
 from __future__ import annotations
@@ -66,6 +74,7 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     MetaData,
+    PrimaryKeyConstraint,
     SmallInteger,
     String,
     Table,
@@ -154,7 +163,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 43
+SCHEMA_FORMAT_VERSION: Final = 45
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
@@ -414,6 +423,8 @@ class VFSTables(NamedTuple):
     posting_list: Table
     segments: Table
     lex_docs: Table
+    lex_entry_ranges: Table
+    lex_drift: Table
     lex_postings: Table
     lex_df: Table
     lex_stats: Table
@@ -449,7 +460,15 @@ class VFSTables(NamedTuple):
 
     def epoch_scoped(self) -> tuple[Table, ...]:
         """Every table keyed by gram epoch — what a build fills and a reclaim sweeps."""
-        return (self.posting_list, self.lex_docs, self.lex_postings, self.lex_df, self.lex_stats, self.gram_epochs)
+        return (
+            self.posting_list,
+            self.lex_docs,
+            self.lex_entry_ranges,
+            self.lex_postings,
+            self.lex_df,
+            self.lex_stats,
+            self.gram_epochs,
+        )
 
 
 @functools.lru_cache(maxsize=TABLE_FAMILY_CACHE)
@@ -920,7 +939,43 @@ def build_vfs_tables(
         Column("chunk_id", BigInteger, primary_key=True, autoincrement=False),
         Column("entry_id", ULIDKey(), nullable=False),
         Column("dl", Integer, nullable=False),
+        # Dense 1-based ordinal assigned in (entry.path, chunk_index) order on full rebuild; NULL on deltas.
+        Column("lex_ordinal", BigInteger, nullable=True),
         Index(LEX_DOCS_ENTRY_INDEX, "epoch", "entry_id"),
+        Index(
+            "ix_vfs_lex_docs_ord",
+            "epoch",
+            "lex_ordinal",
+            postgresql_include=["chunk_id", "entry_id"],
+        ),
+        schema=schema,
+        sqlite_with_rowid=False,
+    )
+    # Each file's first and last chunk number in an epoch, keyed by its path at the build. Both keys carry
+    # the numbers on Postgres, so a seek reads its index alone, as SQLite's key B-tree already holds the row.
+    lex_entry_ranges = Table(
+        "vfs_lex_entry_ranges",
+        metadata,
+        Column("epoch", Integer, nullable=False, autoincrement=False),
+        Column("entry_path", BytewiseString(MAX_PATH_LENGTH), nullable=False),
+        Column("entry_id", ULIDKey(), nullable=False),
+        Column("ord_lo", BigInteger, nullable=False),
+        Column("ord_hi", BigInteger, nullable=False),
+        PrimaryKeyConstraint("epoch", "entry_path", postgresql_include=["entry_id", "ord_lo", "ord_hi"]),
+        # Led by the file, so a read that seeks an epoch's rows by path can reach them only through the key.
+        Index("ix_vfs_lex_entry_ranges_entry", "entry_id", "epoch", postgresql_include=["ord_lo", "ord_hi"]),
+        schema=schema,
+        sqlite_with_rowid=False,
+    )
+    # Files whose base numbers are stale, under each path where a search must cut or add them: moved in or out,
+    # trashed, or indexed again by a delta. Epoch 0 until a rebuild seals or relabels it.
+    lex_drift = Table(
+        "vfs_lex_drift",
+        metadata,
+        # Led by the path a search seeks; the epoch-wide seal, relabel and reclaim scan a day's moves.
+        Column("path", BytewiseString(MAX_PATH_LENGTH), primary_key=True),
+        Column("epoch", Integer, primary_key=True, autoincrement=False),
+        Column("entry_id", ULIDKey(), primary_key=True),
         schema=schema,
         sqlite_with_rowid=False,
     )
@@ -946,6 +1001,8 @@ def build_vfs_tables(
         Column("idf", Double, nullable=False),
         Column("max_weight", Double, nullable=False),
         Column("blocks", LargeBinary(), nullable=False),
+        # Led by the term, so a search sums a term's counts over every live epoch in one range of it.
+        Index("ix_vfs_lex_df_term", "term", "epoch", "df"),
         schema=schema,
         sqlite_with_rowid=False,
     )
@@ -1164,6 +1221,8 @@ def build_vfs_tables(
         posting_list=posting_list,
         segments=segments,
         lex_docs=lex_docs,
+        lex_entry_ranges=lex_entry_ranges,
+        lex_drift=lex_drift,
         lex_postings=lex_postings,
         lex_df=lex_df,
         lex_stats=lex_stats,

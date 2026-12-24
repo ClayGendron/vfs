@@ -55,7 +55,7 @@ from typing import TYPE_CHECKING, Final, NamedTuple
 from vfs.native import extension
 from vfs.ops import SCAN_TIER_BUDGET
 from vfs.params import INT_CEILING
-from vfs.result_errors import ErrorKind
+from vfs.result_errors import TARGET_KEY, ErrorKind
 from vfs.results import classified
 from vfs.shell.invocation import (
     FILES_FROM,
@@ -64,6 +64,8 @@ from vfs.shell.invocation import (
     Reads,
     absolute,
     gathered,
+    host_error_message,
+    is_stat_miss,
     named_paths,
     quoted,
     reason,
@@ -355,6 +357,13 @@ async def grep(caller: Caller, asked: Invocation) -> Ran | Reads | None:
     return out.done(0 if selected else 1)
 
 
+def _stat_error_message(fact: ResultError) -> str:
+    """The Unix ``strerror`` text for a refused ``stat`` fact, matching the shell machine."""
+    if fact.kind == ErrorKind.wrong_kind:
+        return "Is a directory" if (fact.data or {}).get("kind") == "directory" else "Not a directory"
+    return host_error_message(fact.kind)
+
+
 async def _grep_roots(
     caller: Caller, form: _GrepForm, out: Out, named: list[Named], explicit: bool
 ) -> tuple[list[_GrepRoot], bool]:
@@ -364,15 +373,29 @@ async def _grep_roots(
     """
     paths = list(dict.fromkeys(one.path for one in named if one.path is not None))
     kinds: dict[str, str | None] = {}
+    errors_by_path: dict[str, ResultError] = {}
+    batch_error: ResultError | None = None
     if paths:
         stat = await caller.fs.stat(None, paths, authority=caller.authority)
         kinds = {str(row.path): row.kind for row in stat.rows}
+        for fact in stat.failures:
+            if not is_stat_miss(fact.kind):
+                caller.keep(fact)
+            target = (fact.data or {}).get(TARGET_KEY)
+            if isinstance(target, str):
+                errors_by_path.setdefault(target, fact)
+            elif fact.path is None:
+                batch_error = batch_error or fact
+            else:
+                errors_by_path.setdefault(str(fact.path), fact)
     roots: list[_GrepRoot] = []
     trouble = False
     for one in named:
         if one.path is None or one.path not in kinds:
+            fact = None if one.path is None else (errors_by_path.get(one.path) or batch_error)
+            message = "No such file or directory" if fact is None else _stat_error_message(fact)
             if "silent" not in form.options:
-                out.err(f"grep: {one.written}: No such file or directory\n")
+                out.err(f"grep: {one.written}: {message}\n")
             trouble = True
             continue
         directory = kinds[one.path] == "directory"
@@ -543,7 +566,10 @@ async def find(caller: Caller, asked: Invocation) -> Ran | None:
         path = absolute(asked.cwd, start)
         stat = await caller.fs.stat(path, authority=caller.authority)
         if not stat.success:
-            out.err(f"find: {quoted(start)}: No such file or directory\n")
+            fact = stat.failures[0]
+            if not is_stat_miss(fact.kind):
+                caller.keep(fact)
+            out.err(f"find: {quoted(start)}: {_stat_error_message(fact)}\n")
             status = 1
             continue
         directory = stat.rows[0].kind == "directory"

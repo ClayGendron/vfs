@@ -239,11 +239,16 @@ pub(super) async fn popd(sh: &mut Shell, args: &[String]) -> Status {
     Ok(status)
 }
 
-pub(super) async fn is_directory(sh: &mut Shell, path: &str) -> Result<Option<bool>, Flow> {
+pub(super) async fn is_directory(
+    sh: &mut Shell,
+    path: &str,
+) -> Result<Result<Option<bool>, HostError>, Flow> {
     let reply = sh.stat_path(path).await?;
     Ok(match reply {
-        Reply::Stat { kind, .. } => Some(kind == EntryKind::Directory),
-        _ => None,
+        Reply::Stat { kind, .. } => Ok(Some(kind == EntryKind::Directory)),
+        Reply::Error(HostError::NotFound) => Ok(None),
+        Reply::Error(error) => Err(error),
+        _ => Ok(None),
     })
 }
 
@@ -296,12 +301,19 @@ pub(super) async fn cd(sh: &mut Shell, args: &[String]) -> Status {
                 format!("{entry}/{target}")
             };
             let full = absolute(sh, &candidate);
-            if is_directory(sh, &full).await? == Some(true) {
-                if !entry.is_empty() {
-                    print = true;
+            match is_directory(sh, &full).await? {
+                Ok(Some(true)) => {
+                    if !entry.is_empty() {
+                        print = true;
+                    }
+                    destination = Some(full);
+                    break;
                 }
-                destination = Some(full);
-                break;
+                Ok(Some(false) | None) | Err(HostError::NotADirectory) => {}
+                Err(error) => {
+                    err(sh, "cd", &format!("{target}: {}", error.message())).await?;
+                    return Ok(1);
+                }
             }
         }
     }
@@ -318,12 +330,16 @@ pub(super) async fn cd(sh: &mut Shell, args: &[String]) -> Status {
                 absolute(sh, &target)
             };
             match is_directory(sh, &exec::normalize(&logical)).await? {
-                Some(true) => logical,
-                Some(false) => {
+                Ok(Some(true)) => logical,
+                Ok(Some(false)) => {
                     err(sh, "cd", &format!("{target}: Not a directory")).await?;
                     return Ok(1);
                 }
-                None => {
+                Err(error) => {
+                    err(sh, "cd", &format!("{target}: {}", error.message())).await?;
+                    return Ok(1);
+                }
+                Ok(None) => {
                     // With `cdable_vars`, a name that is no directory names a variable holding one.
                     if sh.options.shopt("cdable_vars")
                         && is_name(&target)
@@ -335,12 +351,19 @@ pub(super) async fn cd(sh: &mut Shell, args: &[String]) -> Status {
                         } else {
                             absolute(sh, &value)
                         };
-                        if is_directory(sh, &exec::normalize(&path)).await? == Some(true) {
-                            let status = Box::pin(cd(sh, &[path])).await?;
-                            if status == 0 {
-                                out(sh, &format!("{value}\n")).await?;
+                        match is_directory(sh, &exec::normalize(&path)).await? {
+                            Ok(Some(true)) => {
+                                let status = Box::pin(cd(sh, &[path])).await?;
+                                if status == 0 {
+                                    out(sh, &format!("{value}\n")).await?;
+                                }
+                                return Ok(status);
                             }
-                            return Ok(status);
+                            Ok(Some(false) | None) | Err(HostError::NotADirectory) => {}
+                            Err(error) => {
+                                err(sh, "cd", &format!("{value}: {}", error.message())).await?;
+                                return Ok(1);
+                            }
                         }
                     }
                     err(sh, "cd", &format!("{target}: No such file or directory")).await?;

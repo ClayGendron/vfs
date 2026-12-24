@@ -2163,13 +2163,15 @@ class StorageContract:
     @pytest.mark.slow
     @needs("write", "search")
     def test_the_chunk_page_plan_is_the_engines_own(self, plan_store: PlanReadings) -> None:
-        """Guards: the build's chunk page reading the entry table again, or the embed step's taking the other
-        shape than its profile declares — SQLite joining the entries, a per-page filter build, or Postgres
-        taking the probe its JIT turns into a regression.
+        """Guards: the build's chunk page testing an entry flag or scanning or sorting a whole table, or the
+        embed step's taking the other shape than its profile declares — SQLite joining the entries, a
+        per-page filter build, or Postgres taking the probe its JIT turns into a regression.
 
-        The build's page reads the chunk table alone on every engine, on
-        Postgres one range on the chunk primary key. Of the embed step's, a
-        profile that declares the probe reads it and no filter step; one that
+        The build's page seeks entries on their path key and each one's
+        chunks on a chunk key led by the entry id, and reads no flag; on
+        SQLite, of any version, it sorts nothing, and on Postgres at most
+        the chunks of one entry at a time. Of the embed step's,
+        a profile that declares the probe reads it and no filter step; one that
         keeps the join reads the join, Postgres as the chunk primary-key range
         and no subplan, and the others' plans are what the landing notes read
         for a per-page build.
@@ -2180,9 +2182,22 @@ class StorageContract:
             lines = plan.splitlines()
             assert plan.strip(), (page, statement)
             if page == "build":
-                assert "vfs_entries" not in statement, statement
+                flags = ("chunked", "indexable", "encoded", "deleted_at", "indexed_epoch")
+                assert not any(flag in statement for flag in flags), statement
                 if plan_store.engine == "postgresql":
-                    assert sum("Index Scan using vfs_chunks_pkey" in line for line in lines) == 1, plan
+                    chunk_seeks = (
+                        "Index Scan using ix_vfs_chunks_entry_id",
+                        "Index Scan using uq_vfs_chunks_entry_index",
+                    )
+                    assert sum(any(seek in line for seek in chunk_seeks) for line in lines) == 1, plan
+                    assert sum("Index Scan using uq_vfs_entries_path_generation" in line for line in lines) == 1, plan
+                    assert not any("Seq Scan" in line for line in lines), plan
+                    sorts = [line.strip() for line in lines if "Sort" in line and "Sort Key" not in line]
+                    assert all(line.startswith(("->  Incremental Sort", "Incremental Sort")) for line in sorts), plan
+                elif plan_store.engine == "sqlite":
+                    assert any(line.startswith("SEARCH vfs_entries USING INDEX") for line in lines), plan
+                    assert not any(line.startswith(("SCAN vfs_entries", "SCAN vfs_chunks")) for line in lines), plan
+                    assert not any("TEMP B-TREE" in line or "CO-ROUTINE" in line for line in lines), plan
                 continue
             if plan_store.probes:
                 assert "JOIN" not in statement, statement

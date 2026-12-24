@@ -1,0 +1,19 @@
+== A. peak Python memory of one batch edit, by paths and size
+edit paths=50 size=65536: success=True rows=50 errors=[] stored=3276800 peak=13217916 peak/stored=4.03
+edit paths=100 size=65536: success=True rows=100 errors=[] stored=6553600 peak=26238579 peak/stored=4.00
+edit paths=200 size=65536: success=True rows=200 errors=[] stored=13107200 peak=47292017 peak/stored=3.61
+edit paths=100 size=262144: success=True rows=100 errors=[] stored=26214400 peak=84924744 peak/stored=3.24
+edit paths=100 size=262144 under edit_bytes=4 MiB: success=True rows=100 errors=[] peak=84927151
+
+== B. grep naming content in columns
+no ceiling: success=True rows=200 json_bytes=52225258 stored=13107200
+read_bytes=1 MiB: success=True rows=16 json_bytes=4178354 warnings=['vfs.budget_exhausted.truncated']
+
+== C. under MCP's wire ceilings, as an exec through MCP carries them
+search limit=2000, no ceiling: success=True errors=[]
+search limit=2000, wire ceilings: success=False errors=[('vfs.invalid', 'Invalid: search.limit: must be <= 1000')]
+read 200 paths range 41943 bytes each (8 MiB), wire ceilings: success=True rows=100 errors=['vfs.budget_exhausted.truncated']
+read 200 paths range 41943 bytes each, no ceiling: success=True rows=200 errors=[]
+
+== D. one delete of a folder with cascade
+delete /d/tree cascade: success=True change_rows=1 files_left=0 statements=15

@@ -1,0 +1,69 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+A. a line's time, the shell's sed and then wasiverse's, medians of 9 in ms (f is 4 KiB, m is 1 MiB)
+   'true': 9.6 -> 15.7   
+   'sed -n 2,4p f': 28.1 -> 43.7   fuel 89,423 memory 1,114,192 verbs {'stat': 1, 'read': 1}
+   'cat f | sed s/TODO/X/': 24.3 -> 51.7   fuel 436,867 memory 1,114,192 verbs {'stat': 1}
+   'sed -n 2,4p m': 92.3 -> 205.1   fuel 17,947,583 memory 1,114,192 verbs {'stat': 1, 'read': 1}
+   'sed s/TODO/X/ m > o': 214.4 -> 375.5   fuel 96,710,023 memory 1,114,192 verbs {'stat': 1, 'read': 1}
+   'sed -i s/a/a/ f': 52.3 -> 115.0   fuel 273,230 memory 1,114,192 verbs {'stat': 5, 'read': 1, 'write': 1, 'copy': 1, 'delete': 1}
+   'for i in 1 2 3 4 5 6 7 8 9 10; do sed -n 1p g; done': 168.7 -> 412.1   fuel 19,570 memory 1,114,192 verbs {'stat': 1, 'read': 1}
+   40 lines of it at once: 1928 in all
+   wasiverse alone, `sed -n 1p` of 2 bytes: 0.7, fuel 13,803
+B. an edit in place, its verbs
+   'sed -n 1p f': the shell's {'stat': 1, 'read': 1}, the line's all {'stat': 2, 'exec_streams': 1, 'read': 1}
+      the run's: [('stat', '/w'), ('read', '/w/f')]
+   'sed -n 1p f g': the shell's {'stat': 2, 'read': 2}, the line's all {'stat': 2, 'exec_streams': 1, 'read': 2}
+      the run's: [('stat', '/w'), ('read', '/w/f'), ('read', '/w/g')]
+   'cd /; sed -n 1p /w/g': the shell's {'stat': 2, 'read': 1}, the line's all {'stat': 2, 'exec_streams': 1, 'read': 1}
+      the run's: [('read', '/w/g')]
+   'cat g | sed p': the shell's {'stat': 1, 'read': 1}, the line's all {'stat': 3, 'read': 1, 'exec_streams': 1}
+      the run's: [('stat', '/w')]
+   'sed -i s/TODO/X/ f': the shell's {'stat': 1, 'read': 1, 'write': 1}, the line's all {'stat': 6, 'exec_streams': 1, 'read': 1, 'write': 1, 'copy': 1, 'delete': 1}
+      the run's: [('stat', '/w'), ('stat', '/w/f'), ('stat', '/w/.!42!f'), ('stat', '/w/.!42!f'), ('stat', '/w'), ('read', '/w/f'), ('write', '/w/.!42!f'), ('copy', '/w/.!42!f', '/w/f'), ('delete', '/w/.!42!f')]
+   'sed -i s/TODO/X/ f g': the shell's {'stat': 2, 'read': 2, 'write': 2}, the line's all {'stat': 9, 'exec_streams': 1, 'read': 2, 'write': 2, 'copy': 2, 'delete': 2}
+      the run's: [('stat', '/w'), ('stat', '/w/f'), ('stat', '/w/.!42!f'), ('stat', '/w/.!42!f'), ('stat', '/w'), ('read', '/w/f'), ('write', '/w/.!42!f'), ('copy', '/w/.!42!f', '/w/f'), ('delete', '/w/.!42!f'), ('stat', '/w/g'), ('stat', '/w/.!42!g'), ('stat', '/w/.!42!g'), ('read', '/w/g'), ('write', '/w/.!42!g'), ('copy', '/w/.!42!g', '/w/g'), ('delete', '/w/.!42!g')]
+   'sed -i.bak s/ab/AB/ g': the shell's {'stat': 1, 'read': 1, 'write': 2}, the line's all {'stat': 7, 'exec_streams': 1, 'read': 1, 'move': 2, 'write': 1}
+      the run's: [('stat', '/w'), ('stat', '/w/g'), ('stat', '/w/.!42!g'), ('stat', '/w/.!42!g'), ('stat', '/w'), ('read', '/w/g'), ('stat', '/w/g.bak'), ('move', '/w/g', '/w/g.bak'), ('write', '/w/.!42!g'), ('move', '/w/.!42!g', '/w/g')]
+   /trash/w holds ['.!42!f', '.!42!g']
+C. input past 16 MiB, and a stop
+   cat big | sed -n 1p: 137 '' 'bash: line 1: sed: standard input exceeded 16777216 bytes\n' ['vfs.budget_exhausted']
+   runs made: 0
+D. who may
+   with the shell's sed, bob may write the file and not its folder, sed -i: 0 '0\n' '' []
+   bob may write the file and not its folder, echo >> f: 0 'more\n' '' []
+   the same, sed -i: 0 '1\n' 'sed: f: Permission denied\n' []
+   bob may write in the folder and not delete, sed -i: 0 '0\nab TODO cd id=1234 the quick brown cat jumps over the lazy hens\nh\n' '' []
+      refused []
+   bob may write in the folder and not delete, sed -i: 0 '0\nab TODO cd id=1234 the quick brown cat jumps over the lazy hens\nh\n' '' []
+      refused []
+   bob may read alone, sed -i g: 0 '1\n' 'sed: g: Permission denied\n' []
+   a policy denies bob exec of /bin/sed: 126 '' 'bash: line 1: sed: Permission denied\n' ['vfs.permission_denied.policy']
+   and not ann: 0 'ab TODO cd id=1234 the quick brown fox jumps over the lazy dogs\n' '' []
+   a posture of none at /bin/sed: 127 '' 'bash: line 1: sed: command not found\n' []
+E. through a session's guard
+   'cat /a.md': 0 'first\n' '' []
+   'sed -i s/first/mine/ /a.md; cat /a.md': 0 'theirs, mine\n' '' []
+   'cat /a.md; sed -i s/first/x/ /a.md; sed -i s/x/y/ /a.md; cat /a.md': 0 'theirs, first\ntheirs, y\n' '' []
+   versions of /a.md: 6
+F. a file system whose host downloaded no sed
+   ls /bin | grep -c .: 0 '111\n' '' []
+   sed: 127 '' 'bash: line 1: sed: command not found\n' []
+   in a pipe: 0 '0\n0 127 0\n' 'bash: line 1: sed: command not found\n' []
+   type, which: 0 '1\n' '' []
+   exec, stat: 127 ['vfs.not_found']
+G. one storage, started by the shell's sed, then by no sed, then by wasiverse's
+   the shell's: 0 'Usage: sed [OPTION]... SCRIPT [FILE]...\nab TODO cd id=1234 the quick brown fox jumps over the lazy dogs\n' '' []
+   none: 0 '112\nUsage: sed [OPTION]... SCRIPT [FILE]...\n126\n' 'sed: the tool is not available in this process\n' ['vfs.unsupported']
+   wasiverse's: 0 '112\nNAME\nab TODO cd id=1234 the quick brown fox jumps over the lazy dogs\n0\n' '' []
+H. text and patterns
+   i, its text ended by a newline: 0 None b'top\na\n' b'' fuel 13,906, 2 ms
+   i, its text ended by the script: 0 None b'topa\n' b'' fuel 13,787, 5 ms
+   i in two -e: 1 None b'' b'sed: 2: "top\n": undefined label \'op\'\n' fuel 17,128, 1 ms
+   a on the last line: 0 None b'a\nend' b'' fuel 14,060, 2 ms
+   bytes that are not UTF-8: 0 None b'\xff a\n' b'' fuel 36,048, 1 ms
+   the same, p alone: 0 None b'\xff a\n' b'' fuel 13,551, 1 ms
+   no script: 0 None b'a\n' b'' fuel 10,301, 1 ms
+   a NUL: 0 None b'b\x00a\n' b'' fuel 37,239, 6 ms
+   (a|a)*$ over 4,000 a: 0 None b'-\n' b'' fuel 5,289,000, 5 ms
+   (a*)*b over 200 a: 0 None b'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' b'' fuel 241,862, 1 ms
+   \(a*\)*\1b over 60 a: None out of fuel b'' b'' fuel 20,000,000,000, 2190 ms

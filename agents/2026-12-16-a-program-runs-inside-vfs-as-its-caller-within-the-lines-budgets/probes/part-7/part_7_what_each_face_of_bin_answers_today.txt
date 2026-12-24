@@ -1,0 +1,46 @@
+A. no tool of a host: ls /bin as alice
+   rows [] errors [] rights questions [0]
+   stat /bin/jq: ['vfs.not_found'] 0
+   read /bin/jq: ['vfs.not_found'] 0
+   glob * in /bin: ['/bin'] []
+B. one host tool `hello`, alice and bob each hold read_write at /
+   ls /bin as bob: ['/bin/hello'] rights questions (seams each) [2]
+   stat row fields: ['executable', 'kind', 'mime_type', 'path', 'size_bytes', 'source'] size 407 exec True
+   read /bin/hello as bob: "Say hello to a name.\n\nA host's tool stan" size 407
+   read range (0,5): 'Say h'
+   read version=1: ['vfs.not_found']
+C. the shell's faces, as bob (exec of hello denied to bob by a policy)
+   'which hello' -> 0 out='/bin/hello' err=''
+   'type hello' -> 0 out='hello is /bin/hello' err=''
+   'type -t hello' -> 0 out='file' err=''
+   'type -a hello' -> 0 out='hello is /bin/hello' err=''
+   'type -P hello' -> 0 out='/bin/hello' err=''
+   'command -v hello' -> 0 out='/bin/hello' err=''
+   'hello --help | head -1' -> 0 out='' err='bash: line 1: hello: Permission denied'
+   'man hello | head -1' -> 0 out='' err='No manual entry for hello'
+   'help hello | head -1' -> 0 out='' err="bash: line 1: help: no help topics match `hello'.  Try `help' to list the builti"
+   'cat /bin/hello | head -1' -> 0 out='Say hello to a name.' err=''
+   'ls /bin' -> 0 out='hello' err=''
+   'grep -l name /bin/*' -> 0 out='/bin/hello' err=''
+   exec /bin/hello --help as bob: 126 ['vfs.permission_denied.policy']
+D. as alice (read of hello's manual denied to alice by a policy)
+   read /bin/hello: ['vfs.permission_denied.policy']
+   grep name in /bin: ['/bin/hello'] []
+   exec /bin/hello --help: 0 [] 'Say hello to a name.\n\nA '
+   'which hello' -> 0 out='/bin/hello'
+   'hello --help | head -1' -> 0 out='Say hello to a name.'
+   'echo x | hello --help' -> 0 '' "hello: standard input was not read\nUsage: hello <name> [options]\nRun 'hello --he"
+   exec --help with stdin: 2 ['vfs.invalid'] "hello: standard input was not read\nUsage: hello <name> [options]\nRun 'hello --he"
+   exec_takes_input(['--help']): False
+E. scoped search over /bin as bob: 0 hits []
+F. a name nothing serves, and a PATH without /bin, as bob
+   'which python3' -> 1 out='' err=''
+   'type python3' -> 1 out='' err='bash: line 1: type: python3: not found'
+   'type -P python3' -> 1 out='' err=''
+   'PATH=/usr/bin; which hello' -> 1 out='' err=''
+   'type -t sed' -> 0 out='builtin' err=''
+G. carol, denied the stat step at /bin/hello by a policy
+   'hello x' -> 0 out='hello x' err=''
+   'which hello' -> 0 out='/bin/hello' err=''
+   'cat /bin/hello | head -1' -> 0 out='Say hello to a name.' err=''
+   the stat verb: ['vfs.permission_denied.policy']

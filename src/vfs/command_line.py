@@ -123,6 +123,21 @@ def resolve_storage_args(args: argparse.Namespace) -> StorageArgs:
     return StorageArgs(url=url, schema=schema, embedder=embedder, posture=posture)
 
 
+def add_python_image_option(parser: argparse.ArgumentParser) -> None:
+    """Add ``--python-image`` to *parser*, for a command whose callers may run Python."""
+    parser.add_argument(
+        "--python-image",
+        default=None,
+        help="File made by 'vfs python-image' that Python starts from (fallback: VFS_PYTHON_IMAGE)",
+    )
+
+
+def resolve_python_image(args: argparse.Namespace) -> str | None:
+    """The file ``--python-image`` names, or else ``VFS_PYTHON_IMAGE``; blank reads as ``None``."""
+    named = args.python_image if args.python_image is not None else os.environ.get("VFS_PYTHON_IMAGE")
+    return None if named is None else named.strip() or None
+
+
 def parse_principal_authority(as_principal: str, *, actor: str | None = None) -> Authority:
     """The authority an ``--as`` name, and an optional ``--actor`` service, run a command as.
 
@@ -173,13 +188,22 @@ def report_error(stderr: TextIO, prog: str, message: str, code: int) -> int:
     return code
 
 
-def open_kernel(url: str, storage: StorageArgs, *, prog: str, stderr: TextIO) -> AsyncVirtualFileSystem | None:
+def open_kernel(
+    url: str, storage: StorageArgs, *, prog: str, stderr: TextIO, python_image: str | None = None
+) -> AsyncVirtualFileSystem | None:
     """Build the file system *url* names with the *storage* options, or report why it cannot be and return ``None``.
 
-    Nothing is connected yet: :func:`open_database` is the first touch.
+    *python_image* is the file Python starts from. Nothing is connected or read yet: :func:`open_database` is the
+    first touch.
     """
     try:
-        return kernel_from_url(url, schema=storage.schema, embedder=storage.embedder, posture=storage.posture)
+        return kernel_from_url(
+            url,
+            schema=storage.schema,
+            embedder=storage.embedder,
+            posture=storage.posture,
+            python_image=python_image,
+        )
     except (ImportError, TypeError, ValueError) as exc:
         report_error(stderr, prog, str(exc), EX_CONFIG)
         return None

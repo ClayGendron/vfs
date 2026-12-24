@@ -206,10 +206,14 @@ async def _callers(fs: AsyncVirtualFileSystem) -> dict[str, Authority]:
         session = await fs.session(id, principal=owner)
         assert session.temp_path == folder
         through[folder] = session.authority
-        assert (await session.write(path=f"{folder}/xyzzy.txt", content=f"the {word} here")).success
-        assert (await session.write(path=f"{folder}/{name}.txt", content="plain")).success
-        assert (await session.write(path=f"{folder}/gone.txt", content=f"gone {word}")).success
-        assert (await session.delete(f"{folder}/gone.txt")).success
+        wrote = await session.write(path=f"{folder}/xyzzy.txt", content=f"the {word} here")
+        assert wrote.success, wrote.errors
+        wrote = await session.write(path=f"{folder}/{name}.txt", content="plain")
+        assert wrote.success, wrote.errors
+        wrote = await session.write(path=f"{folder}/gone.txt", content=f"gone {word}")
+        assert wrote.success, wrote.errors
+        deleted = await session.delete(f"{folder}/gone.txt")
+        assert deleted.success, deleted.errors
     edge = await fs.mkedge(source="/docs/a.md", target=f"{STANDS}/xyzzy.txt", edge_type="cites", authority=SYSTEM)
     assert edge.success, edge.errors
     return {

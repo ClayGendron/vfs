@@ -1,0 +1,8 @@
+bytes after #!: 252; exit 0; argument kept 242 of 242; line kept 252
+bytes after #!: 253; exit 0; argument kept 243 of 243; line kept 253
+bytes after #!: 254; exit 0; argument kept 243 of 244; line kept 253
+bytes after #!: 255; exit 0; argument kept 243 of 245; line kept 253
+bytes after #!: 256; exit 0; argument kept 243 of 246; line kept 253
+bytes after #!: 300; exit 0; argument kept 243 of 290; line kept 253
+an interpreter path of 261 bytes: OSError errno 8
+kernel 6.18.44-fc-v2771

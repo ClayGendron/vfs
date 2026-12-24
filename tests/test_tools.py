@@ -56,6 +56,7 @@ from vfs.offload import (
     run_in_tool_thread,
 )
 from vfs.paths import MAX_SEGMENT_LENGTH, Path
+from vfs.programs.store import PROGRAM_WORDS
 from vfs.shell.manuals import SPELLINGS
 from vfs.shell.programs import PROGRAMS
 from vfs.shell.unavailable import REFUSED_PROGRAMS, UNKNOWN_PROGRAMS
@@ -962,6 +963,20 @@ def test_name_table_clashes_read_from_live_shell_tables_and_hinted_names_allowed
 
     fs.add_tool(_git_tool)
     assert [t.name for t in fs.tools()] == ["git"]
+
+
+def test_add_tool_refuses_every_wasiverse_word_with_nothing_downloaded() -> None:
+    """Guards a name that an application may add on one machine and not on another."""
+
+    def _plain(x: str) -> str:
+        return x
+
+    assert len(PROGRAM_WORDS) == 31
+    for word in PROGRAM_WORDS:
+        with pytest.raises(ValueError, match=f"cannot register tool '{word}': clashes with ") as refused:
+            AsyncVirtualFileSystem().add_tool(tool(name=word)(_plain))
+        # sed is the shell's own word as well, and that is asked first.
+        assert str(refused.value).endswith("clashes with a wasiverse program") is (word != "sed")
 
 
 async def test_registry_atomicity_threads_remove_independence_closed_and_sessions() -> None:

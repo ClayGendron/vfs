@@ -24,6 +24,8 @@ Clone the VFS repository. Run this in a terminal, in the directory where your no
 git clone https://github.com/ClayGendron/vfs.git
 ```
 
+On Windows, clone with `git clone -c core.longpaths=true -c core.autocrlf=false https://github.com/ClayGendron/vfs.git`: some paths are longer than Windows allows by default.
+
 This creates a folder named `vfs`. If you are loading your own folder, you already have it, so skip this step.
 
 ## Step 2: Choose What to Load

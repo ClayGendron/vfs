@@ -1,0 +1,7 @@
+python's first run on a thread of its own: exit 0, stdout b'abc\n', stderr b''
+    digest of MANIFEST: thread asyncio_0, main-loop ticks during it 215
+    digest of python-snapshot.wasm: thread asyncio_0, main-loop ticks during it 64162
+    digest of python-stdlib.zip: thread asyncio_0, main-loop ticks during it 38081
+    load_pre_module: thread asyncio_0, main-loop ticks during it 8349
+    provider calls: 1 ; the thread they ran on: ['MainThread']
+the main loop's thread: MainThread

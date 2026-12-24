@@ -445,3 +445,45 @@ async def test_deadline_ms_host_budget_and_lowering(monkeypatch: pytest.MonkeyPa
     assert ok.success and ok.stdout == "ok\n"
     assert captured_seconds == [4.0]
     assert len(captured_deadlines) == 1 and captured_deadlines[0] is not None
+
+
+# ---------------------------------------------------------------------------
+# The budgets of the programs a file system runs
+# ---------------------------------------------------------------------------
+
+PROGRAM_BUDGETS = {"program_memory_bytes", "program_runs"}
+
+
+async def test_the_program_budgets_are_the_hosts_alone(sent: list[str]) -> None:
+    defaults = host_module.ShellBudgets.from_mapping()
+    assert defaults.program_memory_bytes == host_module.PROGRAM_MEMORY_BYTES == 512 << 20
+    assert defaults.program_runs == host_module.PROGRAM_RUNS == 4
+    assert host_module.HOST_BUDGETS >= PROGRAM_BUDGETS
+    assert not host_module.LOWERABLE & PROGRAM_BUDGETS
+    fs = AsyncVirtualFileSystem(shell_budgets={"program_memory_bytes": 4 << 30, "program_runs": 9})
+    for name in sorted(PROGRAM_BUDGETS):
+        refused_as_invalid(await fs.cli("echo hi", limits={name: 1}, authority=ADA), name)
+    assert sent == []
+    assert (fs._lines.budgets.program_memory_bytes, fs._lines.run_places.limit) == (4 << 30, 9)
+    assert fs._lines.run_places is fs._lines.run_places
+
+
+@pytest.mark.parametrize("given", [0, (4 << 30) + 1, -1, True])
+def test_a_program_memory_of_nothing_or_past_4_gib_is_refused_at_construction(given: Any) -> None:
+    with pytest.raises(ValueError, match="program_memory_bytes"):
+        AsyncVirtualFileSystem(shell_budgets={"program_memory_bytes": given})
+    with pytest.raises(ValueError, match="program_memory_bytes"):
+        VirtualFileSystem(shell_budgets={"program_memory_bytes": given})
+
+
+@pytest.mark.parametrize("given", [0, -1, True])
+def test_a_program_runs_of_nothing_is_refused_at_construction(given: Any) -> None:
+    with pytest.raises(ValueError, match="program_runs"):
+        AsyncVirtualFileSystem(shell_budgets={"program_runs": given})
+    with pytest.raises(ValueError, match="program_runs"):
+        VirtualFileSystem(shell_budgets={"program_runs": given})
+
+
+def test_the_shells_machine_is_handed_no_program_budget() -> None:
+    assert not host_module.LIMITS & PROGRAM_BUDGETS
+    assert not host_module.ShellBudgets.from_mapping().to_limits().keys() & PROGRAM_BUDGETS

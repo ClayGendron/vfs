@@ -1,0 +1,249 @@
+08047ac4 -> ab6e1713 on postgres
+warning: the two files measured different snapshots (another schema or another build), so a search or grep may follow another index or other statistics; their blocks and steps are marked, not gated
+regression         aftersearch_0_hybrid_g00001                      bytes_sent               4277 -> 5333 (1.25x)
+regression         aftersearch_0_hybrid_g00001                      fingerprint              9ae9516b68b9bcd5a155e3c66421f3bc31d77b14bc86f982c9d1d3a702141d02 -> 3c3fd8b21249c935adabd9bde149f8992cc369e676c12c87e40db6f3b2d74950
+regression         aftersearch_0_hybrid_g01000                      fingerprint              dc36f22f00e6bfa81a20743a875babf6a96e219f2ff411493e0db9709f6b3a3b -> 3c3fd8b21249c935adabd9bde149f8992cc369e676c12c87e40db6f3b2d74950
+regression         aftersearch_0_hybrid_g01000                      largest_flight_received  30644 -> 43640 (1.42x)
+regression         aftersearch_0_lexical_g00001                     bytes_sent               3777 -> 4833 (1.28x)
+regression         aftersearch_0_lexical_g00001                     fingerprint              5d1f939959ce192de5de681c4ebe8676915c536e68c58f8b070933414e59748d -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         aftersearch_0_lexical_g01000                     bytes_received           11918 -> 48791 (4.09x)
+regression         aftersearch_0_lexical_g01000                     fingerprint              188931c90901d8442e8b925e8da6108ad9c01c62599c4ad20d2dc477d647073a -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         aftersearch_0_lexical_g01000                     largest_flight_received  7063 -> 43640 (6.18x)
+regression         aftersearch_0_vector_g00001                      bytes_sent               2772 -> 5234 (1.89x)
+regression         aftersearch_0_vector_g00001                      fingerprint              b85fa316232d8bee9d656734b589f848f08662b2a3acd3f96fe861f2c81722cd -> 4a081fd60a95459ea364d764157fbd0f2d7df3b3940ca8167128a14663090bb1
+regression         aftersearch_0_vector_g00001                      largest_flight_sent      728 -> 2116 (2.91x)
+regression         aftersearch_0_vector_g00001                      round_trips              14 -> 15 (1.07x)
+regression         aftersearch_0_vector_g00001                      statements               13 -> 14 (1.08x)
+regression         aftersearch_0_vector_g01000                      fingerprint              647fa438d0fc52d93393110ab3271c8a7fe78e68b9a43b22d5ed6d9eb48ee4a6 -> fbdb690f717d51894e158eaa41b8417bc22ffe4e43b99ad2101540e7be13330d
+regression         aftersearch_0_vector_g01000                      largest_flight_received  30279 -> 43640 (1.44x)
+regression         aftersearch_0_vector_g01000                      round_trips              23 -> 24 (1.04x)
+regression         aftersearch_0_vector_g01000                      statements               23 -> 24 (1.04x)
+regression         aftersearch_move_1000_hybrid_g00001              bytes_sent               4291 -> 5347 (1.25x)
+regression         aftersearch_move_1000_hybrid_g00001              fingerprint              9ae9516b68b9bcd5a155e3c66421f3bc31d77b14bc86f982c9d1d3a702141d02 -> 3c3fd8b21249c935adabd9bde149f8992cc369e676c12c87e40db6f3b2d74950
+regression         aftersearch_move_1000_hybrid_g01000              fingerprint              dc36f22f00e6bfa81a20743a875babf6a96e219f2ff411493e0db9709f6b3a3b -> 3c3fd8b21249c935adabd9bde149f8992cc369e676c12c87e40db6f3b2d74950
+regression         aftersearch_move_1000_hybrid_g01000              largest_flight_received  30644 -> 43640 (1.42x)
+regression         aftersearch_move_1000_lexical_g00001             bytes_sent               3791 -> 4847 (1.28x)
+regression         aftersearch_move_1000_lexical_g00001             fingerprint              5d1f939959ce192de5de681c4ebe8676915c536e68c58f8b070933414e59748d -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         aftersearch_move_1000_lexical_g01000             bytes_received           12026 -> 48791 (4.06x)
+regression         aftersearch_move_1000_lexical_g01000             fingerprint              188931c90901d8442e8b925e8da6108ad9c01c62599c4ad20d2dc477d647073a -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         aftersearch_move_1000_lexical_g01000             largest_flight_received  7171 -> 43640 (6.09x)
+regression         aftersearch_move_1000_vector_g00001              bytes_sent               2785 -> 5248 (1.88x)
+regression         aftersearch_move_1000_vector_g00001              fingerprint              b85fa316232d8bee9d656734b589f848f08662b2a3acd3f96fe861f2c81722cd -> 4a081fd60a95459ea364d764157fbd0f2d7df3b3940ca8167128a14663090bb1
+regression         aftersearch_move_1000_vector_g00001              largest_flight_sent      729 -> 2117 (2.90x)
+regression         aftersearch_move_1000_vector_g00001              round_trips              14 -> 15 (1.07x)
+regression         aftersearch_move_1000_vector_g00001              statements               13 -> 14 (1.08x)
+regression         aftersearch_move_1000_vector_g01000              fingerprint              647fa438d0fc52d93393110ab3271c8a7fe78e68b9a43b22d5ed6d9eb48ee4a6 -> fbdb690f717d51894e158eaa41b8417bc22ffe4e43b99ad2101540e7be13330d
+regression         aftersearch_move_1000_vector_g01000              largest_flight_received  30279 -> 43640 (1.44x)
+regression         aftersearch_move_1000_vector_g01000              round_trips              23 -> 24 (1.04x)
+regression         aftersearch_move_1000_vector_g01000              statements               23 -> 24 (1.04x)
+regression         aftersearch_overwrite_1000_hybrid_g00001         fingerprint              9ae9516b68b9bcd5a155e3c66421f3bc31d77b14bc86f982c9d1d3a702141d02 -> 3c3fd8b21249c935adabd9bde149f8992cc369e676c12c87e40db6f3b2d74950
+regression         aftersearch_overwrite_1000_hybrid_g00001         round_trips              16 -> 17 (1.06x)
+regression         aftersearch_overwrite_1000_hybrid_g00001         statements               16 -> 17 (1.06x)
+regression         aftersearch_overwrite_1000_hybrid_g01000         fingerprint              dc36f22f00e6bfa81a20743a875babf6a96e219f2ff411493e0db9709f6b3a3b -> 3c3fd8b21249c935adabd9bde149f8992cc369e676c12c87e40db6f3b2d74950
+regression         aftersearch_overwrite_1000_hybrid_g01000         largest_flight_received  30644 -> 43640 (1.42x)
+regression         aftersearch_overwrite_1000_hybrid_g01000         round_trips              26 -> 27 (1.04x)
+regression         aftersearch_overwrite_1000_hybrid_g01000         statements               26 -> 27 (1.04x)
+regression         aftersearch_overwrite_1000_lexical_g00001        fingerprint              5d1f939959ce192de5de681c4ebe8676915c536e68c58f8b070933414e59748d -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         aftersearch_overwrite_1000_lexical_g00001        round_trips              15 -> 16 (1.07x)
+regression         aftersearch_overwrite_1000_lexical_g00001        statements               14 -> 15 (1.07x)
+regression         aftersearch_overwrite_1000_lexical_g01000        bytes_received           12191 -> 49039 (4.02x)
+regression         aftersearch_overwrite_1000_lexical_g01000        fingerprint              188931c90901d8442e8b925e8da6108ad9c01c62599c4ad20d2dc477d647073a -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         aftersearch_overwrite_1000_lexical_g01000        largest_flight_received  7135 -> 43640 (6.12x)
+regression         aftersearch_overwrite_1000_lexical_g01000        round_trips              14 -> 15 (1.07x)
+regression         aftersearch_overwrite_1000_lexical_g01000        statements               14 -> 15 (1.07x)
+regression         aftersearch_overwrite_1000_vector_g00001         bytes_sent               2772 -> 5234 (1.89x)
+regression         aftersearch_overwrite_1000_vector_g00001         fingerprint              b85fa316232d8bee9d656734b589f848f08662b2a3acd3f96fe861f2c81722cd -> 4a081fd60a95459ea364d764157fbd0f2d7df3b3940ca8167128a14663090bb1
+regression         aftersearch_overwrite_1000_vector_g00001         largest_flight_sent      728 -> 2116 (2.91x)
+regression         aftersearch_overwrite_1000_vector_g00001         round_trips              14 -> 15 (1.07x)
+regression         aftersearch_overwrite_1000_vector_g00001         statements               13 -> 14 (1.08x)
+regression         aftersearch_overwrite_1000_vector_g01000         fingerprint              647fa438d0fc52d93393110ab3271c8a7fe78e68b9a43b22d5ed6d9eb48ee4a6 -> fbdb690f717d51894e158eaa41b8417bc22ffe4e43b99ad2101540e7be13330d
+regression         aftersearch_overwrite_1000_vector_g01000         largest_flight_received  30279 -> 43640 (1.44x)
+regression         aftersearch_overwrite_1000_vector_g01000         round_trips              23 -> 24 (1.04x)
+regression         aftersearch_overwrite_1000_vector_g01000         statements               23 -> 24 (1.04x)
+regression         control_refresh_2                                blocks                   2441439 -> 4322285 (1.77x)
+regression         control_refresh_2                                round_trips              171 -> 173 (1.01x)
+regression         control_refresh_2                                statements               65 -> 66 (1.02x)
+regression         control_refresh_2                                wal_bytes                129960041 -> 199876380 (1.54x)
+regression         control_refresh_4                                blocks                   4880251 -> 8634422 (1.77x)
+regression         control_refresh_4                                round_trips              301 -> 303 (1.01x)
+regression         control_refresh_4                                statements               97 -> 98 (1.01x)
+regression         control_refresh_4                                wal_bytes                263329624 -> 421775320 (1.60x)
+regression         fresh_search_lexical                             bytes_received           223240 -> 260877 (1.17x)
+regression         fresh_search_lexical                             bytes_sent               20696 -> 38122 (1.84x)
+regression         fresh_search_lexical                             fingerprint              d3618079d69d846385bdf86beede6b60d1a9df4006b36838dcde2c561eed2a49 -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         fresh_search_lexical                             largest_flight_sent      1689 -> 6896 (4.08x)
+regression         fresh_search_lexical                             round_trips              68 -> 72 (1.06x)
+regression         fresh_search_vector                              fingerprint              bdca323a524a470d127ff0e8c546e26ad7c4473110df1f2e60b49c33747f2ee9 -> 3c3fd8b21249c935adabd9bde149f8992cc369e676c12c87e40db6f3b2d74950
+regression         fresh_search_vector                              round_trips              90 -> 92 (1.02x)
+regression         hostile_refresh_2                                blocks                   1959364 -> 3371874 (1.72x)
+regression         hostile_refresh_2                                round_trips              208 -> 212 (1.02x)
+regression         hostile_refresh_2                                statements               65 -> 66 (1.02x)
+regression         hostile_refresh_2                                wal_bytes                126249892 -> 179430469 (1.42x)
+regression         hostile_refresh_4                                blocks                   4833795 -> 7658398 (1.58x)
+regression         hostile_refresh_4                                round_trips              304 -> 307 (1.01x)
+regression         hostile_refresh_4                                statements               97 -> 98 (1.01x)
+regression         hostile_refresh_4                                wal_bytes                252942989 -> 364615488 (1.44x)
+regression         index_rebuild_full                               blocks                   4756137 -> 6881648 (1.45x)
+regression         index_rebuild_full                               round_trips              563 -> 606 (1.08x)
+regression         index_rebuild_full                               statements               121 -> 155 (1.28x)
+regression         index_refresh_200_files                          round_trips              111 -> 114 (1.03x)
+regression         index_refresh_200_files                          statements               72 -> 73 (1.01x)
+regression         ladder_search_lexical_g00001_cold                fingerprint              21e5a6e017ccf659d5af237925fde5c805da5d8ca62828c11d8e9f15a09b3395 -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         ladder_search_lexical_g00001_warm                fingerprint              21e5a6e017ccf659d5af237925fde5c805da5d8ca62828c11d8e9f15a09b3395 -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         ladder_search_lexical_g00010_cold                fingerprint              be324d3b51bfb477dda3a47af4813b26408b5fc081d324cd8634148d7751b639 -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         ladder_search_lexical_g00010_warm                fingerprint              be324d3b51bfb477dda3a47af4813b26408b5fc081d324cd8634148d7751b639 -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         ladder_search_lexical_g00100_cold                fingerprint              d189325a5f049e3a98da8cd7c025f6e9b6c3c70e00046d600c8ab14a609cd175 -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         ladder_search_lexical_g00100_warm                fingerprint              d189325a5f049e3a98da8cd7c025f6e9b6c3c70e00046d600c8ab14a609cd175 -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         ladder_search_lexical_g01000_cold                bytes_received           215403 -> 252304 (1.17x)
+regression         ladder_search_lexical_g01000_cold                fingerprint              d3618079d69d846385bdf86beede6b60d1a9df4006b36838dcde2c561eed2a49 -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         ladder_search_lexical_g01000_warm                bytes_received           150159 -> 187060 (1.25x)
+regression         ladder_search_lexical_g01000_warm                fingerprint              d3618079d69d846385bdf86beede6b60d1a9df4006b36838dcde2c561eed2a49 -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         ladder_search_lexical_g10000_cold                fingerprint              1f14d7f1a0e905c8370d356d01c8cb91529ff8d11bbe50b05827daf463209cd7 -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         ladder_search_lexical_g10000_warm                fingerprint              1f14d7f1a0e905c8370d356d01c8cb91529ff8d11bbe50b05827daf463209cd7 -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         ladder_search_lexical_group1000_cold             bytes_received           214444 -> 251388 (1.17x)
+regression         ladder_search_lexical_group1000_cold             fingerprint              aa6dd2a047104021692de2b7920d1008af3b1a2dd10614b858567ef777e11ae4 -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         ladder_search_lexical_group1000_warm             bytes_received           150159 -> 187103 (1.25x)
+regression         ladder_search_lexical_group1000_warm             fingerprint              aa6dd2a047104021692de2b7920d1008af3b1a2dd10614b858567ef777e11ae4 -> 58762f78a7ff9da25c4ea9eec300630b34e14b1e0de38a2a00b7ed339749bf7d
+regression         ladder_search_vector_g00001_cold                 fingerprint              d307a17da1b16217f577787a89459583c97fb86c5f6b56d3136052489bba0fa0 -> 3c3fd8b21249c935adabd9bde149f8992cc369e676c12c87e40db6f3b2d74950
+regression         ladder_search_vector_g00001_warm                 fingerprint              d307a17da1b16217f577787a89459583c97fb86c5f6b56d3136052489bba0fa0 -> 3c3fd8b21249c935adabd9bde149f8992cc369e676c12c87e40db6f3b2d74950
+regression         ladder_search_vector_g00010_cold                 fingerprint              cdd0cd79ebbeac8d6cfe97f53186517cd642d0de6649ed2cfd19d3a6ec045073 -> 3c3fd8b21249c935adabd9bde149f8992cc369e676c12c87e40db6f3b2d74950
+regression         ladder_search_vector_g00010_warm                 fingerprint              cdd0cd79ebbeac8d6cfe97f53186517cd642d0de6649ed2cfd19d3a6ec045073 -> 3c3fd8b21249c935adabd9bde149f8992cc369e676c12c87e40db6f3b2d74950
+regression         ladder_search_vector_g00100_cold                 fingerprint              9e737e1b2b4a2aed292c48a416d973e592a8dc09168a3387f5ee2480ebebc984 -> 3c3fd8b21249c935adabd9bde149f8992cc369e676c12c87e40db6f3b2d74950
+regression         ladder_search_vector_g00100_warm                 fingerprint              9e737e1b2b4a2aed292c48a416d973e592a8dc09168a3387f5ee2480ebebc984 -> 3c3fd8b21249c935adabd9bde149f8992cc369e676c12c87e40db6f3b2d74950
+regression         ladder_search_vector_g01000_cold                 fingerprint              bdca323a524a470d127ff0e8c546e26ad7c4473110df1f2e60b49c33747f2ee9 -> 3c3fd8b21249c935adabd9bde149f8992cc369e676c12c87e40db6f3b2d74950
+regression         ladder_search_vector_g01000_warm                 fingerprint              bdca323a524a470d127ff0e8c546e26ad7c4473110df1f2e60b49c33747f2ee9 -> 3c3fd8b21249c935adabd9bde149f8992cc369e676c12c87e40db6f3b2d74950
+regression         ladder_search_vector_g10000_cold                 fingerprint              56f7241d8ab2d324027642224aec7848a4bebe5c256baa725f9bd4a15552f2f0 -> d485c93ac4ce7da9ead81fa48baa015305081763e0d7c0d48cd5e3537565c266
+regression         ladder_search_vector_g10000_warm                 fingerprint              56f7241d8ab2d324027642224aec7848a4bebe5c256baa725f9bd4a15552f2f0 -> d485c93ac4ce7da9ead81fa48baa015305081763e0d7c0d48cd5e3537565c266
+regression         ladder_search_vector_group1000_cold              fingerprint              2eb323a775845c41efd62d3afdfaa1671c36805e08e5d63f4b2c2ab7583d147a -> 94eb569c17fae40a1124a16778ba520a1c5b248bc692fa994620ae9525438960
+regression         ladder_search_vector_group1000_warm              fingerprint              2eb323a775845c41efd62d3afdfaa1671c36805e08e5d63f4b2c2ab7583d147a -> 94eb569c17fae40a1124a16778ba520a1c5b248bc692fa994620ae9525438960
+regression         search_hybrid_unscoped_gdrive_1000               fingerprint              ce40998a311d9f8ac1c9557fa61e8258d7ff68b82abe90240af81328377b41d9 -> 40be601549ba89c51f787a5afc75bf0349d848c76bdb7868bb9e8fc926cd0d4e
+regression         search_hybrid_unscoped_gdrive_1000               round_trips              28 -> 29 (1.04x)
+regression         search_hybrid_unscoped_gdrive_1000               statements               27 -> 28 (1.04x)
+regression         search_hybrid_unscoped_gdrive_250                fingerprint              006781767a36b6b18582a3ade7cbb6b76012a003f6f002f829276c56961c9d9e -> dd6349490e6c347c8350593761ce1337b1c1d9142e320633d46d7d283fb7cfff
+regression         search_hybrid_unscoped_gdrive_250                round_trips              22 -> 23 (1.05x)
+regression         search_hybrid_unscoped_gdrive_250                statements               21 -> 22 (1.05x)
+regression         search_hybrid_unscoped_gdrive_50                 fingerprint              af5ee107f6b1a69ede2f9f0dd3c33de68736c182405e149b212df27cb6201e09 -> caf814b85bb4d2d989743239b1ceb13545bd8bbc0cc203dd1239aa089be6a19c
+regression         search_hybrid_unscoped_gdrive_50                 round_trips              20 -> 21 (1.05x)
+regression         search_hybrid_unscoped_gdrive_50                 statements               19 -> 20 (1.05x)
+regression         search_hybrid_unscoped_system                    fingerprint              0861a374121469a4b10b498dfc17780175c017ac074b4e31a283d8fc72a19a4d -> 18a11084d7510bb0347ce82a69c436a850abfca3f3e36270ebe2e8d908bb72df
+regression         search_lexical_only_gdrive_1000                  fingerprint              47764f5854a6e828f9261caf8263ba46694093b1f8a1929b358710cf26cb9c1a -> 363c243ca0c8b7deccde6ad13fd4c5a7991a2b35d84f771f92368e22f44181bc
+regression         search_lexical_only_gdrive_1000                  round_trips              18 -> 19 (1.06x)
+regression         search_lexical_only_gdrive_1000                  statements               17 -> 18 (1.06x)
+regression         search_scoped_narrow_gdrive_1000                 fingerprint              907e563da47d24e9c568efc6dc51d0a53ea23cffcae3b306b0db9cdb35cccd90 -> e8c48d81cb7325c343baae67d1b4e0f7a151cd923f09ab01cffbef3b00d40b4c
+regression         search_scoped_narrow_gdrive_1000                 round_trips              28 -> 29 (1.04x)
+regression         search_scoped_narrow_gdrive_1000                 statements               28 -> 29 (1.04x)
+regression         search_scoped_wide_gdrive_1000                   fingerprint              85d46dba3c0e0e441bbfce8c8076c8e8d0f36a00c74f135f21c8cd58977dfdf0 -> 653a0f22be8b3dc8fe252391d417a4724bbed0f2fa2c9bba3fe136f9b47c2b94
+regression         search_scoped_wide_gdrive_1000                   round_trips              28 -> 29 (1.04x)
+regression         search_scoped_wide_gdrive_1000                   statements               28 -> 29 (1.04x)
+regression         vector_page_write_4096x1536                      statements               201 -> 202 (1.00x)
+different snapshot search_hybrid_unscoped_system                    blocks                   5441 -> 7263 (1.33x)
+improvement        aftersearch_0_hybrid_g00001                      blocks                   6670 -> 4321 (0.65x)
+improvement        aftersearch_0_hybrid_g00001                      bytes_received           42144 -> 21847 (0.52x)
+improvement        aftersearch_0_hybrid_g00001                      largest_flight_received  30184 -> 16040 (0.53x)
+improvement        aftersearch_0_hybrid_g01000                      bytes_received           150177 -> 114801 (0.76x)
+improvement        aftersearch_0_lexical_g00001                     blocks                   2744 -> 380 (0.14x)
+improvement        aftersearch_0_lexical_g00001                     bytes_received           12020 -> 5867 (0.49x)
+improvement        aftersearch_0_lexical_g00001                     largest_flight_received  7063 -> 2148 (0.30x)
+improvement        aftersearch_0_vector_g00001                      blocks                   5882 -> 4279 (0.73x)
+improvement        aftersearch_0_vector_g00001                      bytes_received           51886 -> 40646 (0.78x)
+improvement        aftersearch_0_vector_g00001                      largest_flight_received  30365 -> 22736 (0.75x)
+improvement        aftersearch_0_vector_g01000                      bytes_received           159271 -> 132930 (0.83x)
+improvement        aftersearch_move_1000_hybrid_g00001              blocks                   6676 -> 4329 (0.65x)
+improvement        aftersearch_move_1000_hybrid_g00001              bytes_received           42252 -> 21847 (0.52x)
+improvement        aftersearch_move_1000_hybrid_g00001              largest_flight_received  30184 -> 16040 (0.53x)
+improvement        aftersearch_move_1000_hybrid_g01000              bytes_received           150285 -> 114801 (0.76x)
+improvement        aftersearch_move_1000_lexical_g00001             blocks                   2747 -> 388 (0.14x)
+improvement        aftersearch_move_1000_lexical_g00001             bytes_received           12128 -> 5867 (0.48x)
+improvement        aftersearch_move_1000_lexical_g00001             largest_flight_received  7171 -> 2148 (0.30x)
+improvement        aftersearch_move_1000_vector_g00001              blocks                   5888 -> 4287 (0.73x)
+improvement        aftersearch_move_1000_vector_g00001              bytes_received           51886 -> 40646 (0.78x)
+improvement        aftersearch_move_1000_vector_g00001              largest_flight_received  30365 -> 22736 (0.75x)
+improvement        aftersearch_move_1000_vector_g01000              bytes_received           159271 -> 132930 (0.83x)
+improvement        aftersearch_overwrite_1000_hybrid_g00001         blocks                   6928 -> 4329 (0.62x)
+improvement        aftersearch_overwrite_1000_hybrid_g00001         bytes_received           42417 -> 22095 (0.52x)
+improvement        aftersearch_overwrite_1000_hybrid_g00001         largest_flight_received  30184 -> 16040 (0.53x)
+improvement        aftersearch_overwrite_1000_hybrid_g01000         bytes_received           150450 -> 115049 (0.76x)
+improvement        aftersearch_overwrite_1000_lexical_g00001        blocks                   2996 -> 399 (0.13x)
+improvement        aftersearch_overwrite_1000_lexical_g00001        bytes_received           12293 -> 6115 (0.50x)
+improvement        aftersearch_overwrite_1000_lexical_g00001        largest_flight_received  7135 -> 2148 (0.30x)
+improvement        aftersearch_overwrite_1000_vector_g00001         blocks                   6059 -> 4282 (0.71x)
+improvement        aftersearch_overwrite_1000_vector_g00001         bytes_received           51886 -> 40646 (0.78x)
+improvement        aftersearch_overwrite_1000_vector_g00001         largest_flight_received  30365 -> 22736 (0.75x)
+improvement        aftersearch_overwrite_1000_vector_g01000         bytes_received           159271 -> 132930 (0.83x)
+improvement        fresh_search_lexical                             blocks                   8723 -> 6520 (0.75x)
+improvement        fresh_search_vector                              bytes_received           390376 -> 353843 (0.91x)
+improvement        ladder_search_lexical_g00001_cold                blocks                   4567 -> 374 (0.08x)
+improvement        ladder_search_lexical_g00001_warm                blocks                   4552 -> 359 (0.08x)
+improvement        ladder_search_lexical_g00010_cold                blocks                   1689 -> 421 (0.25x)
+improvement        ladder_search_lexical_g00010_warm                blocks                   1674 -> 406 (0.24x)
+improvement        ladder_search_lexical_g00100_cold                blocks                   2325 -> 969 (0.42x)
+improvement        ladder_search_lexical_g00100_warm                blocks                   2308 -> 952 (0.41x)
+improvement        ladder_search_lexical_g01000_cold                blocks                   8670 -> 6429 (0.74x)
+improvement        ladder_search_lexical_g01000_warm                blocks                   8638 -> 6397 (0.74x)
+improvement        ladder_search_lexical_group1000_cold             blocks                   8674 -> 6433 (0.74x)
+improvement        ladder_search_lexical_group1000_warm             blocks                   8640 -> 6399 (0.74x)
+improvement        ladder_search_vector_g00001_cold                 blocks                   8396 -> 4201 (0.50x)
+improvement        ladder_search_vector_g00001_cold                 bytes_received           180580 -> 160311 (0.89x)
+improvement        ladder_search_vector_g00001_warm                 blocks                   8381 -> 4186 (0.50x)
+improvement        ladder_search_vector_g00001_warm                 bytes_received           180428 -> 160159 (0.89x)
+improvement        ladder_search_vector_g00010_cold                 blocks                   5608 -> 4338 (0.77x)
+improvement        ladder_search_vector_g00010_cold                 bytes_received           181115 -> 161190 (0.89x)
+improvement        ladder_search_vector_g00010_warm                 blocks                   5593 -> 4323 (0.77x)
+improvement        ladder_search_vector_g00010_warm                 bytes_received           180377 -> 160452 (0.89x)
+improvement        ladder_search_vector_g01000_cold                 bytes_received           353716 -> 318368 (0.90x)
+improvement        ladder_search_vector_g01000_warm                 bytes_received           288472 -> 253124 (0.88x)
+improvement        ladder_search_vector_g10000_cold                 bytes_received           2117675 -> 1402821 (0.66x)
+improvement        ladder_search_vector_g10000_warm                 bytes_received           1465846 -> 750992 (0.51x)
+improvement        ladder_search_vector_group1000_cold              bytes_received           352787 -> 317482 (0.90x)
+improvement        ladder_search_vector_group1000_warm              bytes_received           288502 -> 253197 (0.88x)
+improvement        search_hybrid_unscoped_gdrive_1000               bytes_received           1517670 -> 620752 (0.41x)
+improvement        search_hybrid_unscoped_gdrive_1000               bytes_sent               475138 -> 361219 (0.76x)
+improvement        search_hybrid_unscoped_gdrive_1000               largest_flight_received  664265 -> 189981 (0.29x)
+improvement        search_hybrid_unscoped_gdrive_1000               ramp_round_trips         7 -> 3 (0.43x)
+improvement        search_hybrid_unscoped_gdrive_250                blocks                   18077 -> 13189 (0.73x)
+improvement        search_hybrid_unscoped_gdrive_250                bytes_received           1346876 -> 534949 (0.40x)
+improvement        search_hybrid_unscoped_gdrive_250                bytes_sent               223382 -> 109547 (0.49x)
+improvement        search_hybrid_unscoped_gdrive_250                largest_flight_received  664265 -> 196031 (0.30x)
+improvement        search_hybrid_unscoped_gdrive_250                largest_flight_sent      116730 -> 59516 (0.51x)
+improvement        search_hybrid_unscoped_gdrive_250                ramp_round_trips         7 -> 1 (0.14x)
+improvement        search_hybrid_unscoped_gdrive_50                 blocks                   14371 -> 9616 (0.67x)
+improvement        search_hybrid_unscoped_gdrive_50                 bytes_received           1247855 -> 444096 (0.36x)
+improvement        search_hybrid_unscoped_gdrive_50                 bytes_sent               155268 -> 41030 (0.26x)
+improvement        search_hybrid_unscoped_gdrive_50                 largest_flight_received  664265 -> 143470 (0.22x)
+improvement        search_hybrid_unscoped_gdrive_50                 largest_flight_sent      116730 -> 21482 (0.18x)
+improvement        search_hybrid_unscoped_gdrive_50                 ramp_round_trips         7 -> 2 (0.29x)
+improvement        search_hybrid_unscoped_system                    bytes_received           1075182 -> 936809 (0.87x)
+improvement        search_hybrid_unscoped_system                    bytes_sent               20761 -> 18797 (0.91x)
+improvement        search_hybrid_unscoped_system                    largest_flight_sent      14151 -> 12177 (0.86x)
+improvement        search_lexical_only_gdrive_1000                  blocks                   15603 -> 9949 (0.64x)
+improvement        search_lexical_only_gdrive_1000                  bytes_received           1235299 -> 475100 (0.38x)
+improvement        search_lexical_only_gdrive_1000                  bytes_sent               134677 -> 20856 (0.15x)
+improvement        search_lexical_only_gdrive_1000                  largest_flight_received  664265 -> 189981 (0.29x)
+improvement        search_lexical_only_gdrive_1000                  largest_flight_sent      116730 -> 12177 (0.10x)
+improvement        search_lexical_only_gdrive_1000                  ramp_round_trips         7 -> 2 (0.29x)
+improvement        search_scoped_narrow_gdrive_1000                 blocks                   16616 -> 9173 (0.55x)
+improvement        search_scoped_narrow_gdrive_1000                 bytes_received           851193 -> 210212 (0.25x)
+improvement        search_scoped_narrow_gdrive_1000                 bytes_sent               468494 -> 356633 (0.76x)
+improvement        search_scoped_narrow_gdrive_1000                 largest_flight_received  664265 -> 105133 (0.16x)
+improvement        search_scoped_narrow_gdrive_1000                 ramp_round_trips         7 -> 2 (0.29x)
+improvement        search_scoped_wide_gdrive_1000                   bytes_received           1460884 -> 573967 (0.39x)
+improvement        search_scoped_wide_gdrive_1000                   bytes_sent               473572 -> 359723 (0.76x)
+improvement        search_scoped_wide_gdrive_1000                   largest_flight_received  664265 -> 144776 (0.22x)
+improvement        search_scoped_wide_gdrive_1000                   ramp_round_trips         7 -> 3 (0.43x)
+improvement        vector_page_write_4096x1536                      largest_flight_sent      11491148 -> 10298981 (0.90x)
+improvement        vector_page_write_4096x1536                      round_trips              252 -> 245 (0.97x)
+improvement        write_batch_500_gdrive_1000                      round_trips              27 -> 25 (0.93x)
+shape checks of the current file, against the baseline's:
+regression         ladder_search_lexical_1000_vs_100                engine_work              3.74 -> 6.72 (1.80x)  6.72 against at most 2
+regression         ladder_search_lexical_100_vs_10                  engine_work              1.38 -> 2.34 (1.70x)  2.34 against at most 2
+standing           hub_neighborhood                                 bytes_received           409.59 -> 409.59 (1.00x)  409.59 against at most 3
+standing           hub_neighborhood                                 engine_work              57.61 -> 57.60 (1.00x)  57.60 against at most 3
+standing           ladder_grep_10000_vs_1000                        engine_work              2.55 -> 2.56 (1.00x)  2.56 against at most 2
+standing           ladder_search_lexical_10000_vs_1000              engine_work              8.33 -> 9.51 (1.14x)  9.51 against at most 2
+standing           ladder_search_vector_10000_vs_1000               bytes_sent               9.87 -> 9.84 (1.00x)  9.84 against at most 2
+standing           ladder_search_vector_10000_vs_1000               engine_work              7.53 -> 7.82 (1.04x)  7.82 against at most 2
+standing           ladder_search_vector_1000_vs_100                 bytes_sent               8.78 -> 8.60 (0.98x)  8.60 against at most 2
+standing           ladder_search_vector_1000_vs_100                 engine_work              3.10 -> 3.44 (1.11x)  3.44 against at most 2
+standing           ladder_search_vector_100_vs_10                   bytes_sent               4.53 -> 4.20 (0.93x)  4.20 against at most 2
+standing           ladder_traverse_10000_vs_1000                    engine_work              5.00 -> 5.00 (1.00x)  5.00 against at most 2
+standing           wide_ls_member                                   engine_work              16.40 -> 17.13 (1.04x)  17.13 against at most 3

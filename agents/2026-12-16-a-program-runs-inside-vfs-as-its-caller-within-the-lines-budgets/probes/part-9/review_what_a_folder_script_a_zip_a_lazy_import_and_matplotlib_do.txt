@@ -1,0 +1,53 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+--- A. a folder run as a script, holding numpy.py: exit 0 trapped None
+    out| STORED numpy.py inside the folder script ran
+    out| numpy from /work/proj/numpy.py
+    write-shaped provider calls []
+    verb calls [('ls', '/work/proj')]
+--- B0. make an unchecked hash-based pyc in the guest: exit 0 trapped None
+    out| Ug4NCgEAAAAAAAAAAAAAAOMAAAAAAAAAAAAAAAABAAAAAAAAAPMMAAAAgAAAAFEAcwBQByEAKQHaCEJZVEVDT0RFKQHaA1dIT6kA8wAAAADaCmhlbHBlcnMucHnaCDxtb2R1bGU+cgcAAAABAAAAcwoAAADxAwEBAdgGEIIDcgUAAAA=
+    write-shaped provider calls []
+    verb calls []
+--- B. a zip run as a script, holding helpers.py and helpers.pyc: exit 0 trapped None
+    out| helpers says BYTECODE
+    write-shaped provider calls []
+    verb calls []
+--- C. folder last: pandas readers that need an optional dependency: exit 0 trapped None
+    out| STORED fastparquet.py ran as the caller
+    out| read_parquet -> ImportError Can't determine version for fastparquet
+    out| STORED sqlalchemy.py ran as the caller
+    out| read_sql -> ImportError Can't determine version for sqlalchemy
+    out| STORED fsspec.py ran as the caller
+    out| s3 csv -> ImportError Can't determine version for fsspec
+    err| /work/lazy.py:4: Pandas4Warning: The 'fastparquet' engine is deprecated and will be removed in a future version. Use 'pyarrow' instead.
+    err|   for name, call in (('read_parquet', lambda: pd.read_parquet('/work/x.parquet', engine='fastparquet')), ('read_sql', lambda: pd.read_sql('select 1', 'sqlite://')), ('s3 csv', lambda: pd.read_csv('s3://bucket/x.csv'))):
+    write-shaped provider calls []
+    verb calls [('ls', '/work')]
+--- D1. matplotlib, HOME=/, /tmp not granted: exit 1 trapped None
+    err|   File "/usr/local/lib/python315.zip/matplotlib/__init__.py", line 345, in wrapper
+    err|   File "/usr/local/lib/python315.zip/matplotlib/__init__.py", line 622, in get_configdir
+    err|   File "/usr/local/lib/python315.zip/matplotlib/__init__.py", line 589, in _get_config_or_cache_dir
+    err| OSError: Matplotlib requires access to a writable cache directory, but there was an issue with the default path (/.matplotlib), and a temporary directory could not be created; set the MPLCONFIGDIR environment variable to
+    write-shaped provider calls [('mkdir', '/.matplotlib'), ('write', '/tmp/z44i_z2a'), ('unlink', '/tmp/z44i_z2a'), ('write', '/tmp/dlrozl_k'), ('unlink', '/tmp/dlrozl_k'), ('write', '/var/tmp/9fejl9ul'), ('unlink', '/var/tmp/9fejl9ul'), ('write', '/usr/tmp/bfv8m6we'), ('unlink', '/usr/tmp/bfv8m6we'), ('write', '/4q4t02ow'), ('unlink', '/4q4t02ow')]
+    verb calls [('write', '/tmp/z44i_z2a'), ('write', '/tmp/dlrozl_k'), ('write', '/var/tmp/9fejl9ul'), ('write', '/usr/tmp/bfv8m6we'), ('write', '/4q4t02ow')]
+--- grant of /tmp: False ['vfs.invalid']
+--- D2. matplotlib, HOME=/, TMPDIR=/work/tmp (a session's folder stands here): exit 1 trapped None
+    err|   File "/usr/local/lib/python315.zip/matplotlib/__init__.py", line 345, in wrapper
+    err|   File "/usr/local/lib/python315.zip/matplotlib/__init__.py", line 622, in get_configdir
+    err|   File "/usr/local/lib/python315.zip/matplotlib/__init__.py", line 589, in _get_config_or_cache_dir
+    err| OSError: Matplotlib requires access to a writable cache directory, but there was an issue with the default path (/.matplotlib), and a temporary directory could not be created; set the MPLCONFIGDIR environment variable to
+    write-shaped provider calls [('mkdir', '/.matplotlib'), ('write', '/work/tmp/0tjfaapx'), ('unlink', '/work/tmp/0tjfaapx'), ('write', '/tmp/95xc46jx'), ('unlink', '/tmp/95xc46jx'), ('write', '/var/tmp/tlgv3cck'), ('unlink', '/var/tmp/tlgv3cck'), ('write', '/usr/tmp/74m0b8xv'), ('unlink', '/usr/tmp/74m0b8xv'), ('write', '/appaytjr'), ('unlink', '/appaytjr')]
+    verb calls [('write', '/work/tmp/0tjfaapx'), ('write', '/tmp/95xc46jx'), ('write', '/var/tmp/tlgv3cck'), ('write', '/usr/tmp/74m0b8xv'), ('write', '/appaytjr')]
+--- D3. matplotlib, HOME=/work: exit 1 trapped None
+    err|   File "/usr/local/lib/python315.zip/matplotlib/__init__.py", line 345, in wrapper
+    err|   File "/usr/local/lib/python315.zip/matplotlib/__init__.py", line 622, in get_configdir
+    err|   File "/usr/local/lib/python315.zip/matplotlib/__init__.py", line 589, in _get_config_or_cache_dir
+    err| OSError: Matplotlib requires access to a writable cache directory, but there was an issue with the default path (/work/.matplotlib), and a temporary directory could not be created; set the MPLCONFIGDIR environment variab
+    write-shaped provider calls [('mkdir', '/work/.matplotlib'), ('write', '/tmp/11_0809g'), ('unlink', '/tmp/11_0809g'), ('write', '/tmp/7xkyknss'), ('unlink', '/tmp/7xkyknss'), ('write', '/var/tmp/uxv6c4c_'), ('unlink', '/var/tmp/uxv6c4c_'), ('write', '/usr/tmp/vq9lg61m'), ('unlink', '/usr/tmp/vq9lg61m'), ('write', '/iupvu53d'), ('unlink', '/iupvu53d')]
+    verb calls [('write', '/tmp/11_0809g'), ('write', '/tmp/7xkyknss'), ('write', '/var/tmp/uxv6c4c_'), ('write', '/usr/tmp/vq9lg61m'), ('write', '/iupvu53d')]
+--- D4. matplotlib, HOME=/work, /work/.matplotlib already a folder (the prototype refuses every mkdir): exit 0 trapped None
+    out| configdir /work/.matplotlib cachedir /work/.matplotlib
+    err| Could not save font_manager cache [Errno 69] Read-only file system: '/work/.matplotlib/fontlist-v3.11.0.json.matplotlib-lock'
+    write-shaped provider calls [('mkdir', '/work/.matplotlib'), ('mkdir', '/work/.matplotlib'), ('write', '/work/.matplotlib/fontlist-v3.11.0.json'), ('unlink', '/work/.matplotlib/fontlist-v3.11.0.json.matplotlib-lock')]
+    verb calls [('write', '/work/.matplotlib/fontlist-v3.11.0.json.matplotlib-lock'), ('write', '/work/.matplotlib/fontlist-v3.11.0.json')]
+--- after D: paths under /work ['/work/.matplotlib', '/work/.matplotlib/.keep', '/work/.matplotlib/fontlist-v3.11.0.json', '/work/.matplotlib/fontlist-v3.11.0.json.matplotlib-lock', '/work/fastparquet.py', '/work/fsspec.py', '/work/lazy.py', '/work/mpl.py', '/work/proj', '/work/proj/__main__.py', '/work/proj/numpy.py', '/work/sqlalchemy.py', '/work/tool.zip']

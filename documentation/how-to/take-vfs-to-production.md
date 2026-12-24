@@ -188,6 +188,117 @@ Inside a credentialed connection the records of `httpx2`, `httpcore2` and the MC
 
 Upgrade every process on a store before you run `rebuild`. A process older than this rule has no refusal. Beside an index a newer process has rebuilt, it plans with the old fold and can leave a file out without a signal, and a `rebuild` it runs puts the old index back.
 
+## Step 10: Give the Application Its Programs
+
+VFS installs wasiverse, the library that runs programs such as Python and `jq` in a sandbox, and no program. **A program's files are put on the host when the application is built, and no call of VFS downloads one.** A program that is not there when a file system starts is not offered.
+
+Run the download in the build of the application, **as the user the application runs as**.
+
+```bash
+wasiverse download --all
+```
+
+To fetch only some, name them, as in `wasiverse download jq python`. The command fills two folders: the [program store](../reference/glossary.md#program-store), and the [compiled cache](../reference/glossary.md#compiled-cache), which holds each program as machine code. A compiled cache that another user made is refused, root's included. `WASIVERSE_STORE` and `WASIVERSE_CACHE` name the two folders, and the application needs the same values as the build. Keep the program store on a local disk, since the first call of a file system waits while it is looked at.
+
+Behind a proxy that opens TLS the download fails with `invalid peer certificate`, because the command does not read the machine's own certificates. Fetch the files of the release by other means and name their folder, `wasiverse download --all --from <folder>`, or name in `WASIVERSE_BASE_URL` a mirror of the release that is reached without that proxy. Each file is checked against its pin in both cases.
+
+**Before you offer `sqlite3`, or a program that opens a stored SQLite database, know that it can erase another caller's save.** `python` and `js` can open one too. When two callers write one database and a save is refused, or a run is stopped before its save, SQLite's journal file can stay beside the database. The next program to open the database, even to read it, can then put the old bytes back over the other caller's save, exit 0 and leave no warning. The bytes that were lost stay in the file's versions. Two pragmas prevent it, and they bind only the program that runs them: [A Stored Database](../reference/programs.md#a-stored-database) has both.
+
+### In a Container Image
+
+**Set `VFS_TRUST_COPIED_PROGRAMS=1`.** Unpacking an image makes new files, so the compiled cache in it is a copy, and a copy is refused unless you say to trust it. The folder must keep mode `0700` and each file mode `0600`, and both must belong to the user the application runs as. Set it only for a cache made in the application's own build, because a compiled program is machine code the application runs. Only the value `1` turns it on.
+
+A cache that is refused or missing costs a compile. Where the folder cannot be written, each process compiles each program again at its first run. In wasiverse's own measurement Python took 38 seconds, 107 seconds of processor time and 3.4 GB of memory, which is past the deadline of a shell line. The sign is a Python `RuntimeWarning` that starts `[cache]`.
+
+The other way is to give the cache a folder that outlives the container, and to run the download there once, as the application's user. The setting is then not needed.
+
+### Make the Image Python Starts From
+
+**Every run of Python starts from one image, a file you make once, after the download.** The image is the memory of a Python that has imported every bundled package, so a script finds pandas already loaded.
+
+```bash
+wasiverse download --all
+vfs python-image /srv/app/python.image
+```
+
+Making it takes about ten seconds and writes 98 MB. The command prints the path. If it fails, it prints one line that says why and exits 78. It opens no database and downloads nothing.
+
+Name the file where you build the file system, or to the command that serves it:
+
+```python
+from vfs import AsyncVirtualFileSystem
+
+with_python = AsyncVirtualFileSystem(
+    python_image="/srv/app/python.image",
+)
+```
+
+```bash
+vfs serve --transport stdio --as alice \
+  --python-image /srv/app/python.image
+```
+
+`vfs sh` takes the same flag. The variable `VFS_PYTHON_IMAGE` stands in for it with both.
+
+**Run the command as the user the application runs as.** An image made by another user is refused, root's included. So is one that others may write, one behind a symbolic link, and one in a folder that others may write. Whoever writes the image writes code that runs with the rights of every caller of Python, so keep the file as the command made it.
+
+**Make it again when you upgrade VFS or download the programs again.** An image that another release made is refused. Each process reads the file once, so restart the application after you make the file again.
+
+**Without a file, or with one that is refused, the first run of Python makes an image in memory.** Each process then pays about ten seconds, against a second to load the file, and the runs that wait for it hold their places. Your log has one `WARNING` on the logger `vfs.programs.image` that says why. If no image can be made, a caller is answered `vfs.unavailable` and 126, the log gives the cause, and the next run tries again.
+
+**Plan for the memory.** The figure is `program_runs` × (`program_memory_bytes` + about 330 MiB) + 237 MiB. At the defaults, four runs of 512 MiB, that is about 3.5 GiB. A run holds up to `program_memory_bytes`, and a run of Python begins with a copy of the image, about 240 MiB of it. The 330 MiB is the most VFS holds beside one run at the default budgets: copies of the file it is saving, pieces of the files it reads, its input and its output. The last 237 MiB is the image itself, which a process keeps once it has run Python. Set `program_runs` in `shell_budgets` to what the host has room for. Each run also computes on a thread of its own, so where more programs compute at once than the host has cores, they share the cores and each takes longer.
+
+`program_memory_bytes` is what one run may hold, 512 MiB by default, and the image is part of it. A figure near the image's size gives a Python that fails on small tables, and one below it refuses every run of Python with 137. The other programs still run.
+
+### Who May Run a Program
+
+**A posture of `"read"` at `/bin` opens the programs you download, on the day you download them.** An application that closed its root and gave back `/bin` gives every caller, one with no name among them, `python3` and `perl` as well. A program reaches only what its caller reaches, and it is stopped at the budgets of a line, but it is code the caller writes. Set a posture before you download a program to keep it closed: a posture at a path stands when the file comes.
+
+**To close a program, close each of its words.** A posture, a grant or a policy at one path does not hold for another name of the same program. With `/bin/jq` closed, `jaq` still runs.
+
+| Program | Close each of |
+|---|---|
+| `awk`, `perl`, `sqlite3` | the word itself |
+| `jq` | `/bin/jq`, `/bin/jaq` |
+| `js` | `/bin/js`, `/bin/node`, `/bin/bun`, `/bin/qjs` |
+| `python` | `/bin/python`, `/bin/python3` |
+| `rg` | `/bin/rg`, `/bin/ripgrep` |
+| `utils` | each of its 16 words by itself; none runs another |
+
+**A file system that runs programs needs a root that VFS may write at `/bin`.** Where the root is mounted at `"read"`, or masks `write`, no program is listed and a line that names one answers 127. The words of the shell still run in a line there.
+
+**A program can call eight verbs by name when its caller asks.** They are `search`, `glob`, `grep`, `stat`, `read`, `write`, `edit` and `delete`, and [The Door](../reference/programs.md#the-door) has them in full. Each call is judged as the caller of the run. The ask, `VFS_DOOR=1` in the variables of the run, is no permission: a stored script can set it for the programs it starts, in the name of whoever runs the script. To keep the door shut, deny it in a policy:
+
+```python
+from vfs import Decision, ExecStep, policy
+
+
+@policy
+async def no_door(step: ExecStep) -> Decision:
+    if (step.env or {}).get("VFS_DOOR") == "1":
+        return Decision.deny("the door is shut here")
+    return Decision.allow()
+
+
+fs.add_policy(no_door)
+```
+
+The program is then not run, and the status is 126. That holds for a word typed in a line, for one a stored script starts, and for a direct call.
+
+### Before a Server Forks Its Workers
+
+**Make no call of VFS's verbs, and no call of wasiverse, before the process forks.** A server may make its file system and then fork its workers, and each worker can run programs. A server that makes a call first starts wasiverse's engine in the parent, and no worker it forks afterwards can run a program. **Make the first call in the worker, after the fork.** In a worker forked too late, a program answers 126, and your log has one `ERROR` on the logger `vfs.base` that says so. **Over SQLite it is worse: the worker's first call can wait and never answer**, because the worker holds the parent's open connection to the database and not the thread that served it.
+
+### When a Program's Files Have Gone
+
+A caller whose program lost its files is answered `vfs.unavailable.program` and exit status 126, and is told no folder of yours. Your log is told the rest, in one `WARNING` on the logger `vfs.programs`. It names the program, the store, and the command that restores the files.
+
+```text
+jq did not run: the files of the program jq are not right in the store /srv/app/programs: jq is not downloaded; run 'wasiverse download jq' first
+```
+
+Which programs are there is read once, when a file system starts. After you fill the store of a running application, start the application again.
+
 ## What You Did
 
 - **You gave the root a database.** VFS keeps its records, including the call log, in the root's own database, and a root in memory keeps them in memory.
@@ -198,3 +309,5 @@ Upgrade every process on a store before you run `rebuild`. A process older than 
 - **You closed a tool before granting it.** A `"none"` posture at `/bin/<name>` keeps the tool from callers who were granted nothing, and leaves them the shell.
 - **You bounded and isolated connected MCP servers.** You closed `/mcp`, treated server descriptions as peer text, trusted connected servers with reply sizing, and kept the SDK's transport logger above `INFO`.
 - **You rebuild after an upgrade.** Until the rebuild publishes, a `grep` that reads the index may answer `unavailable`.
+- **You gave the application its programs.** `wasiverse download` ran in the build, as the user the application runs as, and no call downloads anything. A posture at each word of a program closes it.
+- **You made the image Python starts from.** `vfs python-image` ran after the download, as the same user, and you named its file to the application.

@@ -46,8 +46,10 @@ from vfs.sync_session import Session
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
+    from collections.abc import Set as AbstractSet
     from concurrent.futures import Future
     from datetime import timedelta
+    from os import PathLike
     from types import TracebackType
 
     from vfs.authority import Authority
@@ -138,6 +140,8 @@ class VirtualFileSystem(Kernel):
 
     ``tool_embedder`` and ``tool_vectors`` say how ``search`` ranks connected MCP servers' tool manuals
     under ``/mcp`` by their vectors, as on :class:`~vfs.base.AsyncVirtualFileSystem`.
+
+    ``python_image`` is the file every run of Python starts from, as on :class:`~vfs.base.AsyncVirtualFileSystem`.
     """
 
     __slots__ = ("_calls", "_closed", "_fs", "_loop", "_thread", "_warned")
@@ -166,6 +170,7 @@ class VirtualFileSystem(Kernel):
         homes: bool = True,
         tool_embedder: EmbeddingProvider | None = None,
         tool_vectors: bool = True,
+        python_image: str | PathLike[str] | None = None,
     ) -> None:
         # Construction binds nothing to a loop, so it runs here and a refused
         # argument raises the router's own error with no thread left behind.
@@ -191,6 +196,7 @@ class VirtualFileSystem(Kernel):
             homes=homes,
             tool_embedder=tool_embedder,
             tool_vectors=tool_vectors,
+            python_image=python_image,
         )
         self._attach(router)
 
@@ -440,7 +446,7 @@ class VirtualFileSystem(Kernel):
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
         verify: bool = True,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
@@ -464,7 +470,7 @@ class VirtualFileSystem(Kernel):
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
         return self._result("stat", Rows[EntryRow], self._fs.stat, path, paths, columns=columns, authority=authority)
@@ -489,7 +495,7 @@ class VirtualFileSystem(Kernel):
         *,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
         return self._result(
@@ -511,7 +517,7 @@ class VirtualFileSystem(Kernel):
         *,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
         return self._result(
@@ -811,7 +817,7 @@ class VirtualFileSystem(Kernel):
         max_count: int | None = None,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
         return self._result(
@@ -850,7 +856,7 @@ class VirtualFileSystem(Kernel):
         output_mode: GrepOutputMode = "lines",
         max_count: int | None = None,
         allow_scan: bool = False,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[GrepHit]:
         return self._result(
@@ -886,7 +892,7 @@ class VirtualFileSystem(Kernel):
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Ranking:
         return self._result(
@@ -915,7 +921,7 @@ class VirtualFileSystem(Kernel):
         edge_types_not: tuple[str, ...] = (),
         minimal: bool = False,
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Graph:
         return self._result(

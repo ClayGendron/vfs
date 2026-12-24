@@ -57,7 +57,7 @@ def run(options: ServeOptions, *, prog: str, stderr: TextIO) -> int:
     except ValueError as exc:
         return report_error(stderr, prog, str(exc), EX_CONFIG)
 
-    fs = open_kernel(options.url, options.storage, prog=prog, stderr=stderr)
+    fs = open_kernel(options.url, options.storage, prog=prog, stderr=stderr, python_image=options.python_image)
     if fs is None:
         return EX_CONFIG
 

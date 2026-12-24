@@ -1,0 +1,3 @@
+cli 'hello --help' as the system actor -> 2 ['vfs.invalid'] ''
+cli 'which hello' as the system actor -> 2 ['vfs.invalid'] ''
+exec /bin/hello --help as the system actor -> 0 [] 'Say hello.\n\nUsage: h'

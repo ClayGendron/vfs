@@ -439,6 +439,44 @@ class EngineHost(EngineCore):
         self._again = False
         self._analysis = asyncio.create_task(self._analyze(), name=STATISTICS_NAME)
 
+    async def settle_rebuilt(self) -> ResultError | None:
+        """Send the profile's rebuild settling statements for the range table a partial caller's reach seeks.
+
+        Outside any transaction, on a connection of its own, once a
+        rebuild has reclaimed the epochs it replaced; nothing where the
+        profile declares none. A failure is a warning the rebuild
+        carries, since its index is published either way: the reach's
+        seeks then visit the table's pages until the engine's own
+        vacuum passes.
+        """
+        settling = self.profile.rebuild_settling
+        if not settling:
+            return None
+        table = self._dialect.identifier_preparer.format_table(self.tables.lex_entry_ranges)
+        statements = [template.format(table=table) for template in settling]
+        statement = statements[0]
+        try:
+            # Counted at the gate as a session is, so a close waits for it and none is opened after.
+            self._gate.enter()
+            try:
+                async with self.engine.connect() as conn:
+                    # One that waited for its connection while the gate was shut is refused as one that came after.
+                    if self._gate.is_shut:
+                        raise StorageClosed
+                    settled = await conn.execution_options(isolation_level="AUTOCOMMIT", vfs_no_begin=True)
+                    for statement in statements:
+                        await settled.exec_driver_sql(statement)
+            finally:
+                await self._gate.leave()
+        except (SQLAlchemyError, OSError) as exc:
+            detail = (
+                f"the rebuild's settling statement {statement!r} failed: {driver_origin(exc)}; the index is "
+                "published, and a partial caller's search visits the range table's pages until it is vacuumed"
+            )
+            data = engine_error_data(self.profile, exc)
+            return classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail, data=data)
+        return None
+
     async def settle_statistics(self) -> None:
         """Wait for every analysis pass in flight to end; what a test awaits before it counts a pass's work."""
         while (task := self._analysis) is not None and not task.done():

@@ -1,0 +1,23 @@
+load 9.3 on 4 cores
+== the shell's sed
+   a loop of 10: 16 ms, 0, 21 characters, 0 runs
+   a loop of 100: 15 ms, 0, 292 characters, 0 runs
+   a loop of 400: 59 ms, 0, 1492 characters, 0 runs
+   a loop of 2000: 213 ms, 0, 8893 characters, 0 runs
+   the loop of 2000 piped into one sed: 101 ms
+   two edits at once: [(0, ''), (0, '')] left 'one\nX\n'
+   two edits at once: [(0, ''), (0, '')] left 'one\nX\n'
+   two edits at once: [(0, ''), (0, '')] left 'one\nX\n'
+   an edit of a name of 250 bytes: '0\nX\n' ''
+   an edit of a name of 251 bytes: '0\nX\n' ''
+== wasiverse's sed
+   a loop of 10: 405 ms, 0, 21 characters, 10 runs
+   a loop of 100: 4525 ms, 0, 292 characters, 100 runs
+   a loop of 400: 20971 ms, 0, 1492 characters, 400 runs
+   a loop of 2000: 30001 ms, 124, 3356 characters, 866 runs
+   the loop of 2000 piped into one sed: 83 ms
+   two edits at once: [(0, ''), (1, 'sed: fclose(): Stale file handle\n')] left 'X\ntwo\n'
+   two edits at once: [(0, ''), (1, 'sed: fclose(): Stale file handle\n')] left 'X\ntwo\n'
+   two edits at once: [(0, ''), (0, '')] left 'X\nX\n'
+   an edit of a name of 250 bytes: '0\nX\n' ''
+   an edit of a name of 251 bytes: '1\none\n' 'nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn: Filename too long\n'

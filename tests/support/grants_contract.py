@@ -46,10 +46,12 @@ from vfs.authority import (
     authority_from_token,
 )
 from vfs.models import Edge, Entry, EntryRow
+from vfs.ops import RUNGS
 from vfs.paths import TRASH_ROOT, Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.results import ErrorKind, Grants, Outcome, ResultError, Rows, Rungs, Severity
 from vfs.storage import (
+    HOLDS,
     RUNGS_AT,
     CopyCall,
     DestroyCall,
@@ -80,7 +82,7 @@ from vfs.storage.backends.database import search as search_module
 from vfs.storage.backends.database.labels import Relabeller, mark_relabel
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.memory import InMemoryStorage
-from vfs.storage.grants import GRANTABLE_LEVELS, LEVEL_RANK, MAX_GROUP_DEPTH, GrantLevel, GrantRow, Rights
+from vfs.storage.grants import LEVEL_RANK, MAX_GROUP_DEPTH, GrantLevel, GrantRow, Rights
 from vfs.storage.replace import EditOperation
 from vfs.vid import ABSENT
 
@@ -1382,6 +1384,47 @@ class GrantsContract:
         assert {row.principal_id for row in _granted(listed)} == {"*", "ann", "bob", "carol"}
 
     @needs("grant", "set_posture")
+    async def test_holds_at_none_succeeds_for_every_caller(self, storage: GrantsBackend) -> None:
+        """Asking ``holds`` for ``none`` succeeds on a ready storage for every caller and path.
+
+        Guards: routing ``level="none"`` through ``Resolution.at`` (raises ``KeyError``) or gating
+        anonymous or sealed callers beneath a ``none`` posture or sealed ``/tmp``.
+        """
+        await _world(storage)
+        assert (await storage.set_posture(path=Path("/sealed"), posture="none", authority=SYSTEM)).success is True
+        probes = [
+            Path("/pub/readme.md"),
+            Path("/absent/nowhere.md"),
+            Path("/sealed/secret.md"),
+            Path("/eng/spec.md"),
+        ]
+        callers: tuple[Authority | None, ...] = (SYSTEM, None, BOB, ANN, ANON, PAIR)
+        for caller in callers:
+            for path in probes:
+                result = await storage.holds(path=path, level="none", authority=caller)
+                assert type(result) is Outcome
+                assert result.success is True, (caller, path, result.errors)
+                assert result.ops == (HOLDS,)
+                assert result.errors == []
+
+        if isinstance(storage, SupportsSessionFolders):
+            storage.keep_session_folders()
+            in_session = ANN.in_session("/tmp/ann/s1")
+            sealed_paths = [
+                Path("/tmp"),
+                Path("/tmp/ann/s1"),
+                Path("/tmp/ann/s1/work.txt"),
+                Path("/tmp/bob/s2/other.txt"),
+            ]
+            for caller in (*callers, in_session):
+                for path in sealed_paths:
+                    result = await storage.holds(path=path, level="none", authority=caller)
+                    assert type(result) is Outcome
+                    assert result.success is True, (caller, path, result.errors)
+                    assert result.ops == (HOLDS,)
+                    assert result.errors == []
+
+    @needs("grant", "set_posture")
     async def test_rungs_at_maps_each_distinct_path_to_its_highest_rung(self, storage: GrantsBackend) -> None:
         steps = [
             await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM),
@@ -1432,7 +1475,7 @@ class GrantsContract:
             assert list(answered.rungs.items()) == expected_sys
 
     @needs("grant", "set_posture")
-    async def test_rungs_at_agrees_with_holds_at_every_grantable_rung(self, storage: GrantsBackend) -> None:
+    async def test_rungs_at_agrees_with_holds_at_every_rung(self, storage: GrantsBackend) -> None:
         await _world(storage)
         steps = [
             await storage.set_posture(path=Path("/.vfs/bin"), posture="list", authority=SYSTEM),
@@ -1470,7 +1513,7 @@ class GrantsContract:
             assert answered.success is True and answered.rungs is not None
             for path in probes:
                 rung = answered.rungs[path]
-                for level in GRANTABLE_LEVELS:
+                for level in RUNGS:
                     held = await storage.holds(path=path, level=level, authority=caller)
                     assert held.success is (LEVEL_RANK[rung] >= LEVEL_RANK[level]), (caller, path, level, rung)
 
@@ -1490,7 +1533,7 @@ class GrantsContract:
                 assert answered.success is True and answered.rungs is not None
                 for path in session_probes:
                     rung = answered.rungs[path]
-                    for level in GRANTABLE_LEVELS:
+                    for level in RUNGS:
                         held = await storage.holds(path=path, level=level, authority=caller)
                         assert held.success is (LEVEL_RANK[rung] >= LEVEL_RANK[level]), (caller, path, level, rung)
             session_rungs = (await storage.rungs_at(paths=session_probes, authority=in_session)).rungs
@@ -1987,24 +2030,24 @@ class GrantsContract:
     # ------------------------------------------------------------------
 
     @needs("grant", "search")
-    async def test_a_hidden_only_term_never_reaches_the_statistics_export(self, storage: GrantsBackend) -> None:
+    async def test_a_hidden_only_term_never_reaches_a_partial_callers_answer(self, storage: GrantsBackend) -> None:
+        # Every caller is scored under the whole index, so a df counts rows bob cannot
+        # read: he is sent no statistics, and the system caller is sent them whole.
         await _world(storage)
         hidden = Entry(path=Path("/hr/secret.md"), content="quarantine lantern")
         assert (await storage.write(entries=[hidden], authority=SYSTEM)).success is True
         assert (await _rebuilder(storage).rebuild()).success is True
         result = await storage.search(query="quarantine lantern", authority=BOB)
-        assert result.success is True
-        exported = result.lexical_stats
-        assert exported is not None
-        assert "quarantine" not in exported["terms"]
-        assert exported["terms"]["lantern"]["df"] == 1
+        assert result.success is True and result.rows, result.errors
+        assert result.lexical_stats is None
+        assert all(not str(row.path).startswith("/hr/") for row in result.rows)
         whole = await storage.search(query="quarantine lantern", authority=SYSTEM)
-        assert "quarantine" in (whole.lexical_stats or {})["terms"]
+        assert (whole.lexical_stats or {})["terms"]["quarantine"]["df"] == 1
 
     @needs("grant", "search", "write")
     async def test_a_hidden_row_written_after_the_index_never_reaches_the_overlay(self, storage: GrantsBackend) -> None:
-        # Write-then-search is the agent's path: a fresh hidden row is served
-        # from the overlay, and must neither rank nor count for bob.
+        # Write-then-search is the agent's path: a fresh hidden row is served from
+        # the overlay, and must neither rank nor move a score bob sees.
         await _world(storage)
         assert (await _rebuilder(storage).rebuild()).success is True
         before = await storage.search(query="quarantine lantern", authority=BOB)
@@ -2012,37 +2055,30 @@ class GrantsContract:
         assert (await storage.write(entries=[fresh], authority=SYSTEM)).success is True
         after = await storage.search(query="quarantine lantern", authority=BOB)
         assert after.success is True and "/hr/fresh.md" not in _paths(after)
-        assert _paths(after) == _paths(before)
-        stats_before, stats_after = [r.lexical_stats or {} for r in (before, after)]
-        assert stats_after["n_docs"] == stats_before["n_docs"]
-        assert "quarantine" not in stats_after["terms"]
-        assert stats_after["terms"]["lantern"]["df"] == stats_before["terms"]["lantern"]["df"]
+        assert _scores(after) == _scores(before)
         assert "/hr/fresh.md" in _paths(await storage.search(query="quarantine", authority=SYSTEM))
 
     @needs("grant", "search")
-    async def test_a_sibling_that_sorts_inside_a_grant_never_counts_in_the_statistics(
-        self, storage: GrantsBackend
-    ) -> None:
-        # The visible document count is an aggregate no row check follows,
-        # so a pushdown admitting "/pub-x" or "/pub0" would leak its size.
+    async def test_a_sibling_that_sorts_inside_a_grant_never_answers(self, storage: GrantsBackend) -> None:
+        # A pushdown admitting "/pub-x" or "/pub0" beside a grant on "/pub" would return their rows.
         await _world(storage)
         rebuilder = _rebuilder(storage)
-        assert (await rebuilder.rebuild()).success is True
-        before = _n_docs(await storage.search(query="lantern", authority=BOB))
         outside = [Entry(path=Path(p), content="lantern") for p in ("/pub-x/a.md", "/pub0.md")]
         assert (await storage.write(entries=outside, parents=True, authority=SYSTEM)).success is True
-        assert (await rebuilder.rebuild()).success is True
-        assert _n_docs(await storage.search(query="lantern", authority=BOB)) == before
         inside = Entry(path=Path("/pub/deep0.md"), content="lantern")
         assert (await storage.write(entries=[inside], authority=SYSTEM)).success is True
         assert (await rebuilder.rebuild()).success is True
-        assert _n_docs(await storage.search(query="lantern", authority=BOB)) == before + 1
+        found = await storage.search(query="lantern", limit=50, authority=BOB)
+        assert found.success is True, found.errors
+        assert "/pub/deep0.md" in _paths(found)
+        assert not {"/pub-x/a.md", "/pub0.md"} & set(_paths(found))
 
     @needs("grant", "search")
-    async def test_a_hidden_partition_never_moves_a_visible_score(self, storage: GrantsBackend) -> None:
-        # The planted-ladder attack: bob plants a probe word beside words of
-        # known counts; if hidden rows counted in the statistics, hidden
-        # mentions of the probe would move its score against the ladder.
+    async def test_a_hidden_partition_moves_a_visible_score_as_it_moves_the_systems(
+        self, storage: GrantsBackend
+    ) -> None:
+        # The planted-ladder probe: hidden mentions of the probe move its score against the ladder
+        # for bob as for the system caller, the one bit whole-index statistics give away; no hidden row answers.
         await _world(storage)
         rebuilder = _rebuilder(storage)
         assert (await storage.write(entries=_ladder(), parents=True, authority=SYSTEM)).success is True
@@ -2055,10 +2091,9 @@ class GrantsContract:
         assert (await rebuilder.rebuild()).success is True
         bob_after = _scores(await storage.search(query=query, limit=20, authority=BOB))
         whole_after = _scores(await storage.search(query=query, limit=20, authority=SYSTEM))
-        assert bob_after == bob_before
         assert all(not path.startswith("/hr/") for path, _ in bob_after)
-        # The control: a whole-mount caller counts the new rows, so its scores move.
         assert dict(whole_after)["/pub/bob/probe.md"] != dict(whole_before)["/pub/bob/probe.md"]
+        assert dict(bob_after)["/pub/bob/probe.md"] != dict(bob_before)["/pub/bob/probe.md"]
 
     @needs("grant", "search", "grep", "write")
     async def test_hidden_dirty_rows_never_change_what_search_and_grep_show(
@@ -3794,14 +3829,6 @@ def _ladder() -> list[Entry]:
 def _scores(result: Ranking) -> list[tuple[str, float]]:
     assert result.success is True, result.errors
     return [(str(o.path), o.score) for o in result.rows]
-
-
-def _n_docs(result: Ranking) -> int:
-    """The visible document count a partial caller's search exported."""
-    assert result.success is True, result.errors
-    n_docs = (result.lexical_stats or {})["n_docs"]
-    assert isinstance(n_docs, int)
-    return n_docs
 
 
 async def _scan_tier_world(storage: GrantsBackend, monkeypatch: pytest.MonkeyPatch) -> None:

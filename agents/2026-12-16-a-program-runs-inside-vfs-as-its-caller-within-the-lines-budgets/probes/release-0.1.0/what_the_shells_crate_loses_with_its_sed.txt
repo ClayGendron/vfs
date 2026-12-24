@@ -1,0 +1,19 @@
+warnings of the library: 1
+tests that fail once the crate holds no sed, by file:
+   tests/corpus.rs the_corpus_matches_the_known_failures_list
+   tests/laws.rs a_program_reading_a_here_string_hands_control_back_within_its_slice
+   tests/laws.rs every_library_program_hands_control_back_within_its_slice
+   tests/linear_regex.rs a_long_text_matches_through_the_operators
+   tests/linear_regex.rs every_operator_that_reaches_the_engine_costs_steps_linear_in_the_text
+   tests/linear_regex.rs the_operators_answer_as_the_rules_say
+   tests/manuals.rs a_help_word_is_the_manual_as_an_option_and_the_value_as_a_value
+   tests/safety.rs a_script_file_gets_its_r_reads
+   tests/safety.rs a_sandboxed_script_file_is_refused_before_any_operand_is_read
+   tests/safety.rs a_refused_replacement_stops_every_later_in_place_edit
+   tests/safety.rs sed_i_leaves_a_file_whose_edit_failed_as_it_was
+   tests/safety.rs sed_i_publishes_a_file_a_quit_ended_and_opens_no_later_one
+   tests/safety.rs sed_i_stops_at_a_backup_it_cannot_write_and_leaves_its_source
+   tests/safety.rs sed_sandbox_reaches_a_script_file_and_a_later_expression
+   tests/safety.rs sed_sandbox_refuses_r_w_and_e_where_gnu_sed_points
+corpus cases that fail: 20 named, ... and 41 more unlisted failures
+weighted sample run rate: 71 of 100

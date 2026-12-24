@@ -549,7 +549,7 @@ class TestRequiredVid:
         keyed = await storage.move(operations=pair, if_vids={Path("/d/k.txt"): seen})
         assert keyed.success is True, keyed.errors
         assert statements.verbs() == without
-        assert len(without) == 16
+        assert len(without) == 17
         await storage.close()
 
     async def test_a_stale_vid_issues_no_mutation_statement(self, tmp_path) -> None:

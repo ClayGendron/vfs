@@ -1,0 +1,106 @@
+perl, s.pl: ['-w', '/work/s.pl', 'x y', '-z']
+    exit 0 '/work/s.pl x y -z\nu=\nin\n'
+    standard error 'Use of uninitialized value $u in concatenation (.) or string at /work/s.pl line 2.'
+    calls on the script {'stat': 1, 'read': 1}
+perl, s.pl, the option not handed: ['/work/s.pl']
+    exit 0 '/work/s.pl \nu=\n'
+    standard error 'Use of uninitialized value $u in concatenation (.) or string at /work/s.pl line 2.'
+    calls on the script {'stat': 1, 'read': 1}
+perl, a mark before the line: ['/work/bom.pl']
+    exit 0 'ran\n'
+    calls on the script {'stat': 1, 'read': 1}
+perl, two options in one word: ['-w -l', '/work/s.pl']
+    exit 0 '/work/s.pl \n\nu=\n\n\n'
+    standard error 'Use of uninitialized value $u in concatenation (.) or string at /work/s.pl line 2.'
+    calls on the script {'stat': 1, 'read': 1}
+perl, -T in one word: ['-T', '/work/s.pl']
+    exit 0 '/work/s.pl \nu=\n'
+    standard error 'Use of uninitialized value $u in concatenation (.) or string at /work/s.pl line 2.'
+    calls on the script {'stat': 1, 'read': 1}
+awk, s.awk over a named file: ['-f', '/work/s.awk', 'data.txt']
+    exit 0 '3 data.txt 2\n'
+    calls on the script {'read': 1}
+awk, s.awk over input: ['-f', '/work/s.awk']
+    exit 0 '2  1\n'
+    calls on the script {'read': 1}
+awk, its words: ['-f', '/work/args.awk', 'x y', '-z', 'a=b']
+    exit 3 '0 awk\n1 x y\n2 -z\n3 a=b\n'
+    calls on the script {'read': 1}
+awk, the line with no -f: ['/work/s.awk', 'data.txt']
+    exit 2 ''
+    standard error 'awk: syntax error at source line 1\n context is\n\t >>> /work/s. <<< awk\nawk: bailing out at source line 1'
+    calls on the script {}
+awk, a mark before the line: ['-f', '/work/bom.awk']
+    exit 2 ''
+    standard error 'awk: syntax error at source line 1 source file /work/bom.awk\n context is\n\t >>> � <<< \nawk: bailing out at source line 1 source file /work/bom.awk'
+    calls on the script {'read': 1}
+jq, s.jq over input: ['-f', '/work/s.jq']
+    exit 0 '42\n'
+    calls on the script {'read': 1}
+jq, s.jq over a named file: ['-f', '/work/s.jq', 'n.json']
+    exit 0 '42\n'
+    calls on the script {'read': 1}
+jq, the line with no -f: ['/work/s.jq', 'n.json']
+    exit 3 ''
+    standard error 'Error: expected term\n  ╭─[<inline>]\n  │\n1 │ /work/s.jq\n  ┆ ┬         \n  ┆ │         \n  ┆ ╰────────── unexpected token\n──╯'
+    calls on the script {}
+sed, s.sed over input: ['-f', '/work/s.sed']
+    exit 0 'Xbc\n'
+    calls on the script {'read': 1}
+node, s.mjs: ['/work/s.mjs', 'x y', '--inspect']
+    exit 0 '[ "node", "/work/s.mjs", "x y", "--inspect" ] in\n'
+    calls on the script {'stat': 1, 'read': 1}
+node, esm.js, import and a .js name: ['/work/esm.js', 'x']
+    exit 0 '[ "node", "/work/esm.js", "x" ]\n'
+    calls on the script {'stat': 1, 'read': 1}
+node, a name with no extension, no import or require: ['/work/plain', 'x']
+    exit 0 '[ "node", "/work/plain", "x" ]\n'
+    calls on the script {'stat': 1, 'read': 1}
+node, CommonJS with the line: ['/work/common.js', 'x']
+    exit 1 ''
+    standard error 'SyntaxError: invalid first character of private name\n    at <input>:3:1\n    at Function (native)\n    at runScriptFile (<wasiverse-bootstrap>:1579:90)\n    at __wasiverse_main (<wasiverse-bootstrap>:1736:37)'
+    calls on the script {'stat': 1, 'read': 1}
+node, CommonJS without it: ['/work/common_no_line.js', 'x']
+    exit 0 '[ "node", "/work/common_no_line.js", "x" ]\n'
+    calls on the script {'stat': 1, 'read': 1}
+node, a mark before the line: ['/work/bom.mjs']
+    exit 1 ''
+    standard error 'SyntaxError: invalid first character of private name\n    at /work/bom.mjs:1:4\n    at __eval_code (native)\n    at runScriptFile (<wasiverse-bootstrap>:1583:48)\n    at __wasiverse_main (<wasiverse-bootstrap>:1736:37)'
+    calls on the script {'stat': 1, 'read': 1}
+bun, types.ts: ['/work/types.ts', 'x']
+    exit 0 '42 [ "bun", "/work/types.ts", "x" ]\n'
+    calls on the script {'stat': 1, 'read': 1}
+sqlite3, -init: ['-init', '/work/s.sql']
+    exit 0 '42\n'
+    calls on the script {'read': 1}
+rev, reads the script as its input: ['/work/s.rev']
+    exit 0 'ver/nib/rsu/!#\ncba\n'
+    calls on the script {'read': 1}
+rg, -f: ['-f', '/work/s.rg', '/work/data.txt']
+    exit 0 'b\n'
+    calls on the script {'read': 1}
+python3, s.py: ['/work/s.py', 'x y', '-z']
+    exit 0 "['/work/s.py', 'x y', '-z'] 42 in\n"
+    calls on the script {'stat': 3, 'read': 4}
+python3, a name with no extension, -u: ['-u', '/work/noext', 'x']
+    exit 0 "['/work/noext', 'x']\n"
+    calls on the script {'stat': 3, 'read': 4}
+python3, two options in one word: ['-u -B', '/work/noext']
+    exit 2 ''
+    standard error 'unknown option -u -B'
+    calls on the script {}
+python3, -Es, joined: ['-Es', '/work/noext']
+    exit 2 ''
+    standard error 'unknown option -Es'
+    calls on the script {}
+python3, a mark before the line: ['/work/bom.py']
+    exit 0 'ran\n'
+    calls on the script {'stat': 3, 'read': 4}
+python3, a traceback: ['/work/boom.py']
+    exit 1 ''
+    standard error 'Traceback (most recent call last):\n  File "/work/boom.py", line 2, in <module>\n    1 / 0\n    ~~^~~\nZeroDivisionError: division by zero'
+    calls on the script {'stat': 4, 'read': 5}
+python3, a script that is not there: ['/work/gone.py']
+    exit 2 ''
+    standard error "/usr/local/bin/python.wasm: can't open file '/work/gone.py': [Errno 44] No such file or directory"
+    calls on the script {'stat': 3, 'read': 1}

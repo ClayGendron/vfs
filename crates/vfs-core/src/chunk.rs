@@ -1,8 +1,10 @@
 //! Structure-aware chunk spans: tree-sitter parse, walk, and merge.
 //!
-//! One grammar registry (crates.io grammar crates pinned by Cargo.lock)
-//! and one batch entry point: UTF-8 bodies in, per-body chunk spans out,
-//! parsed in parallel with one `Parser` per worker. The engine returns
+//! One grammar registry (grammar crates pinned by Cargo.lock: all from
+//! crates.io but SCSS, which comes from its project's repository at a
+//! fixed commit) and one batch entry point: UTF-8 bodies in, per-body
+//! chunk spans out, parsed in parallel with one `Parser` per worker. The
+//! engine returns
 //! **byte spans with line ranges**, never text: the host slices content,
 //! filters whitespace-only chunks, and re-splits oversized leaves with
 //! its character splitter. A body whose grammar is unknown or whose

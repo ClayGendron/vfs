@@ -1,0 +1,78 @@
+python 3.13.18, recursion limit 1000
+each reader alone, on nested(depth):
+  re._parser.parse: from depth 1: taken
+  re._parser.parse: from depth 492: RecursionError
+  _walk_newline_capable: from depth 1: taken
+  _walk_newline_capable: from depth 986: RecursionError
+  the Rust ContentMatcher: from depth 1: taken
+  the Rust ContentMatcher: from depth 249: ValueError
+  the Rust ContentMatcher says at 251: ValueError: regex parse error: ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((( ... ))))))))))))))))))))))))))))))))))))))))))))))))))) ^^^^^^^^ error: exceed the maximum number of nested parentheses/brackets (250)  [864 characters]
+the verb, unindexed store:
+  grep {}: from depth 1: success=True rows=3 errors=[]
+  grep {}: from depth 249: success=False rows=0 errors=["vfs.invalid error
+  grep {}: from depth 492: RAISES RecursionError: maximum recursion
+  grep {'word_regexp': True}: from depth 1: success=True rows=3 errors=[]
+  grep {'word_regexp': True}: from depth 247: success=False rows=0 errors=["vfs.invalid error
+  grep {'word_regexp': True}: from depth 491: RAISES RecursionError: maximum recursion
+  250 groups: success=False rows=0 errors=["vfs.invalid error Invalid: grep pattern '((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((( ... ))))))))))))))))))))))))))))))))))))))))))))))))))))) ^^^^^^ error: exceed the maximum number of nested parentheses/brackets (250)  [1392 characters]"]; logged []
+  251 groups: success=False rows=0 errors=["vfs.invalid error Invalid: grep pattern '((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((( ... ))))))))))))))))))))))))))))))))))))))))))))))))))) ^^^^^^^^ error: exceed the maximum number of nested parentheses/brackets (250)  [1398 characters]"]; logged []
+  500 groups: RAISES RecursionError: maximum recursion depth exceeded; frames [('_parser.py:_parse_sub', 493), ('_parser.py:_parse', 493)]; logged []
+  500 non-capturing groups: RAISES RecursionError: maximum recursion depth exceeded; frames [('_parser.py:_parse_sub', 493), ('_parser.py:_parse', 493)]; logged []
+  300 nested sets: success=False rows=0 errors=["vfs.invalid error Invalid: grep pattern '[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[ ... ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ error: exceed the maximum number of nested parentheses/brackets (250)  [1677 characters]"]; logged []
+  500 groups, fixed_strings: success=True rows=1 errors=[]; logged []
+  500 groups, never closed: RAISES RecursionError: maximum recursion depth exceeded; frames [('_parser.py:_parse_sub', 493), ('_parser.py:_parse', 493)]; logged []
+  100,000 groups: RAISES RecursionError: maximum recursion depth exceeded; frames [('_parser.py:_parse_sub', 493), ('_parser.py:_parse', 493)]; logged []
+  a{99999999999}: RAISES OverflowError: the repetition number is too large; frames [('how_deep_a_pattern_may_nest.py:answer', 1), ('call_log.py:logged', 1)]; logged []
+  a repeat of 5,000 digits: RAISES ValueError: Exceeds the limit (4300 digits) for integer string conversion: value has 5000 digits; use sys.set_int_max_str_digits() to increase the limit; frames [('how_deep_a_pattern_may_nest.py:answer', 1), ('call_log.py:logged', 1)]; logged []
+  a{100000}: success=False rows=0 errors=["vfs.invalid.unindexable_pattern error Unindexable pattern: grep pattern 'a{100000}' yields no indexable literal; request the scan tier (allow_scan), or narrow the pattern, add globs or ext filters, or scope with paths"]; logged []
+  (?au)a: success=False rows=0 errors=["vfs.invalid error Invalid: grep pattern '(?au)a': bad inline flags: flags 'a', 'u' and 'L' are incompatible at position 4"]; logged []
+  (?L)a: success=False rows=0 errors=["vfs.invalid error Invalid: grep pattern '(?L)a': bad inline flags: cannot use 'L' flag with a str pattern at position 3"]; logged []
+  a name over the last code point: success=False rows=0 errors=["vfs.invalid error Invalid: grep pattern '\\\\U00110000': bad escape \\U00110000 at position 0"]; logged []
+  a lone surrogate: success=False rows=0 errors=["vfs.invalid error Invalid: grep pattern '\\ud800': 'utf-8' codec can't encode character '\\ud800' in position 0: surrogates not allowed"]; logged []
+  unclosed: success=False rows=0 errors=["vfs.invalid error Invalid: grep pattern '(a': missing ), unterminated subpattern at position 0"]; logged []
+  0 frames deeper in the caller, from depth 1: success=True rows=3 errors=[]
+  0 frames deeper in the caller, from depth 249: success=False rows=0 errors=["vfs.invalid error
+  0 frames deeper in the caller, from depth 492: RAISES RecursionError: maximum recursion
+  200 frames deeper in the caller, from depth 1: success=True rows=3 errors=[]
+  200 frames deeper in the caller, from depth 249: success=False rows=0 errors=["vfs.invalid error
+  200 frames deeper in the caller, from depth 492: RAISES RecursionError: maximum recursion
+  400 frames deeper in the caller, from depth 1: success=True rows=3 errors=[]
+  400 frames deeper in the caller, from depth 249: success=False rows=0 errors=["vfs.invalid error
+  400 frames deeper in the caller, from depth 492: RAISES RecursionError: maximum recursion
+the other verbs that take a pattern:
+  glob, 500 braces: success=False rows=0 errors=["vfs.invalid error Invalid: glob pattern '/{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a ... }}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}': nested braces — a brace group cannot contain '{'  [2076 characters]"]; logged []
+  glob, 500 groups: success=True rows=0 errors=[]; logged []
+  grep, globs of 500 braces: success=False rows=0 errors=["vfs.invalid error Invalid: grep glob '{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a, ... }}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}': nested braces — a brace group cannot contain '{'  [2072 characters]"]; logged []
+  search, 500 groups: success=True rows=3 errors=['vfs.unavailable warning Unavailable: 1 binary in scope is still pending a rendering and not searched; run refresh']; logged []
+  search, globs of 500 braces: success=False rows=0 errors=["vfs.invalid error Invalid: search glob '{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{a,{ ... }}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}': nested braces — a brace group cannot contain '{'  [2074 characters]"]; logged []
+  edit, 500 groups: success=True rows=1 errors=[]; logged []
+words of a line, over /f.txt:
+  grep -E, 200: status 2, stdout '', stderr 'grep: Regular expression too big', errors [], logged []
+  grep -E, 300: status 2, stdout '', stderr 'grep: Regular expression too big', errors [], logged []
+  grep -E, 500: status 2, stdout '', stderr 'grep: Regular expression too big', errors [], logged []
+  grep -E, 5000: status 2, stdout '', stderr 'grep: Regular expression too big', errors [], logged []
+  grep -rE, 200: RAISES RecursionError: maximum recursion depth exceeded; from patterns.py, logged []
+  grep -rE, 300: RAISES RecursionError: maximum recursion depth exceeded; from patterns.py, logged []
+  grep -rE, 500: RAISES RecursionError: maximum recursion depth exceeded; from patterns.py, logged []
+  grep -rE, 5000: RAISES RecursionError: maximum recursion depth exceeded; from patterns.py, logged []
+  grep -F, 200: status 1, stdout '', stderr '', errors [], logged []
+  grep -F, 300: status 1, stdout '', stderr '', errors [], logged []
+  grep -F, 500: status 1, stdout '', stderr '', errors [], logged []
+  grep -F, 5000: status 1, stdout '', stderr '', errors [], logged []
+  rg, 200: status 127, stdout '', stderr 'bash: line 1: rg: command not found', errors [], logged []
+  rg, 300: status 127, stdout '', stderr 'bash: line 1: rg: command not found', errors [], logged []
+  rg, 500: status 127, stdout '', stderr 'bash: line 1: rg: command not found', errors [], logged []
+  rg, 5000: status 127, stdout '', stderr 'bash: line 1: rg: command not found', errors [], logged []
+  rg -F, 200: status 127, stdout '', stderr 'bash: line 1: rg: command not found', errors [], logged []
+  rg -F, 300: status 127, stdout '', stderr 'bash: line 1: rg: command not found', errors [], logged []
+  rg -F, 500: status 127, stdout '', stderr 'bash: line 1: rg: command not found', errors [], logged []
+  rg -F, 5000: status 127, stdout '', stderr 'bash: line 1: rg: command not found', errors [], logged []
+  sed -nE, 200: status 1, stdout '', stderr 'sed: -e expression #1, char 408: Regular expression too big', errors [], logged []
+  sed -nE, 300: status 1, stdout '', stderr 'sed: -e expression #1, char 608: Regular expression too big', errors [], logged []
+  sed -nE, 500: status 1, stdout '', stderr 'sed: -e expression #1, char 1008: Regular expression too big', errors [], logged []
+  sed -nE, 5000: status 1, stdout '', stderr 'sed: -e expression #1, char 10008: Regular expression too big', errors [], logged []
+an event loop started deep in the host's own calls, 200 groups:
+  0 frames: success=True rows=2 errors=[]
+  300 frames: success=True rows=2 errors=[]
+  500 frames: success=True rows=2 errors=[]
+  700 frames: RAISES RecursionError: maximum recursion depth exceeded

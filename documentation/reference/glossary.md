@@ -71,6 +71,12 @@ The call log is the record a [kernel](#kernel) keeps of every verb call, `cli` s
 
 The call log lives in four SQL tables (`vfs_calls`, `vfs_call_subjects`, `vfs_call_writers`, and `vfs_call_losses`) inside the root [storage](#storage)'s database, or in memory when the root is in memory. Records stay for at least `log_lifetime` (365 days by default) and are removed only when [`destroy`](#destroy) runs on the root's [trash](#trash). Pass `log_text=False` to omit arguments and printed streams, or `log=False` to write no call-log records while still minting a `call_id` for every call. See [Call Log](call-log.md).
 
+## Compiled cache
+
+The compiled cache is the folder where wasiverse, the library that runs programs for VFS, keeps each program compiled to this machine's code. It is apart from the [program store](#program-store), and `wasiverse download` fills both. A program found there starts at once, and one that is not there is compiled at its first run.
+
+A compiled program is machine code that the application's own process runs, so the folder must be private. It must belong to the user the application runs as, and on Linux and macOS its mode is `0700` and each file's `0600`. A cache that another user made is refused, and so is a copy of one, unless the host sets `VFS_TRUST_COPIED_PROGRAMS=1` for a cache it built itself. A refused cache stops no program: each process compiles the program again and warns with a message that starts `[cache]`. The variable `WASIVERSE_CACHE` names the folder, and where it is not set the platform's own cache folder is used.
+
 ## Connected server
 
 A connected server is an external Model Context Protocol (MCP) server attached to a [kernel](#kernel) by `add_mcp` and served by the router under `/mcp/<name>`. It connects over Streamable HTTP or as a child process with no shell, creates no [mount](#mount), and appears as four directories (`prompts`, `resources`, `tools`, and the server directory itself) holding cleaned UTF-8 manuals, `resources/index`, and one file per advertised resource named by the first 16 hexadecimal characters of the SHA-256 of its URI.
@@ -114,6 +120,10 @@ To destroy is to remove a [deleted row](#deleted-row) for good. No call undoes i
 `destroy` acts on the [trash](#trash) alone. At a trash path, such as `/trash/notes/plan.md`, it destroys the newest deleted row there, with every row deleted with it, whatever their age. At the head, `/trash` (or `/trash/<mount>` for another mount), it runs the retention pass: it destroys every row deleted longer ago than the [mount](#mount)'s `trash_days`, and at `/trash` (the root's head) it also removes the kernel's expired records. A live file is never destroyed. Delete it first, then destroy its trash path; any other path (including the old seam address `/.vfs/trash`) is refused with `invalid`. Each row destroyed is reported at its face trash path with the status `destroyed`.
 
 Only the system actor destroys a row that everyone does not hold `read_write` on. Any other caller is refused with `permission_denied` there, whatever it owns or is granted. At the head, any other caller is refused wherever a posture of the mount is below `read_write`, so the retention pass is scheduled as the system actor. `destroy` is a developer's verb, and the tools an agent is given leave it out.
+
+## Door
+
+The door is the way a program that VFS runs calls a verb directly, such as `search`, as its caller. A program's other way to your files is to open them. The caller of the run asks for the door with `VFS_DOOR=1` in the variables of the run. The ask adds no right: each call is judged as the caller, and the [policies](#policy) and the [call log](#call-log) see it. See [The Door](programs.md#the-door).
 
 ## Entry
 
@@ -305,6 +315,12 @@ A policy can take access away and can never give it. For a change, VFS first pro
 
 A policy that breaks fails closed and refuses the step. That covers a policy that raises an error, one that returns anything other than a `Decision`, and one that takes longer than its timeout (10 seconds by default). Policies are not called for work VFS does as `Authority.system()`. See [Policies](python-api/policies.md).
 
+## Program store
+
+The program store is the folder on a host that holds the files of the programs downloaded there, such as Python and `jq`. The command `wasiverse download` fills it when the application is built. No call of VFS downloads a program, so a program whose files are not in the store when a file system starts is not offered.
+
+Each file is checked against the pinned release of wasiverse when a process first runs its program, and again when the file's identity, size or times change. A program whose files have gone, or have changed, does not run: its caller is answered `vfs.unavailable.program`, and the host's log names the program and the command that restores it. The variable `WASIVERSE_STORE` names the folder, and where it is not set the platform's own data folder is used. The same programs compiled to machine code are kept apart, in the [compiled cache](#compiled-cache).
+
 ## Request key
 
 A request key is a caller-chosen string (1 to 255 printable ASCII characters from `!` to `~`, passed as `request_key`) that names one mutating call so a resend after a lost reply does not apply the change twice.
@@ -441,7 +457,7 @@ A token audience is the service a token names as the one it is for: the server's
 
 A tool is a host-written Python function (plain `def`, `async def`, or a callable object with `name=`) marked with `@tool` and registered on a [kernel](#kernel) via `add_tool`. Decorating a function returns a frozen `Tool` descriptor and registers nothing; no [storage](#storage) stores a tool's function, only its manual.
 
-Once registered, the tool's [manual](#manual) is a file of the root storage at `/bin/<name>`, executable and marked as a tool's, written by the file system before the first call that can see `/bin` and shown as any file is by the caller's access level at that path (`list` for the bare name, `read` for the manual and to run it). A caller holding `none` gets the same answer as if the tool were never registered. See [Tools](python-api/tools.md). An edge may name a tool's path as either end, as at any file.
+Once registered, the tool's [manual](#manual) is a file of the root storage at `/bin/<name>`, executable and marked as a tool's, written by the file system before the first call that can see `/bin` and shown as any file is by the caller's access level at that path (`list` for the bare name, `read` for the manual and to run it). A named caller holding `none` who lists, reads or runs the tool gets the same answer as if it were never registered. See [Tools](python-api/tools.md). An edge may name a tool's path as either end, as at any file.
 
 ## Trash
 
@@ -488,3 +504,9 @@ Every [row](#row) a call returns with a version carries its vid, as `EntryRow.vi
 A view is one of the four [reserved names](#reserved-name) at the root that the [kernel](#kernel) answers directly and no [storage](#storage) stores: `dev`, `mcp`, `proc`, and `trash`.
 
 The three served views (`dev`, `mcp`, and `trash`) appear as bare directories in `ls /` and `tree /` at zero storage statement cost; `/proc` is held and answers `not_found` until served. Mutations beneath a view are refused by the path grammar (except `restore` and `destroy` beneath `/trash`), and any shadowed rows stored at those names in a root storage are hidden at every face. See [The Root of a File System](../explanation/the-root-of-a-file-system.md).
+
+## Wasiverse word
+
+A Wasiverse word is a command word that a program of wasiverse, the library that runs programs in a sandbox, answers to: `jq`, `awk` and `rev` are three. It is a file of `/bin` with a [manual](#manual), as a [tool](#tool) is, and a caller who holds `read` there may run it.
+
+Some programs have several words. `jaq` runs the program `jq`, and `rev` is one of 16 words of the program `utils`. Each word is a file of its own, so an access level or a [policy](#policy) at one word says nothing of another. A word is listed where its program was in the [program store](#program-store) when the file system started. See [The Programs a Line Can Run](programs.md).

@@ -1,0 +1,8 @@
+the rows are 10,188,890 bytes
+awk, a sum: exit 0, peak 1.2 MiB; ran at 2 MiB; at 1 MiB: exit None, stopped 'memory limit exceeded', ''
+awk, 10 MB of rows kept: exit 0, peak 18.2 MiB; ran at 19 MiB; at 18 MiB: exit 2, stopped None, ' source line number 1'
+jq, one object: exit 0, peak 1.6 MiB; ran at 2 MiB; at 1 MiB: exit None, stopped 'memory limit exceeded', ''
+jq, 10 MB of rows slurped: exit 0, peak 49.3 MiB; ran at 50 MiB; at 49 MiB: exit None, stopped 'memory limit exceeded', 'note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace'
+perl, print: exit 0, peak 13.6 MiB; ran at 14 MiB; at 13 MiB: exit None, stopped 'memory limit exceeded', ''
+js, print: exit 0, peak 9.1 MiB; ran at 10 MiB; at 9 MiB: exit 1, stopped None, 'SyntaxError: out of memory'
+python, print: exit 0, peak 40.4 MiB; ran at 41 MiB; at 40 MiB: exit None, stopped 'memory limit exceeded', ''

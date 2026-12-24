@@ -1,0 +1,8 @@
+1. rung add: temp write True []; move False ['vfs.permission_denied']; copy False ['vfs.permission_denied']; delete of temp True []; a plain overwrite False ['vfs.permission_denied']; left ['/work/a.txt']
+1. rung contribute: temp write True []; move False ['vfs.permission_denied']; copy True []; delete of temp True []; a plain overwrite True []; left ['/work/a.txt']
+1. rung read_write: temp write True []; move True []; copy True []; delete of temp True []; a plain overwrite True []; left ['/work/a.txt']
+2. mount masking delete: move False ['vfs.unsupported']; copy True []; delete of temp False ['vfs.unsupported']; left ['/work/.!42!a.txt', '/work/a.txt']; the next edit's exclusive create of the temporary False ['vfs.exists']
+3. /priv/h.txt, alice holds nothing under /priv: stat False ['vfs.not_found']; copy False ['vfs.not_found']; move with absent False ['vfs.not_found']; move False ['vfs.not_found']
+3. /priv/none.txt, alice holds nothing under /priv: stat False ['vfs.not_found']; copy False ['vfs.not_found']; move with absent False ['vfs.not_found']; move False ['vfs.not_found']
+4. onto a directory: copy False ['vfs.exists']; move False ['vfs.exists']; left ['/work/.!42!a.txt', '/work/a.txt', '/work/d']
+5. move with if_dest_vid absent: onto a free path True [], trash []; onto an occupied path False ['vfs.exists'], a.txt body 'a TODO\n'

@@ -1,0 +1,31 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+--- first run in the process, deadline 0.05 s during the load
+  end: deadline; answered at 0.05s; run's task ended at the answer: False; ended by 0.37s: True (research only)
+  verbs started 0, finished 0, cancelled 0; provider calls after the answer 0
+  policy events: []
+  files under /w: ['/w/a.txt']; program loads during the run: 1
+--- the next run after it
+  end: exit 0 trapped None stdout b'ran\n'; answered at 0.08s; run's task ended at the answer: True; ended by 0.08s: True (research only)
+  verbs started 0, finished 0, cancelled 0; provider calls after the answer 0
+  policy events: []
+  files under /w: ['/w/a.txt']; program loads during the run: 0
+--- a read held 3 s, deadline 1 s
+  end: deadline; answered at 1.00s; run's task ended at the answer: False; ended by 1.01s: True (research only)
+  verbs started 1, finished 0, cancelled 1; provider calls after the answer 0
+  policy events: ['verb at /w/a.txt held', 'verb at /w/a.txt cancelled while held']
+  files under /w: ['/w/a.txt']; program loads during the run: 0
+--- one write lands, the second is held 3 s, deadline 1 s
+  end: deadline; answered at 1.00s; run's task ended at the answer: False; ended by 1.01s: True (research only)
+  verbs started 3, finished 2, cancelled 1; provider calls after the answer 0
+  policy events: ['verb at /w/two.txt held', 'verb at /w/two.txt cancelled while held']
+  files under /w: ['/w/a.txt', '/w/one.txt']; program loads during the run: 0
+--- a tight loop with no file call, deadline 1 s
+  end: deadline; answered at 1.00s; run's task ended at the answer: False; ended by 1.01s: True (research only)
+  verbs started 0, finished 0, cancelled 0; provider calls after the answer 0
+  policy events: []
+  files under /w: ['/w/a.txt', '/w/one.txt']; program loads during the run: 0
+--- a run that ends in time
+  end: exit 0 trapped None stdout b'alpha\n'; answered at 0.08s; run's task ended at the answer: True; ended by 0.08s: True (research only)
+  verbs started 1, finished 1, cancelled 0; provider calls after the answer 0
+  policy events: []
+  files under /w: ['/w/a.txt', '/w/one.txt']; program loads during the run: 0

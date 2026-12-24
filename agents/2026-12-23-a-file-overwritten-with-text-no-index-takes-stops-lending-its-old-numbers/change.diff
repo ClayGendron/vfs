@@ -1,0 +1,30 @@
+--- a/src/vfs/storage/backends/database/lexical.py
++++ b/src/vfs/storage/backends/database/lexical.py
+@@ -891,13 +891,11 @@
+             grouped.setdefault(owned, []).append(owner)
+     on_own = and_(ranges.c.entry_id == entry.c.entry_id, *_in_live(ranges.c.epoch, live, profile))
+     kind = case((ranges.c.epoch == live[0], literal(_ADDED)), else_=literal(_DELTA))
+-    newer = ranges.alias("own_newer")
+-    again = (newer.c.entry_id == ranges.c.entry_id, newer.c.epoch > ranges.c.epoch)
+-    superseded = select(literal(1)).where(*again, *_in_live(newer.c.epoch, live, profile)).correlate(ranges).exists()
++    # The epoch that indexed the file last, past every epoch when none serves it; one value, so no flag is sought.
++    indexed = case((entry.c.encoded, func.coalesce(entry.c.indexed_epoch, 0)), else_=_PAST)
+     for owned, owners in grouped.items():
+         conds: list[ColumnElement[bool]] = [one_of(entry.c.owner_id, owners, profile), entry.c.deleted_at.is_(None)]
+-        if len(live) > 1:
+-            conds.append(not_(superseded))
++        conds.append(ranges.c.epoch >= indexed)
+         if read is not None:
+             conds.append(not_(in_restated_grants(entry.c.path, read, profile)[0]))
+         elif span_pieces.points or span_pieces.opens:
+--- a/src/vfs/storage/backends/database/indexing.py
++++ b/src/vfs/storage/backends/database/indexing.py
+@@ -384,6 +384,8 @@
+     carried = await _carried_embeddings(session, chunks, work, profile, membership_budget) if carry_embeddings else {}
+     for ids in chunked(work.resplit_ids, membership_budget):
+         await session.execute(delete(chunks).where(membership(chunks.c.entry_id, ids, profile)))
++    # A body no index takes is never posted, so its old numbers are recorded stale here.
++    await record_indexed(session, tables, profile, membership_budget, [entry_id for entry_id, _ in work.ineligible])
+     if work.chunk_rows:
+         try:
+             await bulk_insert(session, chunks, work.chunk_rows)

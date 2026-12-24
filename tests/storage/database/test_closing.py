@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+from sqlalchemy import event
+from sqlalchemy.util import await_only
 
 from tests.support.cancelled_callers import HOSTS, turns_of_the_loop
 from tests.support.kernel_store import Connections
@@ -20,9 +23,10 @@ from vfs import DatabaseStorage, InMemoryStorage
 from vfs.authority import Authority
 from vfs.models import Entry
 from vfs.paths import Path
-from vfs.results import ErrorKind
+from vfs.results import ErrorKind, Severity
 from vfs.storage.backends.database import seams
 from vfs.storage.backends.database.closing import SessionGate, StorageClosed
+from vfs.storage.backends.database.engine import EngineCore
 
 if TYPE_CHECKING:
     import pathlib
@@ -41,6 +45,13 @@ def _storage(where: str, tmp_path: pathlib.Path) -> DatabaseStorage:
     if where == "in memory":
         return InMemoryStorage()
     return DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path / DATABASE}")
+
+
+def _settling(tmp_path: pathlib.Path) -> DatabaseStorage:
+    """A storage in a file whose rebuild sends one settling statement."""
+    storage = _storage("in a file", tmp_path)
+    storage._host._profile = replace(storage._host._profile, rebuild_settling=("ANALYZE {table}",))
+    return storage
 
 
 def _beside(tmp_path: pathlib.Path) -> list[str]:
@@ -167,6 +178,82 @@ class TestACloseBesideACall:
         connections = Connections(storage)
         assert _kinds(await storage.install_extensions()) == [ErrorKind.backend_unavailable]
         assert connections.opened == []
+
+
+class TestACloseBesideARebuildsSettling:
+    """The settling statement runs outside any session, so it takes its own place at the gate.
+
+    Only the Postgres profile declares one, so each test gives SQLite's profile a statement of its own.
+    """
+
+    async def test_a_settling_after_the_close_opens_nothing_and_is_a_warning(self, tmp_path: pathlib.Path) -> None:
+        """Guards a close landing after a rebuild's last session: the settling opened the engine again for good."""
+        storage = _settling(tmp_path)
+        assert (await _write(storage, "/warm.txt")).success is True
+        await storage.close()
+        connections = Connections(storage)
+        unsettled = await storage._host.settle_rebuilt()
+        assert connections.opened == []
+        assert unsettled is not None and unsettled.severity == Severity.warning
+        assert "the storage is closed" in unsettled.message
+
+    async def test_a_settling_overtaken_as_it_waits_for_a_connection_sends_nothing(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        """Guards a close held for a whole settling statement that had not begun when the gate was shut."""
+        storage = _settling(tmp_path)
+        assert (await _write(storage, "/warm.txt")).success is True
+        await storage._host.settle_statistics()
+        sent: list[str] = []
+
+        def shut(conn: Any, record: Any, proxy: Any) -> None:
+            storage._host._gate.shut()
+
+        def grab(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+            sent.append(statement)
+
+        event.listen(storage.engine.sync_engine, "checkout", shut)
+        event.listen(storage.engine.sync_engine, "before_cursor_execute", grab)
+        unsettled = await storage._host.settle_rebuilt()
+        assert sent == []
+        assert unsettled is not None and "the storage is closed" in unsettled.message
+        await storage.close()
+        assert _beside(tmp_path) == []
+
+    async def test_a_close_waits_for_a_settling_in_hand(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards a dispose beneath the settling statement, whose connection outlives the close."""
+        storage = _settling(tmp_path)
+        connections = Connections(storage)
+        assert (await _write(storage, "/warm.txt")).success is True
+        await storage._host.settle_statistics()
+        inside, release = asyncio.Event(), asyncio.Event()
+        disposals: list[bool] = []
+        dispose = EngineCore.close
+
+        async def disposing(core: EngineCore) -> None:
+            disposals.append(release.is_set())
+            await dispose(core)
+
+        monkeypatch.setattr(EngineCore, "close", disposing)
+
+        def hold(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+            if statement.startswith("ANALYZE"):
+                inside.set()
+                await_only(release.wait())
+
+        event.listen(storage.engine.sync_engine, "before_cursor_execute", hold)
+        settling = asyncio.ensure_future(storage._host.settle_rebuilt())
+        await inside.wait()
+        closing = asyncio.ensure_future(storage.close())
+        await turns_of_the_loop()
+        assert disposals == []
+        release.set()
+        assert await settling is None
+        await closing
+        assert disposals == [True]
+        assert (connections.open, _beside(tmp_path)) == (0, [])
 
 
 # ---------------------------------------------------------------------------

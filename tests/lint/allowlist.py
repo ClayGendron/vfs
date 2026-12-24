@@ -31,6 +31,7 @@ PATH_STATEMENT_SIDES: dict[str, dict[str, tuple[str, ...]]] = {
     "edges.py": {"_endpoint_rows": ("live", "live")},
     "homes.py": {"_home_stands": ("live",)},
     "labels.py": {"relabel_spans": ("both",)},
+    "lexical.py": {"_added_arm": ("live",)},
     "links.py": {"_resolve_candidates": ("live",)},
     "modes.py": {"_lock": ("live",)},
     "pathterms.py": {"_path_ids": ("both",)},

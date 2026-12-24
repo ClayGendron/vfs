@@ -88,6 +88,12 @@ from vfs.shell.budgets import (
     LOWERABLE as LOWERABLE,
 )
 from vfs.shell.budgets import (
+    PROGRAM_MEMORY_BYTES as PROGRAM_MEMORY_BYTES,
+)
+from vfs.shell.budgets import (
+    PROGRAM_RUNS as PROGRAM_RUNS,
+)
+from vfs.shell.budgets import (
     RAISED as RAISED,
 )
 from vfs.shell.budgets import (
@@ -135,10 +141,11 @@ from vfs.shell.host_components import (
     ProgramRunner,
     RefusalLog,
 )
+from vfs.shell.invocation import is_stat_miss
 from vfs.shell.line_turns import line_on_a_turn, runs_inside, take_turn
 from vfs.shell.manuals import DOT, DOT_HELD_AT, HOST_MANUALS, HOST_SPELLINGS, SHELL_BRAND
 from vfs.shell.programs import PROGRAMS
-from vfs.shell.scripts import read_stored_script
+from vfs.shell.scripts import FirstLine, read_stored_script
 from vfs.shell.terminal import (
     TerminalCapture,
     active_capture,
@@ -386,9 +393,6 @@ async def run_script_streams(
     place of ``lines`` inside a running line. End state is discarded. On a failed run, the
     exit status is read from the first fatal error by the ``exec`` status table.
     """
-    start_env: Sequence[tuple[str, str]] = (
-        ENVIRONMENT if env is None else tuple((key, value) for key, value in env.items() if key != "PWD")
-    )
     run, writes, _end = await _cli_run(
         fs,
         text,
@@ -397,7 +401,7 @@ async def run_script_streams(
         limits=None,
         cwd=cwd,
         stdin=b"" if stdin is None else stdin,
-        env=start_env,
+        env=_named_environment(env),
         name=name,
         args=args,
         inherit_active=True,
@@ -407,6 +411,16 @@ async def run_script_streams(
         update["exit_code"] = failed_status(run)
     blocks = tuple(entry for entry in run.saved if isinstance(entry, SavedBlock))
     return ExecStreams(writes, run.model_copy(update=update), saved=blocks)
+
+
+def start_environment(fs: Router, authority: Authority, env: Mapping[str, str] | None) -> list[tuple[str, str]]:
+    """The variables a command that ``exec`` starts for *authority* on *fs* begins with, given *env* or ``None``.
+
+    A script, a shell word and a program begin with the same: :data:`ENVIRONMENT` where *env* is ``None`` and
+    otherwise the variables of *env* alone, but that ``HOME`` is the caller's home, or ``/``, whatever *env* says, and
+    ``TMPDIR`` the session's folder where *env* names none. ``PWD`` is left out, since the directory is given apart.
+    """
+    return _callers_environment(_named_environment(env), fs, authority)
 
 
 async def run_stored_script_streams(
@@ -419,10 +433,15 @@ async def run_stored_script_streams(
     cwd: str = "/",
     stdin: bytes | None = None,
     env: Mapping[str, str] | None = None,
-) -> ExecStreams:
-    """Read, validate, and execute a stored script at *path* through *router*, keeping ordered byte writes."""
+) -> ExecStreams | FirstLine:
+    """Read, validate, and execute a stored script at *path* through *router*, keeping ordered byte writes.
+
+    A script whose ``#!`` line names another program than the shell is not run: what the line names is the answer.
+    """
     source_bytes = effective_script_source_bytes(lines)
     loaded = await read_stored_script(router, path, source_bytes=source_bytes, authority=authority)
+    if isinstance(loaded, FirstLine):
+        return loaded
     if isinstance(loaded, list):
         return ExecStreams((), run_of(refused("exec", *loaded)))
     return await run_script_streams(
@@ -513,7 +532,7 @@ async def run_session_cli(
 _End = tuple[str, int, list[tuple[str, str]] | None]
 _Writes = tuple[tuple[int, bytes], ...]
 
-_NOT_UNICODE: Final = "the line, directory, arguments, and environment are Unicode text, and one holds a lone surrogate"
+NOT_UNICODE: Final = "the line, directory, arguments, and environment are Unicode text, and one holds a lone surrogate"
 _SYSTEM_ACTOR_DETAIL: Final = "a line never runs as the system actor; name the caller's authority"
 
 
@@ -599,7 +618,7 @@ async def _line_run(
         start = partial(
             extension().ShellMachine,
             line,
-            env=[*_with_tmpdir(_with_home(env, fs, authority), authority), ("PWD", cwd)],
+            env=[*_callers_environment(env, fs, authority), ("PWD", cwd)],
             cwd=cwd,
             name=name,
             args=list(args),
@@ -722,8 +741,8 @@ async def _driven(
         except _DeadlinePassedError:
             return _timed_out(), (), None
         except UnicodeError:
-            fact = classified(ErrorKind.invalid, detail=_NOT_UNICODE)
-            printed = f"{name}: {_NOT_UNICODE}\n"
+            fact = classified(ErrorKind.invalid, detail=NOT_UNICODE)
+            printed = f"{name}: {NOT_UNICODE}\n"
             return (
                 Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2),
                 ((2, printed.encode()),),
@@ -807,6 +826,16 @@ async def _driven(
         return run, tuple(writes), machine.end_state if state == "done" else None
     finally:
         restore_active_capture(reset_capture)
+
+
+def _named_environment(env: Mapping[str, str] | None) -> Sequence[tuple[str, str]]:
+    """The variables ``exec`` was given, less ``PWD``, or :data:`ENVIRONMENT` where it was given none."""
+    return ENVIRONMENT if env is None else tuple((name, value) for name, value in env.items() if name != "PWD")
+
+
+def _callers_environment(env: Sequence[tuple[str, str]], fs: Router, authority: Authority) -> list[tuple[str, str]]:
+    """``env`` with the two variables the host sets for each caller, ``HOME`` and ``TMPDIR``."""
+    return _with_tmpdir(_with_home(env, fs, authority), authority)
 
 
 def _with_tmpdir(env: Sequence[tuple[str, str]], authority: Authority) -> list[tuple[str, str]]:
@@ -1027,6 +1056,7 @@ class _Host:
             require_executable=False,
             check_shebang=False,
         )
+        assert not isinstance(loaded, FirstLine)
         if isinstance(loaded, list):
             return ExecStreams((), run_of(refused("exec", *loaded)))
         with exec_depth():
@@ -1058,7 +1088,8 @@ class _Host:
 
     async def _stat(self, path: str) -> tuple[str, object]:
         result = await self._fs.stat(path, columns=STAT_COLUMNS, authority=self._authority)
-        refusal = self._refusal(result, keep=False)
+        keep = bool(result.failures) and not is_stat_miss(result.failures[0].kind)
+        refusal = self._refusal(result, keep=keep)
         if refusal is not None:
             return refusal
         row = result.rows[0]

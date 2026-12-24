@@ -35,6 +35,7 @@ import pytest
 from sqlalchemy import event, func, insert, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.schema import CreateIndex
 
 from tests.ranking.corpora import vfs_native
 from tests.ranking.driver import load_corpus
@@ -51,7 +52,7 @@ from tests.support.mode_contract import ModeContract
 from tests.support.partial_callers import BOB, SYSTEM
 from tests.support.plan_store import PlanBackend
 from tests.support.replay_contract import ReplayContract
-from tests.support.server_schemas import server_storage
+from tests.support.server_schemas import DRIVER_LEGS, server_storage
 from tests.support.statements import is_statistics_statement, recorded
 from tests.support.storage_contract import StorageContract
 from tests.support.tool_entries_contract import ToolEntriesContract
@@ -59,7 +60,7 @@ from tests.support.vid_contract import VidContract
 from vfs.authority import Authority, Principal
 from vfs.embedding import HashEmbeddingProvider
 from vfs.models import Edge, Entry
-from vfs.models.rows import LIVE_NAME_INDEX
+from vfs.models.rows import LIVE_CHILDREN_INDEX, LIVE_NAME_INDEX
 from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
@@ -1129,8 +1130,8 @@ class TestPostgresVectorTies:
         assert [row["chunk_id"] for row in rows] == tied[:PLANNED_WINDOW]
 
 
-async def _name_page_plan(others: int) -> list[dict[str, Any]]:
-    """The plan nodes of a page of 5 of ``glob SKILL.md`` among 10 manifests and *others* files, run on Postgres."""
+async def _name_page_plan(others: int, pattern: str = "SKILL.md") -> list[dict[str, Any]]:
+    """The plan nodes of a page of 5 of ``glob pattern`` among 10 manifests and *others* files, run on Postgres."""
     files = [Entry(path=Path(f"/r{n % 100:03d}/f{n:05d}.md"), content="x") for n in range(others)]
     files += [Entry(path=Path(f"/r{n:03d}/s{n}/SKILL.md"), content="x") for n in range(10)]
     async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
@@ -1140,13 +1141,13 @@ async def _name_page_plan(others: int) -> list[dict[str, Any]]:
         captured: list[Captured] = []
 
         def capture(conn, cursor, statement, parameters, context, executemany) -> None:
-            if statement.startswith("SELECT") and "vfs_entries.name = " in statement and "LIMIT" in statement:
+            if statement.startswith("SELECT") and "vfs_entries.name" in statement and "LIMIT" in statement:
                 captured.append((statement, parameters, ()))
 
         engine = storage._host.engine
         event.listen(engine.sync_engine, "before_cursor_execute", capture)
         try:
-            page = await storage.glob(patterns=("SKILL.md",), kind="file", limit=5)
+            page = await storage.glob(patterns=(pattern,), kind="file", limit=5)
         finally:
             event.remove(engine.sync_engine, "before_cursor_execute", capture)
         assert len(page.rows) == 5 and len(captured) == 1, [statement for statement, _, _ in captured]
@@ -1160,8 +1161,8 @@ def _rows_read(nodes: list[dict[str, Any]]) -> float:
 
 
 @pytest.mark.slow
-@pytest.mark.postgres
 class TestPostgresNameGlobPlan:
+    @pytest.mark.postgres
     async def test_a_page_of_a_name_glob_reads_rows_by_the_page(self) -> None:
         """Guards: a glob for one name off the live name index, a walk of another index's every entry and a
         sort, so a listing costs by the corpus; the mutant is the index left out of the schema."""
@@ -1171,6 +1172,109 @@ class TestPostgresNameGlobPlan:
             scans = [node for node in nodes if node.get("Relation Name") == "vfs_entries"]
             assert [node.get("Index Name") for node in scans] == [LIVE_NAME_INDEX], nodes
             assert not any(node["Node Type"] == "Sort" for node in nodes), nodes
+
+    @pytest.mark.postgres
+    async def test_a_page_of_a_name_prefix_glob_reads_the_rows_that_match(self) -> None:
+        """Guards: a glob for names that begin with a text off the live name index, a walk of another index's
+        every entry; the mutants are a key that no prefix can seek, one that begins with the length of the
+        name, and one with no statistics, an expression of the name, which the planner leaves on a large store."""
+        small, large = await _name_page_plan(2_000, "SKILL*"), await _name_page_plan(20_000, "SKILL*")
+        assert _rows_read(small) == _rows_read(large) == 10
+        for nodes in (small, large):
+            used = {node["Index Name"] for node in nodes if "Index Name" in node}
+            assert used == {LIVE_NAME_INDEX}, nodes
+
+    @pytest.mark.parametrize("env_var", DRIVER_LEGS)
+    async def test_tail_ls_page_never_scans_live_name_index_after_stale_analyze(self, env_var: str) -> None:
+        """Guards: a tail-cursor ls page breaking an exact cost tie onto the live-name index when
+        oid(live_children) < oid(live_name) and scanning every later-named row written since ANALYZE."""
+        async with _server_storage(env_var) as storage:
+            assert (await storage.first_touch()).success is True
+            table = storage._host.tables.entry
+            schema = table.schema
+            assert schema is not None
+            [name_index] = [ix for ix in table.indexes if ix.name == LIVE_NAME_INDEX]
+            create_ddl = str(CreateIndex(name_index).compile(dialect=storage._host.engine.dialect))
+            async with storage._host.engine.connect() as conn:
+                conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+                await conn.exec_driver_sql(f'DROP INDEX "{schema}"."{LIVE_NAME_INDEX}"')
+                await conn.exec_driver_sql(create_ddl)
+                children_oid = (
+                    await conn.exec_driver_sql(f"SELECT to_regclass('{schema}.{LIVE_CHILDREN_INDEX}')::oid::bigint")
+                ).scalar_one()
+                name_oid = (
+                    await conn.exec_driver_sql(f"SELECT to_regclass('{schema}.{LIVE_NAME_INDEX}')::oid::bigint")
+                ).scalar_one()
+                assert children_oid < name_oid, (children_oid, name_oid)
+                await conn.exec_driver_sql(f"ALTER TABLE {table.fullname} SET (autovacuum_enabled = false)")
+            entries = [Entry(path=Path(f"/d/f{n:05d}.txt"), content="x") for n in range(1_000)]
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+            assert (await storage.delete(paths=[Path(f"/d/f{n:05d}.txt") for n in range(900)])).success is True
+            async with storage._host.engine.connect() as conn:
+                conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+                await conn.exec_driver_sql(f"VACUUM (ANALYZE) {table.fullname}")
+            later = [Entry(path=Path(f"/o/g{n:05d}.txt"), content="x") for n in range(2_000)]
+            assert (await storage.write(entries=later, parents=True, authority=SYSTEM)).success is True
+            captured: list[Captured] = []
+
+            def capture(conn, cursor, statement, parameters, context, executemany) -> None:
+                if statement.startswith("SELECT") and "LIMIT" in statement.upper():
+                    captured.append((statement, parameters, ()))
+
+            engine = storage._host.engine
+            event.listen(engine.sync_engine, "before_cursor_execute", capture)
+            try:
+                page = await storage.ls(path=Path("/d"), after=Path("/d/f00998.txt"), limit=10, authority=SYSTEM)
+            finally:
+                event.remove(engine.sync_engine, "before_cursor_execute", capture)
+            assert page.success is True and [str(p) for p in page.paths] == ["/d/f00999.txt"]
+            assert len(captured) == 1, [statement for statement, _, _ in captured]
+            nodes = _nodes(await _explain(storage, captured[0]))
+            scans = [node for node in nodes if node.get("Relation Name") == "vfs_entries"]
+            assert [node.get("Index Name") for node in scans] == [LIVE_CHILDREN_INDEX], nodes
+            assert _rows_read(nodes) <= 11, (_rows_read(nodes), nodes)
+
+    @pytest.mark.postgres
+    async def test_a_name_of_any_script_is_sought_by_glob_and_by_grep(self) -> None:
+        """Guards: whole-name globs and scan-tier grep that lose the live-name index seek, for multi-byte
+        filenames too, or a page of a glob that reads every match and sorts them."""
+        files = [Entry(path=Path(f"/r{n % 100:03d}/f{n:05d}.md"), content="filler body") for n in range(2_000)]
+        names = ("SKILL.md", "café.md", "🚀.md")
+        folders = [f"/r{n:03d}/s{n:03d}" for n in range(100)]
+        for name in (*names, "skill.md", "cafe.md", "🚀.txt"):
+            files += [Entry(path=Path(f"{folder}/{name}"), content="needle body") for folder in folders]
+        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
+            assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+            async with storage._host.engine.begin() as conn:
+                await conn.exec_driver_sql("ANALYZE")
+            captured: list[Captured] = []
+
+            def capture(conn, cursor, statement, parameters, context, executemany) -> None:
+                if statement.startswith("SELECT") and "vfs_entries.name" in statement and "LIMIT" in statement:
+                    captured.append((statement, parameters, ()))
+
+            engine = storage._host.engine
+            event.listen(engine.sync_engine, "before_cursor_execute", capture)
+            try:
+                for name in names:
+                    expected = [f"{folder}/{name}" for folder in folders]
+                    captured.clear()
+                    globbed = await storage.glob(patterns=(name,), kind="file", limit=5)
+                    assert globbed.success is True and [str(r.path) for r in globbed.rows] == expected[:5], name
+                    assert len(captured) == 1, (name, captured)
+                    nodes = _nodes(await _explain(storage, captured[0]))
+                    assert {node["Index Name"] for node in nodes if "Index Name" in node} == {LIVE_NAME_INDEX}, nodes
+                    assert not any(node["Node Type"] == "Sort" for node in nodes), nodes
+
+                    captured.clear()
+                    grepped = await storage.grep(pattern="needle", globs=(f"**/{name}",), allow_scan=True)
+                    assert grepped.success is True and [str(r.path) for r in grepped.rows] == expected, name
+                    assert len(captured) == 1, (name, captured)
+                    nodes = _nodes(await _explain(storage, captured[0]))
+                    assert {node["Index Name"] for node in nodes if "Index Name" in node} == {LIVE_NAME_INDEX}, nodes
+                    assert _rows_read(nodes) == 100, nodes
+            finally:
+                event.remove(engine.sync_engine, "before_cursor_execute", capture)
 
 
 async def _lexical_build_beyond_a_page(env_var: str) -> None:
@@ -1438,3 +1542,105 @@ class _Fetched:
 
     def close(self) -> None:
         event.remove(self._engine, "after_cursor_execute", self._after)
+
+
+@pytest.mark.postgres
+class TestPostgresPathOrderedSearch:
+    """Path-ordered ordinals, posture-hole isolation and drift on Postgres."""
+
+    async def test_postgres_hole_isolation_and_drift_reconciliation(self) -> None:
+        bob = Authority.of(Principal("bob"))
+        async with server_storage("VFS_TEST_POSTGRES_URL", embedder=HashEmbeddingProvider(16)) as storage:
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+            assert (await storage.set_posture(path=Path("/shared"), posture="read", authority=SYSTEM)).success
+            assert (await storage.set_posture(path=Path("/shared/hole"), posture="none", authority=SYSTEM)).success
+            assert (
+                await storage.grant(path=Path("/solo.txt"), principal="bob", level="read", authority=SYSTEM)
+            ).success
+            entries = [
+                Entry(path=Path("/shared/a_before.txt"), content="kestrel lantern alpha\n"),
+                Entry(path=Path("/shared/hole/secret.txt"), content="kestrel lantern secret hidden\n"),
+                Entry(path=Path("/shared/z_after.txt"), content="kestrel lantern omega\n"),
+                Entry(path=Path("/solo.txt"), content="kestrel lantern solo\n"),
+                Entry(path=Path("/vault/hidden.txt"), content="kestrel lantern vault\n"),
+            ]
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success
+            assert (await storage.rebuild()).success
+
+            # 1. The posture hole never leaks, and the vector leg answers by its statement.
+            executed: list[str] = []
+
+            def on_exec(_conn: Any, _cur: Any, stmt: str, _params: Any, _ctx: Any, _em: Any) -> None:
+                executed.append(stmt)
+
+            event.listen(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+            try:
+                found = await storage.search(query="kestrel lantern", limit=10, authority=bob)
+            finally:
+                event.remove(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+            assert found.success is True
+            assert sorted(str(o.path) for o in found.rows) == [
+                "/shared/a_before.txt",
+                "/shared/z_after.txt",
+                "/solo.txt",
+            ]
+            assert found.lexical_stats is None
+            assert [s for s in executed if "<=>" in s]
+
+            # 2. Post-rebuild move, destroy, and delta refresh keep the visible hits exact on Postgres.
+            assert (
+                await storage.move(
+                    operations=[
+                        ResolvedPair(Path("/shared/a_before.txt"), Path("/vault/out.txt")),
+                        ResolvedPair(Path("/vault/hidden.txt"), Path("/shared/in.txt")),
+                    ],
+                    authority=SYSTEM,
+                )
+            ).success
+            assert (await storage.delete(path=Path("/solo.txt"), authority=SYSTEM)).success
+            assert (await storage.destroy(path=Path("/.vfs/trash/solo.txt"), authority=SYSTEM)).success
+            assert (
+                await storage.write(
+                    entries=[Entry(path=Path("/shared/z_after.txt"), content="kestrel lantern refreshed\n")],
+                    authority=SYSTEM,
+                )
+            ).success
+            assert (await storage.refresh()).success
+
+            after = await storage.search(query="kestrel lantern", limit=10, authority=bob)
+            assert after.success is True
+            assert sorted(str(o.path) for o in after.rows) == ["/shared/in.txt", "/shared/z_after.txt"]
+            assert after.lexical_stats is None
+
+            # 3. Full rebuild clears prior drift; copy(replace=True) + move to hidden /vault never returns the canary.
+            assert (
+                await storage.write(
+                    entries=[
+                        Entry(path=Path("/shared/copy_victim.txt"), content="kestrel pg_secret_canary unique\n"),
+                        Entry(path=Path("/vault/replacer.txt"), content="plain replacement text\n"),
+                    ],
+                    authority=SYSTEM,
+                )
+            ).success
+            assert (await storage.rebuild()).success
+            tables = storage._host.tables
+            async with storage._host.engine.connect() as conn:
+                assert (await conn.execute(select(tables.lex_drift))).all() == []
+            assert (
+                await storage.copy(
+                    operations=[ResolvedPair(Path("/vault/replacer.txt"), Path("/shared/copy_victim.txt"))],
+                    replace=True,
+                    authority=SYSTEM,
+                )
+            ).success
+            assert (
+                await storage.move(
+                    operations=[ResolvedPair(Path("/shared/copy_victim.txt"), Path("/vault/copy_hidden.txt"))],
+                    authority=SYSTEM,
+                )
+            ).success
+            leak_check = await storage.search(query="pg_secret_canary", authority=bob)
+            assert leak_check.success is True
+            assert leak_check.legs is not None and leak_check.legs["lexical"]["hits"] == 0
+            assert "/vault/copy_hidden.txt" not in [str(o.path) for o in leak_check.rows]
+            assert leak_check.lexical_stats is None

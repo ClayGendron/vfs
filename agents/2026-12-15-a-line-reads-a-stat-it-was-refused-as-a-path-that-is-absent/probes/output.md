@@ -1,6 +1,6 @@
 # What a line does with a refused `stat`
 
-The output of [the probe](what_a_line_does_with_a_refused_stat.py), run on 2026-12-15 on `dev` at `c279eb26`, on a SQLite file system in memory. The file `/work/f.txt` exists in every case.
+The output of [the probe](what_a_line_does_with_a_refused_stat.py), run on 2026-12-21 on `a-tool-is-a-file-a-grant-names-and-exec-runs` at `6d7d7138`, on a SQLite file system in memory. The file `/work/f.txt` exists in every case.
 
 ```text
 a line entered with no hop left, so each `stat`, `ls` and `glob` it asks is refused:
@@ -26,37 +26,4 @@ a refusal of each kind stood in for the answer of `stat`:
   vfs.permission_denied, [ -f /work/f.txt ]; echo $?: status 0, out '1\n', err '', []
   vfs.permission_denied, [ -e /work/f.txt ] || echo first-run: status 0, out 'first-run\n', err '', []
   vfs.permission_denied, ls /work/f.txt: status 2, out '', err "ls: cannot access '/work/f.txt': No such file or directory\n", []
-Exception during reset or similar
-Traceback (most recent call last):
-  File "/home/user/vfs/.venv/lib/python3.13/site-packages/sqlalchemy/pool/base.py", line 986, in _finalize_fairy
-    fairy._reset(
-    ~~~~~~~~~~~~^
-        pool,
-        ^^^^^
-    ...<2 lines>...
-        asyncio_safe=can_manipulate_connection,
-        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    )
-    ^
-  File "/home/user/vfs/.venv/lib/python3.13/site-packages/sqlalchemy/pool/base.py", line 1441, in _reset
-    pool._dialect.do_rollback(self)
-    ~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
-  File "/home/user/vfs/.venv/lib/python3.13/site-packages/sqlalchemy/engine/default.py", line 712, in do_rollback
-    dbapi_connection.rollback()
-    ~~~~~~~~~~~~~~~~~~~~~~~~~^^
-  File "/home/user/vfs/.venv/lib/python3.13/site-packages/sqlalchemy/dialects/sqlite/aiosqlite.py", line 338, in rollback
-    self.await_(self._connection.rollback())
-    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/user/vfs/.venv/lib/python3.13/site-packages/sqlalchemy/util/_concurrency_py3k.py", line 132, in await_only
-    return current.parent.switch(awaitable)  # type: ignore[no-any-return,attr-defined] # noqa: E501
-           ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^
-  File "/home/user/vfs/.venv/lib/python3.13/site-packages/sqlalchemy/util/_concurrency_py3k.py", line 196, in greenlet_spawn
-    value = await result
-            ^^^^^^^^^^^^
-  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 197, in rollback
-    await self._execute(self._conn.rollback)
-  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 160, in _execute
-    return await future
-           ^^^^^^^^^^^^
-asyncio.exceptions.CancelledError
 ```

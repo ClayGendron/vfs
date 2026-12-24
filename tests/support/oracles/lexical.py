@@ -315,6 +315,18 @@ def decode_summary(blob: bytes) -> tuple[list[int], list[float]]:
     return firsts, maxes
 
 
+def _overlaps_intervals(intervals: Sequence[tuple[int, int]], lo: int, hi: int | None) -> bool:
+    for start, end in intervals:
+        if end < lo:
+            continue
+        return hi is None or start <= hi
+    return False
+
+
+def _in_intervals(intervals: Sequence[tuple[int, int]], doc_id: int) -> bool:
+    return any(lo <= doc_id <= hi for lo, hi in intervals)
+
+
 def competing_blocks(
     first_ids: Sequence[int],
     max_weights: Sequence[float],
@@ -322,18 +334,26 @@ def competing_blocks(
     scores: Sequence[float],
     theta: float,
     rest: float = 0.0,
+    *,
+    visible_intervals: Sequence[tuple[int, int]] | None = None,
 ) -> list[int]:
     """A block competes when its max (+ rest) clears theta alone, or lifted by its best candidate."""
+    if visible_intervals is not None and not visible_intervals:
+        return []
     best = [float("-inf")] * len(first_ids)
     for candidate, score in zip(candidates, scores, strict=True):
         index = bisect_right(first_ids, candidate) - 1
         if index >= 0:
             best[index] = max(best[index], score)
-    return [
-        block
-        for block, (maximum, lift) in enumerate(zip(max_weights, best, strict=True))
-        if maximum + rest >= theta or lift + maximum + rest >= theta
-    ]
+    out: list[int] = []
+    for block, (maximum, lift) in enumerate(zip(max_weights, best, strict=True)):
+        if visible_intervals is not None:
+            hi = first_ids[block + 1] - 1 if block + 1 < len(first_ids) else None
+            if not _overlaps_intervals(visible_intervals, first_ids[block], hi):
+                continue
+        if maximum + rest >= theta or lift + maximum + rest >= theta:
+            out.append(block)
+    return out
 
 
 def select_blocks(
@@ -341,15 +361,21 @@ def select_blocks(
     candidates: Sequence[int],
     scores: Sequence[float],
     theta: float,
+    *,
+    visible_intervals: Sequence[tuple[int, int]] | None = None,
 ) -> list[list[int]]:
     """Per-query selection: terms in descending maximum, each with the later terms' maxima as ``rest``."""
+    if visible_intervals is not None and not visible_intervals:
+        return [[] for _ in summaries]
     maxima = [max(max_weights, default=0.0) for _first_ids, max_weights in summaries]
     order = sorted(range(len(summaries)), key=lambda term: -maxima[term])
     selected: list[list[int]] = [[] for _ in summaries]
     for position, term in enumerate(order):
         rest = sum(maxima[later] for later in order[position + 1 :])
         first_ids, max_weights = summaries[term]
-        selected[term] = competing_blocks(first_ids, max_weights, candidates, scores, theta, rest)
+        selected[term] = competing_blocks(
+            first_ids, max_weights, candidates, scores, theta, rest, visible_intervals=visible_intervals
+        )
     return selected
 
 
@@ -365,6 +391,7 @@ def pure_score_blocks(
     k: int,
     *,
     candidates: Sequence[int] | None = None,
+    visible_intervals: Sequence[tuple[int, int]] | None = None,
 ) -> list[tuple[int, float]]:
     """BM25 top-``k`` as ``(chunk_id, score)``, ``score DESC, chunk_id ASC``.
 
@@ -373,9 +400,9 @@ def pure_score_blocks(
     block order, then posting order) so the float sums are identical.
     ``candidates``, when given, restricts the ranking to those ids.
     """
-    if not blocks or k <= 0:
+    if not blocks or k <= 0 or (visible_intervals is not None and not visible_intervals):
         return []
-    bound = [max(b.bound for b in blocks if b.term == term) for term in range(len(idfs))]
+    bound = [max((b.bound for b in blocks if b.term == term), default=0.0) for term in range(len(idfs))]
     ordered = sorted(blocks, key=lambda b: (-bound[b.term], b.term))
     allowed = None if candidates is None else set(candidates)
     scores: dict[int, float] = {}
@@ -385,6 +412,8 @@ def pure_score_blocks(
         pairs = zip(ids, decode_varints(block.tfs), decode_varints(block.dls), strict=True)
         for doc_id, tf, dl in pairs:
             if allowed is not None and doc_id not in allowed:
+                continue
+            if visible_intervals is not None and not _in_intervals(visible_intervals, doc_id):
                 continue
             scores[doc_id] = scores.get(doc_id, 0.0) + term_weight(tf, dl, avg_dl, term_idf)
     ranked = sorted(scores.items(), key=lambda item: (-item[1], item[0]))

@@ -54,8 +54,8 @@ async def test_a_developer_verb_is_not_found_and_kept_as_unrecognized(monkeypatc
 
 async def test_every_name_of_the_never_table_keeps_one_fact() -> None:
     fs = AsyncVirtualFileSystem()
-    result = await fs.cli("git log; git status; python3 -c 1", authority=ADA)
+    result = await fs.cli("git log; git status; sudo -c 1", authority=ADA)
     assert [e.message for e in result.errors] == [
         f"Unrecognized verb: git: {host_module.UNKNOWN_PROGRAMS['git']}",
-        f"Unrecognized verb: python3: {host_module.UNKNOWN_PROGRAMS['python3']}",
+        f"Unrecognized verb: sudo: {host_module.UNKNOWN_PROGRAMS['sudo']}",
     ]

@@ -126,6 +126,7 @@ from vfs.storage.backends.database.descent import (
 from vfs.storage.backends.database.dialects import StaleSnapshot, chunked
 from vfs.storage.backends.database.edges import insert_fs_rows, rehome_fs_rows
 from vfs.storage.backends.database.labels import inflight_marks, label_of, labels_for, posture_rows, watch_postures
+from vfs.storage.backends.database.lexical import record_stale, record_trashed_beneath
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.rights import denied, unauthenticated_at
 from vfs.storage.backends.database.seams import seam
@@ -292,11 +293,11 @@ async def delete_rows(
     refusal = await _hold_covered(session, entry, profile, parameter_budget, membership_budget, list(held.values()))
     if refusal is not None:
         return refused("delete", refusal)
-    refusal = await tombstone_roots(session, entry, profile, parameter_budget, membership_budget, claims, now)
+    refusal = await tombstone_roots(session, tables, profile, parameter_budget, membership_budget, claims, now)
     if refusal is not None:
         return refused("delete", refusal)
     directories = [row for row in claims if row["kind"] == "directory"]
-    await _tombstone_descendants(session, entry, profile, membership_budget, directories, now)
+    await _tombstone_descendants(session, tables, profile, membership_budget, directories, now)
     if cascade:
         await left_nothing_live(
             session, entry, profile, parameter_budget, [row["path"] for row in directories], "delete's stamp"
@@ -856,7 +857,7 @@ async def purge_slice(
 
 async def tombstone_roots(
     session: AsyncSession,
-    entry: Table,
+    tables: VFSTables,
     profile: DialectProfile,
     parameter_budget: int,
     membership_budget: int,
@@ -877,8 +878,13 @@ async def tombstone_roots(
     Demoted, it is served scan-side immediately — the trash view
     included — and a restore finds ``chunked & ~encoded``,
     already pending re-coverage. A directory has nothing to re-cover and
-    keeps the flag true.
+    keeps the flag true. Every other row is recorded stale for the
+    lexical index where it was deleted
+    (:func:`~vfs.storage.backends.database.lexical.record_stale`), so a
+    search cuts its base numbers there: the delete verb's roots and the
+    file a replacing move lands on pass here alike.
     """
+    entry = tables.entry
     claims = [Claim(row["entry_id"], row["version"]) for row in rows]
     assign = {
         "deleted_at": now,
@@ -889,9 +895,13 @@ async def tombstone_roots(
     }
     miss = "a rival write moved an entry past the delete's snapshot"
     side = tombstone_side(entry, trashed=False)
-    return await claim_rows(
+    refusal = await claim_rows(
         session, entry, profile, parameter_budget, membership_budget, claims, side=side, assign=assign, miss=miss
     )
+    if refusal is None:
+        stale = [(row["entry_id"], row["path"]) for row in rows if row["kind"] != "directory"]
+        await record_stale(session, tables, profile, membership_budget, stale)
+    return refusal
 
 
 async def posture_below_open(session: AsyncSession, tables: VFSTables, *, kept: KeptApart = NOTHING_KEPT) -> bool:
@@ -1196,7 +1206,7 @@ async def _rewire_restored(
         await rehome_fs_rows(session, tables.edges, profile, [(moved.parent_id, moved.row["entry_id"])])
         beneath = ((brought.entry_id, brought.old_path, brought.new_path) for brought in moved.descendants)
         moves = [(moved.row["entry_id"], moved.row["path"], str(moved.dest)), *beneath]
-        await move_postings(session, tables.segments, profile, membership_budget, moves)
+        await move_postings(session, tables, profile, membership_budget, moves)
     in_place = [c for c in claims if c.in_place]
     repointed = [(c.row["entry_id"], c.parent_id) for c in in_place if c.row["parent_id"] != c.parent_id]
     if repointed:
@@ -1261,7 +1271,7 @@ async def _hold_covered(
 
 async def _tombstone_descendants(
     session: AsyncSession,
-    entry: Table,
+    tables: VFSTables,
     profile: DialectProfile,
     membership_budget: int,
     roots: Sequence[RowMapping],
@@ -1275,10 +1285,13 @@ async def _tombstone_descendants(
     a child a rival landed after the snapshot rides with its parent; a
     rival landing afterwards finds its parent tombstoned at its own
     bump guard and redrives into a refusal. The rows it stamps are judged
-    after it, by the gate's subtree judgment run again over the roots.
+    after it, by the gate's subtree judgment run again over the roots,
+    and recorded stale for the lexical index where they were deleted
+    (:func:`~vfs.storage.backends.database.lexical.record_trashed_beneath`).
     """
     if not roots:
         return
+    entry = tables.entry
     stmt = (
         update(entry)
         .where(bound_descendants(entry.c.path, profile), tombstone_side(entry, trashed=False))
@@ -1292,6 +1305,8 @@ async def _tombstone_descendants(
     params = [{**descendant_binds(row["path"], profile), "b_root": row["entry_id"]} for row in roots]
     for chunk in chunked(params, membership_budget):
         await session.execute(stmt, chunk)
+    root_ids = [row["entry_id"] for row in roots]
+    await record_trashed_beneath(session, tables, profile, membership_budget, root_ids, now)
 
 
 def _encoded_once_deleted(entry: Table) -> ColumnElement[bool]:

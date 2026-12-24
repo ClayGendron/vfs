@@ -39,6 +39,7 @@ from vfs.models.rows import LIVE_CHILDREN_INDEX, LIVE_NAME_INDEX, build_vfs_tabl
 from vfs.paths import Path
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
+from vfs.storage.backends.database import lexical as lexical_module
 from vfs.storage.backends.database import rights as rights_module
 from vfs.storage.backends.database.caller_rights import view_for
 from vfs.storage.backends.database.dialects import POSTGRESQL, SQLITE
@@ -426,6 +427,54 @@ async def test_every_read_verb_answers_the_same_reading_grants_as_sent_them(
         await same("two owners changed")
 
 
+@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+async def test_a_search_scores_the_same_restating_a_seal_a_session_folder_and_a_posture_in_flight_as_sent_them(
+    env_var: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards the lexical read of a caller whose statement restates its spans from the grants.
+
+    ann searches the index's base epoch through no session and through one of her own, with ``/tmp`` sealed,
+    then with a posture change on ``/open`` held before its labels are rewritten, then with one file of the
+    epoch rewritten after it was built, and once the labels are rewritten. At each step her ranked rows and
+    their scores, under the whole index's statistics, are the ones the same search sent her pieces answers,
+    and the first answer came from the statement that restates her spans.
+    """
+    async with _engine_leg(env_var) as storage:
+        storage.keep_session_folders()
+        folder = "/tmp/ann/s1"
+        files = [f"/docs/d{n:02d}/f.txt" for n in range(12)] + ["/open/o1.txt", "/open/sub/o2.txt"]
+        files += ["/tmp0/z.txt", "/tmp/bob/s9/y.txt", f"{folder}/t.txt", f"{folder}/deep/u.txt", "/tmp/ann/s2/x.txt"]
+        await _write(storage, files)
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        for n in range(10):
+            await _grant(storage, "ann", f"/docs/d{n:02d}", "read")
+        await _grant(storage, "ann", "/tmp/ann", "read")
+        await _grant(storage, "ann", "/open/sub", "list")
+        assert (await storage.rebuild()).success is True
+        ann = Authority.of(Principal("ann"))
+
+        async def same(step: str) -> None:
+            for who in (ann, ann.in_session(folder)):
+                with _sent(storage) as read_through:
+                    reading = await _ranked(storage, who)
+                assert any("AS restated" in sql for sql, _ in read_through), (step, who.session_folder)
+                with monkeypatch.context() as patched, _sent(storage) as bound:
+                    patched.setattr(rights_module, "SENT_RANGES", 1_000_000)
+                    pieces = await _ranked(storage, who)
+                assert not any("AS restated" in sql for sql, _ in bound), step
+                assert reading == pieces, (step, who.session_folder)
+
+        await same("at rest")
+        await _hold_posture(storage, "/open", "read")
+        await same("a posture in flight")
+        rewritten = Entry(path=Path("/docs/d01/f.txt"), content="needle needle rewritten")
+        assert (await storage.write(entries=[rewritten], authority=SYSTEM)).success is True
+        assert (await storage.refresh()).success is True
+        await same("a file of the epoch rewritten")
+        await _finish_relabels(storage)
+        await same("the labels rewritten")
+
+
 # ---------------------------------------------------------------------------
 # What a reading call is sent, and what the engine does for it
 # ---------------------------------------------------------------------------
@@ -531,7 +580,9 @@ async def test_sqlite_is_sent_a_callers_pieces_and_reads_no_grant_outside_the_re
                 await _read_verbs(storage, who)
             texts[caller] = [sql for sql, _ in seen]
             assert [sql for sql in texts[caller] if "vfs_principal_closure" in sql] == [], caller
-            assert [sql for sql in texts[caller] if "vfs_grants" in sql and "vfs_entries" in sql] == [], caller
+            # The reach reads everyone's posture rows beside the entries, and never one of the caller's rows.
+            beside = [params for sql, params in seen if "vfs_grants" in sql and "vfs_entries" in sql]
+            assert all(caller not in repr(params) for params in beside), caller
             assert sum("json_each" in sql for sql in texts[caller]) >= 2, caller
             for rung in READ_RUNGS:
                 async with _viewed(storage, who, rung) as (_, view):
@@ -857,6 +908,59 @@ def test_a_range_engine_reads_the_grants_of_one_named_caller_of_many_ranges_and_
     filtered = select(TABLES.entry.c.path).where(row_filter[0]).compile(dialect=postgresql.dialect())
     assert "vfs_principal_closure" in str(filtered) and len(filtered.params) == row_filter[1]
     assert set(filtered.params.values()) == {2, "ann"}
+
+
+def test_a_reading_callers_lexical_statement_seeks_the_spans_it_restates_and_is_sent_none_of_them() -> None:
+    """Guards the lexical read of a caller whose grants its statement reads: what it seeks, and what rides in.
+
+    The rows' covers and what a relabel in flight widens, less the sealed region, and then a folder joined
+    inside it, are one multirange of the type the mount's schema holds, restated once exactly, each path sought
+    at its own entry and each range at its first and its last; and once as hulls, each sought at the stale rows
+    inside it, however many deltas are live. None of
+    ann's prefixes is sent, an entry is read only where a stale row names it, and her own files are read beside
+    the spans and never twice. A caller sent its pieces reads no grant and restates nothing.
+    """
+    many = [GrantRow("ann", f"/docs/d{n:02d}", "read") for n in range(SENT_RANGES + 1)]
+    opened = [GrantRow(EVERYONE_NAME, "/", "none"), GrantRow(EVERYONE_NAME, "/open", "read")]
+    in_session = _view_of(
+        [*many, *opened], pending=("/open",), restated=lambda rights: rights.sealed_at("/tmp").through("/tmp/ann/s1")
+    )
+    read = in_session.grants_read
+    assert read is not None and read.widened.points and read.sealed.points and read.joined.points
+    mount = build_vfs_tables(schema="mount")
+    in_mount = Visibility(in_session.resolution, "read", mount, POSTGRESQL, 900, 900, owner="ann")
+    for tables, view, owner in ((TABLES, in_session, ""), (mount, in_mount, "mount.")):
+        compiled = lexical_module._reach_stmt(tables, POSTGRESQL, (1,), view).compile(dialect=postgresql.dialect())
+        text, values = str(compiled), list(compiled.params.values())
+        # Twice, hulls and exact pieces: the empty multirange a caller of no rows starts from, then the three.
+        assert text.count(f"{owner}vfs_path_multirange(") == 8
+        assert "AS restated(r))" in text and "AS exact(r))" in text
+        # The stale rows sought from the hulls; the base's numbers from the exact pieces, a path or a range.
+        assert text.count("FROM spans JOIN LATERAL") == 1 and text.count(f"FROM {owner}vfs_lex_drift") == 1
+        assert "lower(exact.r) = upper(exact.r)) AS exact_points JOIN LATERAL" in text
+        assert "lower(exact.r) != upper(exact.r)) AS exact_ranged JOIN LATERAL" in text
+        assert (
+            text.count(f") - {owner}vfs_path_multirange(") == 2 and text.count(f") + {owner}vfs_path_multirange(") == 4
+        )
+        assert text.count("lower_inc(spans.r)") == 1 and text.count("upper_inc(spans.r)") == 1
+        assert text.count("lower_inc(exact_ranged.r)") == 2 and text.count("upper_inc(exact_ranged.r)") == 2
+        assert f"FROM {owner}vfs_principal_closure" in text
+        assert not any("/docs/d" in str(value) for value in values), values
+        assert "/tmp/ann/s1/" in values and "/open/" in values and "/tmp/" in values
+        on_stale = f"WHERE {owner}vfs_entries.entry_id = read_stale.stale_id"
+        assert text.count(f"FROM {owner}vfs_entries") == 1 and text.count(on_stale) == 1
+        beside = lexical_module._beside_spans_stmt(tables, POSTGRESQL, (1,), view, Pieces((), ()))
+        assert beside is not None
+        owned = beside.compile(dialect=postgresql.dialect())
+        assert f"FROM {owner}vfs_principal_closure" in str(owned) and "owner_id" in str(owned)
+        assert not any("/docs/d" in str(value) for value in owned.params.values())
+        # With a delta live, the spans are sought no more: the stale rows lead to the delta's numbers.
+        delta = lexical_module._reach_stmt(tables, POSTGRESQL, (1, 2), view).compile(dialect=postgresql.dialect())
+        assert str(delta).count("FROM spans JOIN LATERAL") == 1 and str(delta).count(f"FROM {owner}vfs_lex_drift") == 1
+    sent = _view_of(many[:-1])
+    assert sent.grants_read is None
+    text = str(lexical_module._reach_stmt(TABLES, POSTGRESQL, (1,), sent).compile(dialect=postgresql.dialect()))
+    assert "restated" not in text and "vfs_principal_closure" not in text
 
 
 async def test_a_statement_that_reads_the_grants_is_told_of_the_callers_home() -> None:
@@ -1206,6 +1310,13 @@ async def _moved(storage: DatabaseStorage, source: str, target: str) -> Any:
 
 async def _destroyed(storage: DatabaseStorage, path: str) -> Any:
     return await storage.destroy(path=Path(path), authority=SYSTEM)
+
+
+async def _ranked(storage: DatabaseStorage, who: Authority) -> list[tuple[str, float]]:
+    """What a lexical search of the shared word ranks for *who*: each path with its score."""
+    ranked = await storage.search(query="needle", limit=50, authority=who)
+    assert ranked.success is True and ranked.rows, ranked.errors
+    return [(str(row.path), round(float(row.score or 0), 9)) for row in ranked.rows]
 
 
 async def _answers(storage: DatabaseStorage, who: Authority) -> dict[str, object]:

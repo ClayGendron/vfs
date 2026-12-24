@@ -157,6 +157,7 @@ class ErrorKind(StrEnum):
     backend_unavailable = "vfs.unavailable.backend"  # ENOTCONN / ESHUTDOWN: the mount's transport is down
     schema_mismatch = "vfs.unavailable.schema"  # EIO: the database was provisioned by an incompatible schema
     integrity = "vfs.unavailable.integrity"  # EIO: a stored body fails its recorded hash; overwrite it, do not retry
+    program_unavailable = "vfs.unavailable.program"  # EIO: a program's files are not on this host; do not retry
     in_doubt = "vfs.unavailable.in_doubt"  # EIO: the commit did not answer; the change may or may not have landed
     timeout = "vfs.timeout"  # ETIMEDOUT: the deadline passed before the work finished
     cancelled = "vfs.cancelled"  # ECANCELED / EINTR: the work was cancelled or interrupted
@@ -377,6 +378,13 @@ KIND_CONTRACTS: dict[ErrorKind, KindContract] = {
         "The stored body is damaged; do not retry. Overwrite the file from a trusted copy, "
         "or read it with verify=False to salvage what is stored.",
         "the entry whose body failed its check",
+    ),
+    ErrorKind.program_unavailable: KindContract(
+        "Program unavailable",
+        RetryClass.never,
+        "The application's program store lacks this program's files, so a retry will fail until its host "
+        "restores them.",
+        "the entry of the program whose files are missing",
     ),
     ErrorKind.in_doubt: KindContract(
         "Outcome unknown",

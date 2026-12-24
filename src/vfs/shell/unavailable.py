@@ -2,17 +2,13 @@
 
 Each name answers 127, as bash answers a command it cannot find, and the line prints
 ``command not found;`` and a short hint: what does the work here, or why the program has no
-place inside a line. A name with no hint of its own says it is not a program in this shell, so
-it reads apart from a typo. A name that is later served leaves this table in the change that
-serves it.
+place inside a line. A name that is later served leaves this table in the change that serves
+it. A program some hosts serve has no hint: where it is not served it is a name like any other.
 """
 
 from __future__ import annotations
 
 from typing import Final
-
-NOT_A_PROGRAM: Final = "not a program in this shell"
-"""The hint of a name for which no program here does the work."""
 
 _BUILD: Final = "host build and package tools are unavailable inside this shell"
 _HOST: Final = "this program needs the host environment"
@@ -20,27 +16,6 @@ _NETWORK: Final = "this shell has no access to host networking or remote process
 _PROCESSES: Final = "this shell cannot inspect or control host processes"
 _RIGHTS: Final = "a line runs with its caller's rights; grant and revoke manage access to paths"
 _SYSTEM: Final = "host system and terminal information is unavailable inside this shell"
-_LINKS: Final = "vfs keeps no links: a path names its file, and cp copies one"
-
-_HINTS: Final[dict[str, str]] = {
-    "awk": "use cut, sed, or a while read loop",
-    "rg": "use grep -r, which searches a tree through the index",
-    "rev": NOT_A_PROGRAM,
-    "comm": NOT_A_PROGRAM,
-    "paste": NOT_A_PROGRAM,
-    "column": NOT_A_PROGRAM,
-    "readlink": _LINKS,
-    "realpath": _LINKS,
-    "ln": _LINKS,
-    "du": "wc -c counts the bytes of a file",
-    "df": _SYSTEM,
-    "yes": "use a while loop that echoes",
-    "md5sum": NOT_A_PROGRAM,
-    "sha256sum": NOT_A_PROGRAM,
-    "base64": NOT_A_PROGRAM,
-    "less": "use head or tail",
-    "scrub": "storage maintenance is unavailable inside a shell line",
-}
 
 DEVELOPER_VERBS: Final = (
     "destroy",
@@ -93,7 +68,7 @@ UNAVAILABLE_PROGRAMS: Final[dict[str, str]] = {
             ),
             _SYSTEM,
         ),
-        **_HINTS,
+        "scrub": "storage maintenance is unavailable inside a shell line",
         **{verb: f"{verb} is a developer's verb, left off the tools a line is given" for verb in DEVELOPER_VERBS},
     }.items()
 }
@@ -103,9 +78,6 @@ one ``unrecognized`` warning naming the program."""
 UNKNOWN_PROGRAMS: Final[dict[str, str]] = {
     "git": "command not found; vfs keeps versions itself: stat shows a version, /trash holds deleted files",
     "sudo": "command not found; a line runs with its caller's rights and no others",
-    "python3": "command not found; vfs runs no interpreter inside a line",
-    "python": "command not found; vfs runs no interpreter inside a line",
-    "perl": "command not found; sed -i edits a file in place",
     **UNAVAILABLE_PROGRAMS,
 }
 """All names vfs refuses as not found (status 127), with their hints."""

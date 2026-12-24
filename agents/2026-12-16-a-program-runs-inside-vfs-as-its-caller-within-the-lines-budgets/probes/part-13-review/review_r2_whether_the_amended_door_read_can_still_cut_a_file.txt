@@ -1,0 +1,37 @@
+== A. exactly 8 MiB and 8 MiB + 1, no length
+eight
+   /w/eight.txt: size=8388608 range=(0,8388608) vid=True content_chars=8388608 content_bytes=8388608 source=text keys_has_data=False
+   errors=[]
+eight+1
+   errors=[('door.truncated', '/w/eight1.txt')]
+== B. two-byte characters
+2 MB whole
+   /w/e2.txt: size=2000000 range=(0,2000000) vid=True content_chars=1000000 content_bytes=2000000 source=text keys_has_data=False
+   errors=[]
+10 MB, no length
+   errors=[('door.truncated', '/w/e10.txt')]
+10 MB, length 1,000,001 (odd)
+   /w/e10.txt: size=10000000 range=(0,1000002) vid=False content_chars=500001 content_bytes=1000002 source=text keys_has_data=False
+   errors=[]
+10 MB, start 1 length 1,000 (mid-character)
+   /w/e10.txt: size=10000000 range=(0,1002) vid=False content_chars=501 content_bytes=1002 source=text keys_has_data=False
+   errors=[]
+== C. bytes bodies
+small.bin default columns
+   errors=[('vfs.unavailable', '/w/small.bin'), ('door.truncated', '/w/small.bin')]
+small.bin columns content
+   errors=[('door.truncated', '/w/small.bin')]
+big.bin default columns
+   errors=[('vfs.unavailable', '/w/big.bin'), ('door.truncated', '/w/big.bin')]
+== D. a batch whose first path is over the bound
+[eight1, one]
+   errors=[('vfs.budget_exhausted.truncated', None), ('door.truncated', '/w/eight1.txt')]
+[one, eight1]
+   /w/one.txt: size=4 range=(0,4) vid=True content_chars=4 content_bytes=4 source=text keys_has_data=False
+   errors=[('vfs.budget_exhausted.truncated', None)]
+== E. a vid from stat, or from an earlier whole read, beside a named part
+   stat vid + named part: write success=True size after=1000005 (was 10000000)
+   earlier whole read's vid + named part: write success=True size after=1000 (was 2000000)
+== F. edit of a file over the bound
+   edit eight+1 (no unique match expected): success=False errors=[('vfs.invalid', 'Invalid: Found 2097152 matches. Provide more context in old_string to identify a')]
+   edit that shrinks an 8 MiB + 1 file to 8 MiB: success=True errors=[] size after=8388608

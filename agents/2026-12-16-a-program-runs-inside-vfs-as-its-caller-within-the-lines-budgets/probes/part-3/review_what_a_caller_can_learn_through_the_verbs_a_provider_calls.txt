@@ -1,0 +1,53 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+== 1. a path beneath a file or directory the caller cannot see, against one beneath nothing
+ann    /private/hidden.txt/x      read: vfs.not_found data={'vfs.target': '/private/hidden.txt/x'}   stat: vfs.not_found data={'vfs.target': '/priv ls: vfs.not_found data={'vfs.target': '/priv
+ann    /private/none.txt/x        read: vfs.not_found data={'vfs.target': '/private/none.txt/x'}     stat: vfs.not_found data={'vfs.target': '/priv ls: vfs.not_found data={'vfs.target': '/priv
+ann    /private/hdir/x            read: vfs.not_found data={'vfs.target': '/private/hdir/x'}         stat: vfs.not_found data={'vfs.target': '/priv ls: vfs.not_found data={'vfs.target': '/priv
+ann    /private/nodir/x           read: vfs.not_found data={'vfs.target': '/private/nodir/x'}        stat: vfs.not_found data={'vfs.target': '/priv ls: vfs.not_found data={'vfs.target': '/priv
+ann    /private/listed.txt/x      read: vfs.wrong_kind data={'kind': 'file', 'vfs.target': '/private stat: vfs.wrong_kind data={'kind': 'file', 'vf ls: vfs.wrong_kind data={'kind': 'file', 'vf
+ann    /private/hdir              read: vfs.not_found data=None                                      stat: vfs.not_found data=None                  ls: vfs.not_found data=None
+ann    /private/hdir/inner.txt    read: vfs.not_found data={'vfs.target': '/private/hdir/inner.txt'} stat: vfs.not_found data={'vfs.target': '/priv ls: vfs.not_found data={'vfs.target': '/priv
+carol  /private/hidden.txt/x      read: vfs.not_found data={'vfs.target': '/private/hidden.txt/x'}   stat: vfs.not_found data={'vfs.target': '/priv ls: vfs.not_found data={'vfs.target': '/priv
+carol  /private/none.txt/x        read: vfs.not_found data={'vfs.target': '/private/none.txt/x'}     stat: vfs.not_found data={'vfs.target': '/priv ls: vfs.not_found data={'vfs.target': '/priv
+carol  /private/hdir/x            read: vfs.not_found data={'vfs.target': '/private/hdir/x'}         stat: vfs.not_found data={'vfs.target': '/priv ls: vfs.not_found data={'vfs.target': '/priv
+carol  /private/nodir/x           read: vfs.not_found data={'vfs.target': '/private/nodir/x'}        stat: vfs.not_found data={'vfs.target': '/priv ls: vfs.not_found data={'vfs.target': '/priv
+carol  /private/listed.txt/x      read: vfs.not_found data={'vfs.target': '/private/listed.txt/x'}   stat: vfs.not_found data={'vfs.target': '/priv ls: vfs.not_found data={'vfs.target': '/priv
+carol  /private/hdir              read: vfs.not_found data={'vfs.target': '/private/hdir'}           stat: vfs.not_found data={'vfs.target': '/priv ls: vfs.not_found data={'vfs.target': '/priv
+carol  /private/hdir/inner.txt    read: vfs.not_found data={'vfs.target': '/private/hdir/inner.txt'} stat: vfs.not_found data={'vfs.target': '/priv ls: vfs.not_found data={'vfs.target': '/priv
+
+== 2. a listing of a directory whose children are mostly hidden: pages, and what next_after names
+pages 1 names ['/work/mixed/a.txt', '/work/mixed/z.txt'] cursors [None]
+after a hidden child: ok rows=1 ['/work/mixed/z.txt']
+after an absent child: ok rows=1
+
+== 3. the trash view and the reserved names, as ann and carol
+ann    /trash                     read: vfs.wrong_kind data={'kind': 'directory'}          ls: ok rows=0                      []
+ann    /trash/private             read: vfs.not_found data=None                            ls: vfs.not_found data=None        []
+ann    /trash/private/gone.txt    read: vfs.not_found data={'vfs.target': '/trash/private/ ls: vfs.not_found data={'vfs.targe []
+ann    /dev/stdout                read: vfs.invalid data=None                              ls: ok rows=1                      ['/dev/stdout']
+ann    /dev/stderr                read: vfs.invalid data=None                              ls: ok rows=1                      ['/dev/stderr']
+ann    /mcp                       read: vfs.wrong_kind data=None                           ls: ok rows=0                      []
+ann    /bin                       read: vfs.wrong_kind data=None                           ls: ok rows=0                      []
+carol  /trash                     read: vfs.wrong_kind data={'kind': 'directory'}          ls: ok rows=0                      []
+carol  /trash/private             read: vfs.not_found data=None                            ls: vfs.not_found data=None        []
+carol  /trash/private/gone.txt    read: vfs.not_found data={'vfs.target': '/trash/private/ ls: vfs.not_found data={'vfs.targe []
+carol  /dev/stdout                read: vfs.invalid data=None                              ls: ok rows=1                      ['/dev/stdout']
+carol  /dev/stderr                read: vfs.invalid data=None                              ls: ok rows=1                      ['/dev/stderr']
+carol  /mcp                       read: vfs.wrong_kind data=None                           ls: ok rows=0                      []
+carol  /bin                       read: vfs.wrong_kind data=None                           ls: ok rows=0                      []
+
+== 4. statements a verb costs ann at a hidden path, a listed path and an absent path, on SQLite, warm
+read  /private/hidden.txt          5 statements  vfs.not_found data=None
+stat  /private/hidden.txt          5 statements  vfs.not_found data=None
+read  /private/none.txt            5 statements  vfs.not_found data=None
+stat  /private/none.txt            5 statements  vfs.not_found data=None
+read  /private/hdir/inner.txt      7 statements  vfs.not_found data={'vfs.targe
+stat  /private/hdir/inner.txt      7 statements  vfs.not_found data={'vfs.targe
+read  /private/nodir/inner.txt     5 statements  vfs.not_found data={'vfs.targe
+stat  /private/nodir/inner.txt     5 statements  vfs.not_found data={'vfs.targe
+
+== 5. a window held across a revoke
+first window as ann: ok rows=1 bytes 1048576
+revoke: True
+second window after the revoke: vfs.not_found data=None
+a provider built as decisions 10 and 12 say answers read_at inside the first window from memory, with no verb: the 1 MiB already fetched stays readable to the program until the handle closes or the window is dropped

@@ -1,0 +1,3 @@
+pending, no range: True [('vfs.unavailable', 'Unavailable: the binary awaits a rendering; run rebuild')] [{'source': 'bytes', 'render_status': 'pending', 'size_bytes': 1002, 'vid': '8d2369aed824b3a4e6e3'}]
+pending, range (0, 8 MiB): True [('vfs.unavailable', 'Unavailable: the binary awaits a rendering; run rebuild')] [{'source': 'bytes', 'render_status': 'pending', 'size_bytes': 1002, 'vid': '8d2369aed824b3a4e6e3'}]
+after rebuild, range (0, 8 MiB): True [('vfs.unsupported', 'Unsupported: no text rendering (unsupported)')] [{'source': 'bytes', 'render_status': 'unsupported', 'size_bytes': 1002, 'vid': '8d2369aed824b3a4e6e3'}]

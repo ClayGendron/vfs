@@ -1,0 +1,33 @@
+== A
+search limit=200 default columns True 200 [] peak 105485605 json 155301
+search limit=10 True 10 [] peak 86344122 json 8050
+grep lines default columns True 128 ['vfs.budget_exhausted.truncated'] peak 843893698 json 100302994
+grep lines max_count=10 True 200 [] peak 53820553 json 265858
+grep files True 200 [] peak 53052231 json 99258
+grep count True 200 [] peak 53056416 json 104058
+grep files columns content True 200 [] peak 53000359 json 27458
+grep files row keys <class 'vfs.models.entry.GrepHit'>
+grep lines columns content True 200 [] peak 86604081 json 54228458
+grep content row: len(content) 262140 vid 3551e162fdc0e683d565 size None
+== B
+stored 26214400
+search limit=10 n=100 True 10 [] peak 52834022 json 8050
+grep files n=100 True 100 [] peak 26760340 json 49658
+grep lines max_count=1 n=100 True 100 [] peak 26656904 json 59758
+stored 104857600
+search limit=10 n=400 True 10 [] peak 101323756 json 8050
+grep files n=400 True 400 [] peak 68329055 json 198458
+grep lines max_count=1 n=400 True 400 [] peak 68359876 json 238858
+edit 6 MB one replacement False 0 [('vfs.invalid', 'Invalid: Found 100000 matches. Provide more context in old_string to identify a unique mat')] peak 55355068 json 1134
+edit 20 MB one replacement True 1 [] peak 100067357 json 364
+edit 20 MB under edit_bytes 8 MiB False 0 [('vfs.invalid', 'Invalid: edited content exceeds 8388608-byte wire limit')] peak 60068328 json 235
+read 20 MB range (0, 8 MiB) under read_bytes True 1 [] peak 25280525 json 8389307
+read [20 MB, 6 MB] no range under read_bytes True 1 [('vfs.budget_exhausted.truncated', 'Truncated: batch read reached the 8388608-byte wire ceiling; read remaining paths in small')] peak 40108153 json 20000851
+read [6 MB, 20 MB] range (0, 8 MiB) under read_bytes True 1 [('vfs.budget_exhausted.truncated', 'Truncated: batch read reached the 8388608-byte wire ceiling; read remaining paths in small')] peak 18082872 json 6200956
+   /b/six.txt 6000000 0 6000000 6000000 4d1b03ee70918bf354f8
+== C
+stored 209715200
+search 1st True 10 peak 101687830
+search 2nd True 10 peak 101530715
+search 3rd other word True 10 peak 101530659
+grep files 800 True 800 peak 69578977

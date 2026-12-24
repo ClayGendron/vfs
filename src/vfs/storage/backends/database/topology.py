@@ -628,7 +628,7 @@ async def _apply_move(
     if occupant is not None and (
         error := await tombstone_roots(
             call.session,
-            call.entry,
+            call.tables,
             call.profile,
             call.parameter_budget,
             call.membership_budget,
@@ -845,7 +845,7 @@ async def _execute_move(
     # The moved root's fs mirror row re-sources by id.
     await repoint_fs_row(session, tables.edges, src_row["entry_id"], dest_parent_id)
     root_move = [(src_row["entry_id"], src_row["path"], str(dest))]
-    await move_postings(session, tables.segments, profile, call.membership_budget, root_move)
+    await move_postings(session, tables, profile, call.membership_budget, root_move)
     old, new = src_row["path"], str(dest)
     moved = await _rewrite_descendants(call, old, new, postures, own)
     if isinstance(moved, ResultError):
@@ -942,7 +942,7 @@ async def _rewrite_descendants(
         return refused
     await _apply_rewrites(session, tables.entry, rewrites, postures)
     moves = [(row["b_id"], row["b_old"], row["b_path"]) for row in rewrites]
-    await move_postings(session, tables.segments, profile, membership_budget, moves)
+    await move_postings(session, tables, profile, membership_budget, moves)
     return [row["b_id"] for row in rewrites]
 
 

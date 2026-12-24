@@ -24,8 +24,10 @@ from typing import TYPE_CHECKING, NamedTuple, TextIO
 from vfs.command_line import (
     CommandParser,
     StorageArgs,
+    add_python_image_option,
     add_storage_options,
     parse_principal_authority,
+    resolve_python_image,
     resolve_storage_args,
 )
 
@@ -95,11 +97,13 @@ class ServeOptions(NamedTuple):
         url: The database URL, never blank.
         storage: The storage options the store is opened with.
         transport: The options of the transport the line chose.
+        python_image: The file Python starts from, named and not yet read, or ``None``.
     """
 
     url: str
     storage: StorageArgs
     transport: StdioServeOptions | HttpServeOptions
+    python_image: str | None
 
 
 # ---------------------------------------------------------------------------
@@ -110,6 +114,7 @@ class ServeOptions(NamedTuple):
 def add_serve_options(parser: argparse.ArgumentParser) -> None:
     """Add the storage options and every serve option to *parser*."""
     add_storage_options(parser)
+    add_python_image_option(parser)
     parser.add_argument(
         "--transport", choices=("stdio", "http"), default="stdio", help="MCP transport (default: stdio)"
     )
@@ -165,7 +170,7 @@ def checked_serve_options(args: argparse.Namespace) -> ServeOptions:
     transport: str = args.transport
     tools = _parse_tools_spec(args.tools, transport=transport)
     chosen = _parse_stdio_serve_args(args, tools) if transport == "stdio" else _parse_http_serve_args(args, tools)
-    return ServeOptions(url=storage.url, storage=storage, transport=chosen)
+    return ServeOptions(url=storage.url, storage=storage, transport=chosen, python_image=resolve_python_image(args))
 
 
 # ---------------------------------------------------------------------------

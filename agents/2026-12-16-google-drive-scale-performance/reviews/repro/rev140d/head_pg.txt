@@ -1,0 +1,4 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+pg owned=1000 answer=10 trunc=[] stmts=13 received_rows=2038 received_reprbytes=153298 blocks=866 rows=2038 owner_stmt(blocks,rows)=[(380, 1004), (378, 1000)] max_placeholders~ 24
+pg owned=10000 answer=10 trunc=[] stmts=13 received_rows=11179 received_reprbytes=578669 blocks=6936 rows=11179 owner_stmt(blocks,rows)=[(3372, 1000), (3380, 10004)] max_placeholders~ 447
+pg owned=100000 answer=10 trunc=[] stmts=13 received_rows=102585 received_reprbytes=5024486 blocks=35455 rows=102588 owner_stmt(blocks,rows)=[(5883, 1000), (28553, 100004)] max_placeholders~ 4665

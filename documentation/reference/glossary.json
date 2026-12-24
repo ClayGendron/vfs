@@ -20,6 +20,11 @@
     "types": []
   },
   {
+    "term": "Compiled cache",
+    "summary": "The private folder, apart from the program store, where wasiverse keeps each program compiled to this machine's code.",
+    "types": []
+  },
+  {
     "term": "Connected server",
     "summary": "An external MCP server attached under /mcp/<name> by add_mcp, served from an immutable snapshot according to the caller's rung.",
     "types": []
@@ -47,6 +52,11 @@
   {
     "term": "Destroy",
     "summary": "To remove a deleted file or directory for good, which no call undoes.",
+    "types": []
+  },
+  {
+    "term": "Door",
+    "summary": "The way a program that vfs runs calls a verb directly, such as search, as its caller.",
     "types": []
   },
   {
@@ -128,6 +138,11 @@
     "term": "Policy",
     "summary": "A host async function that sees each matching step before it runs and allows it, denies it, or asks its caller.",
     "types": ["Policy", "Decision"]
+  },
+  {
+    "term": "Program store",
+    "summary": "The folder on a host that holds the files of its downloaded programs, filled when the application is built.",
+    "types": []
   },
   {
     "term": "Request key",
@@ -217,6 +232,11 @@
   {
     "term": "View",
     "summary": "A reserved root name (dev, mcp, proc, trash) answered directly by the kernel and stored in no storage.",
+    "types": []
+  },
+  {
+    "term": "Wasiverse word",
+    "summary": "A command word of a downloaded program, such as jq or awk, a file of /bin run in a sandbox as its caller.",
     "types": []
   }
 ]

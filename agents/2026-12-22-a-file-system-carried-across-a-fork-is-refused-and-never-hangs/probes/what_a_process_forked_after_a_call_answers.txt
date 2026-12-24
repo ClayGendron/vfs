@@ -1,0 +1,514 @@
+file|none|open|ls /bin | grep -c .
+threads at the fork: ['MainThread']
+  pools at the fork: [('EngineHost', 'idle records', 0, 'holding a connection', 0)]
+  child answered 0 '141\n' []
+  child ended with 0
+
+file|line|open|ls /bin | grep -c .
+  parent True; threads at the fork: ['MainThread', 'Thread-1 (_connection_worker_thread)', 'Thread-3 (_connection_worker_thread)', 'vfs-offload_0', 'vfs-shell_0']
+  pools at the fork: [('EngineHost', 'idle records', 2, 'holding a connection', 2), ('_StoreCore', 'idle records', 1, 'holding a connection', 0)]
+  child HUNG; threads [('MainThread', True), ('Thread-4 (_connection_worker_thread)', True)]
+Stack for <Task pending name='Task-36' coro=<AsyncVirtualFileSystem.cli() running at /home/user/vfs/src/vfs/call_log.py:1477> wait_for=<Future pending cb=[Task.task_wakeup()]>> (most recent call last):
+  File "/home/user/vfs/src/vfs/call_log.py", line 1477, in logged
+    answer = await method(self, *args, **kwargs)
+Stack for <Task pending name='Task-37' coro=<run_out_of_reach.<locals>.marked() running at /home/user/vfs/src/vfs/storage/backends/database/attempts.py:146> wait_for=<Future pending cb=[Task.task_wakeup()]> cb=[_wait.<locals>._on_completion() at /usr/local/lib/python3.13/asyncio/tasks.py:528]> (most recent call last):
+  File "/home/user/vfs/src/vfs/storage/backends/database/attempts.py", line 146, in marked
+    return await attempt()
+Stack for <Task pending name='Task-35' coro=<first() running at <string>:44> cb=[_run_until_complete_cb() at /usr/local/lib/python3.13/asyncio/base_events.py:181]> (most recent call last):
+  File "<string>", line 50, in <module>
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 196, in run
+    return runner.run(main)
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 119, in run
+    return self._loop.run_until_complete(task)
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 713, in run_until_complete
+    self.run_forever()
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 684, in run_forever
+    self._run_once()
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 2061, in _run_once
+    handle._run()
+  File "/usr/local/lib/python3.13/asyncio/events.py", line 89, in _run
+    self._context.run(self._callback, *self._args)
+  File "<string>", line 44, in first
+Stack for <Task pending name='vfs-kernel-store' coro=<_drive_writer() running at /home/user/vfs/src/vfs/kernel_store/behind.py:734> wait_for=<Future pending cb=[Task.task_wakeup()]>> (most recent call last):
+  File "/home/user/vfs/src/vfs/kernel_store/behind.py", line 734, in _drive_writer
+    await wake.wait()
+Thread 0x00007f22edffe6c0 (most recent call first):
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 59 in _connection_worker_thread
+  File "/usr/local/lib/python3.13/threading.py", line 995 in run
+  File "/usr/local/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/usr/local/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Current thread 0x00007f232697a740 (most recent call first):
+  File "<string>", line 46 in first
+  File "/usr/local/lib/python3.13/asyncio/events.py", line 89 in _run
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 2061 in _run_once
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 684 in run_forever
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 713 in run_until_complete
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 119 in run
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 196 in run
+  File "<string>", line 50 in <module>
+  child ended with 1
+
+file|read|open|ls /bin | grep -c .
+  parent True; threads at the fork: ['MainThread', 'Thread-1 (_connection_worker_thread)', 'Thread-2 (_connection_worker_thread)', 'Thread-3 (_connection_worker_thread)', 'vfs-offload_0']
+  pools at the fork: [('EngineHost', 'idle records', 2, 'holding a connection', 2), ('_StoreCore', 'idle records', 1, 'holding a connection', 1)]
+  child HUNG; threads [('MainThread', True)]
+Stack for <Task pending name='Task-28' coro=<AsyncVirtualFileSystem.cli() running at /home/user/vfs/src/vfs/call_log.py:1477> wait_for=<Future pending cb=[Task.task_wakeup()]>> (most recent call last):
+  File "/home/user/vfs/src/vfs/call_log.py", line 1477, in logged
+    answer = await method(self, *args, **kwargs)
+Stack for <Task pending name='vfs-kernel-store' coro=<_drive_writer() running at /home/user/vfs/src/vfs/kernel_store/behind.py:713> wait_for=<Future pending cb=[Task.task_wakeup()]>> (most recent call last):
+  File "/home/user/vfs/src/vfs/kernel_store/behind.py", line 713, in _drive_writer
+    ran = await writer._flush_once(None)
+Stack for <Task pending name='Task-29' coro=<run_out_of_reach.<locals>.marked() running at /home/user/vfs/src/vfs/storage/backends/database/attempts.py:146> wait_for=<Future pending cb=[Task.task_wakeup()]> cb=[_wait.<locals>._on_completion() at /usr/local/lib/python3.13/asyncio/tasks.py:528]> (most recent call last):
+  File "/home/user/vfs/src/vfs/storage/backends/database/attempts.py", line 146, in marked
+    return await attempt()
+Stack for <Task pending name='Task-27' coro=<first() running at <string>:44> cb=[_run_until_complete_cb() at /usr/local/lib/python3.13/asyncio/base_events.py:181]> (most recent call last):
+  File "<string>", line 50, in <module>
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 196, in run
+    return runner.run(main)
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 119, in run
+    return self._loop.run_until_complete(task)
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 713, in run_until_complete
+    self.run_forever()
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 684, in run_forever
+    self._run_once()
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 2061, in _run_once
+    handle._run()
+  File "/usr/local/lib/python3.13/asyncio/events.py", line 89, in _run
+    self._context.run(self._callback, *self._args)
+  File "<string>", line 44, in first
+Stack for <Task pending name='Task-30' coro=<run_out_of_reach.<locals>.marked() running at /home/user/vfs/src/vfs/storage/backends/database/attempts.py:146> wait_for=<Future pending cb=[Task.task_wakeup()]> cb=[_wait.<locals>._on_completion() at /usr/local/lib/python3.13/asyncio/tasks.py:528]> (most recent call last):
+  File "/home/user/vfs/src/vfs/storage/backends/database/attempts.py", line 146, in marked
+    return await attempt()
+Current thread 0x00007f055e0a2740 (most recent call first):
+  File "<string>", line 46 in first
+  File "/usr/local/lib/python3.13/asyncio/events.py", line 89 in _run
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 2061 in _run_once
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 684 in run_forever
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 713 in run_until_complete
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 119 in run
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 196 in run
+  File "<string>", line 50 in <module>
+  child ended with 1
+
+file|write|open|ls /bin | grep -c .
+  parent True; threads at the fork: ['MainThread', 'Thread-1 (_connection_worker_thread)']
+  pools at the fork: [('_StoreCore', 'idle records', 1, 'holding a connection', 1), ('EngineHost', 'idle records', 1, 'holding a connection', 0)]
+  child answered 0 '141\n' []
+  child ended with 0
+
+file|write|settled|ls /bin | grep -c .
+  parent True; threads at the fork: ['MainThread', 'Thread-1 (_connection_worker_thread)', 'Thread-2 (_connection_worker_thread)']
+  pools at the fork: [('_StoreCore', 'idle records', 1, 'holding a connection', 1), ('EngineHost', 'idle records', 1, 'holding a connection', 1)]
+  child HUNG; threads [('MainThread', True)]
+Stack for <Task pending name='Task-24' coro=<first() running at <string>:44> cb=[_run_until_complete_cb() at /usr/local/lib/python3.13/asyncio/base_events.py:181]> (most recent call last):
+  File "<string>", line 50, in <module>
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 196, in run
+    return runner.run(main)
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 119, in run
+    return self._loop.run_until_complete(task)
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 713, in run_until_complete
+    self.run_forever()
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 684, in run_forever
+    self._run_once()
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 2061, in _run_once
+    handle._run()
+  File "/usr/local/lib/python3.13/asyncio/events.py", line 89, in _run
+    self._context.run(self._callback, *self._args)
+  File "<string>", line 44, in first
+Stack for <Task pending name='Task-26' coro=<run_out_of_reach.<locals>.marked() running at /home/user/vfs/src/vfs/storage/backends/database/attempts.py:146> wait_for=<Future pending cb=[Task.task_wakeup()]> cb=[_wait.<locals>._on_completion() at /usr/local/lib/python3.13/asyncio/tasks.py:528]> (most recent call last):
+  File "/home/user/vfs/src/vfs/storage/backends/database/attempts.py", line 146, in marked
+    return await attempt()
+Stack for <Task pending name='Task-27' coro=<run_out_of_reach.<locals>.marked() running at /home/user/vfs/src/vfs/storage/backends/database/attempts.py:146> wait_for=<Future pending cb=[Task.task_wakeup()]> cb=[_wait.<locals>._on_completion() at /usr/local/lib/python3.13/asyncio/tasks.py:528]> (most recent call last):
+  File "/home/user/vfs/src/vfs/storage/backends/database/attempts.py", line 146, in marked
+    return await attempt()
+Stack for <Task pending name='Task-25' coro=<AsyncVirtualFileSystem.cli() running at /home/user/vfs/src/vfs/call_log.py:1477> wait_for=<Future pending cb=[Task.task_wakeup()]>> (most recent call last):
+  File "/home/user/vfs/src/vfs/call_log.py", line 1477, in logged
+    answer = await method(self, *args, **kwargs)
+Stack for <Task pending name='vfs-kernel-store' coro=<_drive_writer() running at /home/user/vfs/src/vfs/kernel_store/behind.py:724> wait_for=<Future pending cb=[Task.task_wakeup()]>> (most recent call last):
+  File "/home/user/vfs/src/vfs/kernel_store/behind.py", line 724, in _drive_writer
+    ran = await writer._flush_once(None)
+Current thread 0x00007fd64b5c6740 (most recent call first):
+  File "<string>", line 46 in first
+  File "/usr/local/lib/python3.13/asyncio/events.py", line 89 in _run
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 2061 in _run_once
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 684 in run_forever
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 713 in run_until_complete
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 119 in run
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 196 in run
+  File "<string>", line 50 in <module>
+  child ended with 1
+
+file|jq|open|ls /bin | grep -c .
+  parent True; threads at the fork: ['MainThread', 'Thread-1 (_connection_worker_thread)', 'Thread-4 (_connection_worker_thread)', 'vfs-offload_0', 'vfs-shell_0', 'wasiverse-worker_0']
+  pools at the fork: [('EngineHost', 'idle records', 2, 'holding a connection', 2), ('_StoreCore', 'idle records', 1, 'holding a connection', 0)]
+  child HUNG; threads [('MainThread', True), ('Thread-5 (_connection_worker_thread)', True)]
+Stack for <Task pending name='Task-45' coro=<AsyncVirtualFileSystem.cli() running at /home/user/vfs/src/vfs/call_log.py:1477> wait_for=<Future pending cb=[Task.task_wakeup()]>> (most recent call last):
+  File "/home/user/vfs/src/vfs/call_log.py", line 1477, in logged
+    answer = await method(self, *args, **kwargs)
+Stack for <Task pending name='vfs-kernel-store' coro=<_drive_writer() running at /home/user/vfs/src/vfs/kernel_store/behind.py:734> wait_for=<Future pending cb=[Task.task_wakeup()]>> (most recent call last):
+  File "/home/user/vfs/src/vfs/kernel_store/behind.py", line 734, in _drive_writer
+    await wake.wait()
+Stack for <Task pending name='Task-46' coro=<run_out_of_reach.<locals>.marked() running at /home/user/vfs/src/vfs/storage/backends/database/attempts.py:146> wait_for=<Future pending cb=[Task.task_wakeup()]> cb=[_wait.<locals>._on_completion() at /usr/local/lib/python3.13/asyncio/tasks.py:528]> (most recent call last):
+  File "/home/user/vfs/src/vfs/storage/backends/database/attempts.py", line 146, in marked
+    return await attempt()
+Stack for <Task pending name='Task-44' coro=<first() running at <string>:44> cb=[_run_until_complete_cb() at /usr/local/lib/python3.13/asyncio/base_events.py:181]> (most recent call last):
+  File "<string>", line 50, in <module>
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 196, in run
+    return runner.run(main)
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 119, in run
+    return self._loop.run_until_complete(task)
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 713, in run_until_complete
+    self.run_forever()
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 684, in run_forever
+    self._run_once()
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 2061, in _run_once
+    handle._run()
+  File "/usr/local/lib/python3.13/asyncio/events.py", line 89, in _run
+    self._context.run(self._callback, *self._args)
+  File "<string>", line 44, in first
+Thread 0x00007f64395ff6c0 (most recent call first):
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 59 in _connection_worker_thread
+  File "/usr/local/lib/python3.13/threading.py", line 995 in run
+  File "/usr/local/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/usr/local/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Current thread 0x00007f6476e90740 (most recent call first):
+  File "<string>", line 46 in first
+  File "/usr/local/lib/python3.13/asyncio/events.py", line 89 in _run
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 2061 in _run_once
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 684 in run_forever
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 713 in run_until_complete
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 119 in run
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 196 in run
+  File "<string>", line 50 in <module>
+  child ended with 1
+
+file|line|closed|ls /bin | grep -c .
+  parent True; threads at the fork: ['MainThread', 'vfs-offload_0', 'vfs-shell_0']
+  pools at the fork: [('EngineHost', 'idle records', 0, 'holding a connection', 0), ('_StoreCore', 'idle records', 0, 'holding a connection', 0)]
+  child answered 2 '' ["kind=<ErrorKind.backend_unavailable: 'vfs.unavailable.backend'> message='Backend unavailable: the filesystem is closed' severity=<Severity.e"]
+  child ended with 0
+
+file|line|fresh|ls /bin | grep -c .
+  parent True; threads at the fork: ['MainThread', 'Thread-1 (_connection_worker_thread)', 'Thread-3 (_connection_worker_thread)', 'vfs-offload_0', 'vfs-shell_0']
+  pools at the fork: [('EngineHost', 'idle records', 2, 'holding a connection', 2), ('_StoreCore', 'idle records', 1, 'holding a connection', 0)]
+the catalogue of programs was not read, so none is offered: RuntimeError: this process was forked after its WebAssembly engine started, and a forked copy cannot run programs: make the first wasiverse call after the fork, or start the worker with the spawn method
+  child answered 0 '141\n' []
+  child ended with 0
+
+memory|none|open|ls /bin | grep -c .
+threads at the fork: ['MainThread']
+  pools at the fork: []
+  child answered 0 '141\n' []
+  child ended with 0
+
+memory|line|open|ls /bin | grep -c .
+  parent True; threads at the fork: ['MainThread', 'Thread-1 (_connection_worker_thread)', 'vfs-offload_0', 'vfs-shell_0']
+  pools at the fork: []
+the kernel store at memory could not be written (Unavailable: kernel store failed: no such table: vfs_calls); records written behind are held in memory, and the oldest are dropped past 16384
+  child HUNG; threads [('MainThread', True), ('Thread-3 (_connection_worker_thread)', True)]
+Stack for <Task pending name='Task-35' coro=<AsyncVirtualFileSystem.cli() running at /home/user/vfs/src/vfs/call_log.py:1477> wait_for=<Future pending cb=[Task.task_wakeup()]>> (most recent call last):
+  File "/home/user/vfs/src/vfs/call_log.py", line 1477, in logged
+    answer = await method(self, *args, **kwargs)
+Stack for <Task pending name='Task-36' coro=<run_out_of_reach.<locals>.marked() running at /home/user/vfs/src/vfs/storage/backends/database/attempts.py:146> wait_for=<Future pending cb=[Task.task_wakeup()]> cb=[_wait.<locals>._on_completion() at /usr/local/lib/python3.13/asyncio/tasks.py:528]> (most recent call last):
+  File "/home/user/vfs/src/vfs/storage/backends/database/attempts.py", line 146, in marked
+    return await attempt()
+Stack for <Task pending name='Task-34' coro=<first() running at <string>:44> cb=[_run_until_complete_cb() at /usr/local/lib/python3.13/asyncio/base_events.py:181]> (most recent call last):
+  File "<string>", line 50, in <module>
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 196, in run
+    return runner.run(main)
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 119, in run
+    return self._loop.run_until_complete(task)
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 713, in run_until_complete
+    self.run_forever()
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 684, in run_forever
+    self._run_once()
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 2061, in _run_once
+    handle._run()
+  File "/usr/local/lib/python3.13/asyncio/events.py", line 89, in _run
+    self._context.run(self._callback, *self._args)
+  File "<string>", line 44, in first
+Stack for <Task pending name='vfs-kernel-store' coro=<_drive_writer() running at /home/user/vfs/src/vfs/kernel_store/behind.py:734> wait_for=<Future pending cb=[Task.task_wakeup()]>> (most recent call last):
+  File "/home/user/vfs/src/vfs/kernel_store/behind.py", line 734, in _drive_writer
+    await wake.wait()
+Thread 0x00007ff57a3ff6c0 (most recent call first):
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 59 in _connection_worker_thread
+  File "/usr/local/lib/python3.13/threading.py", line 995 in run
+  File "/usr/local/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/usr/local/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Current thread 0x00007ff5a2402740 (most recent call first):
+  File "<string>", line 46 in first
+  File "/usr/local/lib/python3.13/asyncio/events.py", line 89 in _run
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 2061 in _run_once
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 684 in run_forever
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 713 in run_until_complete
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 119 in run
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 196 in run
+  File "<string>", line 50 in <module>
+  child ended with 1
+
+nullpool|line|open|ls /bin | grep -c .
+  parent True; threads at the fork: ['MainThread', 'Thread-18 (_connection_worker_thread)', 'vfs-offload_0', 'vfs-shell_0']
+Exception in thread Thread-18 (_connection_worker_thread):
+  pools at the fork: []
+Traceback (most recent call last):
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 66, in _connection_worker_thread
+    future.get_loop().call_soon_threadsafe(set_result, future, result)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 879, in call_soon_threadsafe
+    self._check_closed()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 557, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+    ~~~~~~~~^^
+  File "/usr/local/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 75, in _connection_worker_thread
+    future.get_loop().call_soon_threadsafe(set_exception, future, e)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 879, in call_soon_threadsafe
+    self._check_closed()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 557, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+  child answered 0 '141\n' []
+  child ended with 0
+
+nolog|line|open|ls /bin | grep -c .
+  parent True; threads at the fork: ['MainThread', 'Thread-1 (_connection_worker_thread)', 'Thread-2 (_connection_worker_thread)', 'vfs-offload_0', 'vfs-shell_0']
+  pools at the fork: [('EngineHost', 'idle records', 2, 'holding a connection', 2)]
+  child HUNG; threads [('MainThread', True)]
+Stack for <Task pending name='Task-26' coro=<AsyncVirtualFileSystem.cli() running at /home/user/vfs/src/vfs/call_log.py:1437> wait_for=<Future pending cb=[Task.task_wakeup()]>> (most recent call last):
+  File "/home/user/vfs/src/vfs/call_log.py", line 1437, in logged
+    return await method(self, *args, **kwargs)
+Stack for <Task pending name='Task-25' coro=<first() running at <string>:44> cb=[_run_until_complete_cb() at /usr/local/lib/python3.13/asyncio/base_events.py:181]> (most recent call last):
+  File "<string>", line 50, in <module>
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 196, in run
+    return runner.run(main)
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 119, in run
+    return self._loop.run_until_complete(task)
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 713, in run_until_complete
+    self.run_forever()
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 684, in run_forever
+    self._run_once()
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 2061, in _run_once
+    handle._run()
+  File "/usr/local/lib/python3.13/asyncio/events.py", line 89, in _run
+    self._context.run(self._callback, *self._args)
+  File "<string>", line 44, in first
+Stack for <Task pending name='Task-27' coro=<run_out_of_reach.<locals>.marked() running at /home/user/vfs/src/vfs/storage/backends/database/attempts.py:146> wait_for=<Future pending cb=[Task.task_wakeup()]> cb=[_wait.<locals>._on_completion() at /usr/local/lib/python3.13/asyncio/tasks.py:528]> (most recent call last):
+  File "/home/user/vfs/src/vfs/storage/backends/database/attempts.py", line 146, in marked
+    return await attempt()
+Current thread 0x00007f7fab36c740 (most recent call first):
+  File "<string>", line 46 in first
+  File "/usr/local/lib/python3.13/asyncio/events.py", line 89 in _run
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 2061 in _run_once
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 684 in run_forever
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 713 in run_until_complete
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 119 in run
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 196 in run
+  File "<string>", line 50 in <module>
+  child ended with 1
+
+
+=== five more runs of nullpool/line/open ===
+nullpool|line|open|ls /bin | grep -c .
+  parent True; threads at the fork: ['MainThread', 'Thread-18 (_connection_worker_thread)', 'vfs-offload_0', 'vfs-shell_0']
+  pools at the fork: []
+Exception in thread Thread-18 (_connection_worker_thread):
+Traceback (most recent call last):
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 66, in _connection_worker_thread
+    future.get_loop().call_soon_threadsafe(set_result, future, result)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 879, in call_soon_threadsafe
+    self._check_closed()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 557, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+    ~~~~~~~~^^
+  File "/usr/local/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 75, in _connection_worker_thread
+    future.get_loop().call_soon_threadsafe(set_exception, future, e)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 879, in call_soon_threadsafe
+    self._check_closed()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 557, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+  child answered 0 '141\n' []
+  child ended with 0
+
+nullpool|line|open|ls /bin | grep -c .
+  parent True; threads at the fork: ['MainThread', 'Thread-18 (_connection_worker_thread)', 'vfs-offload_0', 'vfs-shell_0']
+Exception in thread   pools at the fork: []
+Thread-18 (_connection_worker_thread):
+Traceback (most recent call last):
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 66, in _connection_worker_thread
+    future.get_loop().call_soon_threadsafe(set_result, future, result)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 879, in call_soon_threadsafe
+    self._check_closed()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 557, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+    ~~~~~~~~^^
+  File "/usr/local/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 75, in _connection_worker_thread
+    future.get_loop().call_soon_threadsafe(set_exception, future, e)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 879, in call_soon_threadsafe
+    self._check_closed()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 557, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+  child answered 0 '141\n' []
+  child ended with 0
+
+nullpool|line|open|ls /bin | grep -c .
+  parent True; threads at the fork: ['MainThread', 'Thread-18 (_connection_worker_thread)', 'vfs-offload_0', 'vfs-shell_0']
+  pools at the fork: []
+Exception in thread Thread-18 (_connection_worker_thread):
+Traceback (most recent call last):
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 66, in _connection_worker_thread
+    future.get_loop().call_soon_threadsafe(set_result, future, result)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 879, in call_soon_threadsafe
+    self._check_closed()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 557, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+    ~~~~~~~~^^
+  File "/usr/local/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 75, in _connection_worker_thread
+    future.get_loop().call_soon_threadsafe(set_exception, future, e)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 879, in call_soon_threadsafe
+    self._check_closed()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 557, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+  child answered 0 '141\n' []
+  child ended with 0
+
+nullpool|line|open|ls /bin | grep -c .
+  parent True; threads at the fork: ['MainThread', 'Thread-18 (_connection_worker_thread)', 'vfs-offload_0', 'vfs-shell_0']
+Exception in thread Thread-18 (_connection_worker_thread):
+  pools at the fork: []
+Traceback (most recent call last):
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 66, in _connection_worker_thread
+    future.get_loop().call_soon_threadsafe(set_result, future, result)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 879, in call_soon_threadsafe
+    self._check_closed()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 557, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+    ~~~~~~~~^^
+  File "/usr/local/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 75, in _connection_worker_thread
+    future.get_loop().call_soon_threadsafe(set_exception, future, e)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 879, in call_soon_threadsafe
+    self._check_closed()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 557, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+  child answered 0 '141\n' []
+  child ended with 0
+
+nullpool|line|open|ls /bin | grep -c .
+  parent True; threads at the fork: ['MainThread', 'Thread-18 (_connection_worker_thread)', 'vfs-offload_0', 'vfs-shell_0']
+Exception in thread   pools at the fork: []
+Thread-18 (_connection_worker_thread):
+Traceback (most recent call last):
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 66, in _connection_worker_thread
+    future.get_loop().call_soon_threadsafe(set_result, future, result)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 879, in call_soon_threadsafe
+    self._check_closed()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 557, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+    ~~~~~~~~^^
+  File "/usr/local/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 75, in _connection_worker_thread
+    future.get_loop().call_soon_threadsafe(set_exception, future, e)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 879, in call_soon_threadsafe
+    self._check_closed()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 557, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+  child answered 0 '141\n' []
+  child ended with 0
+
+
+=== the one earlier run of nullpool/line/open that hung, its header and its threads alone ===
+  child HUNG; threads [('MainThread', True), ('Thread-19 (_connection_worker_thread)', True), ('Thread-20 (_connection_worker_thread)', True)]
+Thread 0x00007ff9ca3ff6c0 (most recent call first):
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 466 in connector
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 63 in _connection_worker_thread
+Thread 0x00007ff9b6ffd6c0 (most recent call first):
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 466 in connector
+  File "/home/user/vfs/.venv/lib/python3.13/site-packages/aiosqlite/core.py", line 63 in _connection_worker_thread

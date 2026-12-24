@@ -67,7 +67,17 @@ _HOST_ERROR_TABLE: Final[dict[str, tuple[str, str]]] = {
     ErrorKind.unavailable: ("io", "Input/output error"),
     ErrorKind.cross_mount: ("cross_device", "Invalid cross-device link"),
 }
-"""Single dotted-family mapping from router error kind to ``(wire_error_code, strerror_text)``."""
+"""Dotted-family mapping from router error kind to ``(wire_error_code, strerror_text)`` shared with :func:`reason`."""
+
+_WIRE_HOST_ERROR_TABLE: Final[dict[str, tuple[str, str]]] = {
+    **_HOST_ERROR_TABLE,
+    ErrorKind.timeout: ("timed_out", "Connection timed out"),
+    ErrorKind.budget_exhausted: ("temporarily_unavailable", "Resource temporarily unavailable"),
+}
+"""Full dotted-family wire mapping including timeouts and non-truncated budget exhaustion."""
+
+_STAT_MISS_KINDS: Final = frozenset({ErrorKind.not_found, ErrorKind.wrong_kind, ErrorKind.invalid})
+"""``stat`` refusal kinds treated as ordinary lookup misses rather than line warnings."""
 
 INCOMPLETE: Final = "the answer is incomplete"
 """What a program prints before a verb's own words for an answer that a budget cut short."""
@@ -398,18 +408,34 @@ def cut_short(fact: ResultError) -> bool:
     return fact.kind == ErrorKind.truncated and fact.severity == "warning"
 
 
-def _host_error_entry(kind: str) -> tuple[str, str] | None:
-    """Lookup ``(wire_code, strerror_text)`` for ``kind`` or its nearest dotted parent."""
+def _lookup_host_error(table: Mapping[str, tuple[str, str]], kind: str) -> tuple[str, str] | None:
+    """Lookup ``(wire_code, strerror_text)`` for ``kind`` or its nearest dotted parent in ``table``."""
     value = str(kind_family(kind) or kind)
-    while value not in _HOST_ERROR_TABLE and "." in value:
+    if value == ErrorKind.truncated:
+        return None
+    while value not in table and "." in value:
         value = value.rsplit(".", 1)[0]
-    return _HOST_ERROR_TABLE.get(value)
+    return table.get(value)
 
 
 def host_error_code(kind: str) -> str:
     """The wire host-error code for a refusal of ``kind``: its row, else its nearest parent's, else ``invalid``."""
-    entry = _host_error_entry(kind)
+    entry = _lookup_host_error(_WIRE_HOST_ERROR_TABLE, kind)
     return "invalid" if entry is None else entry[0]
+
+
+def host_error_message(kind: str) -> str:
+    """The Unix ``strerror`` text for a refusal of ``kind``, matching the shell machine's host errors."""
+    entry = _lookup_host_error(_WIRE_HOST_ERROR_TABLE, kind)
+    return "Invalid argument" if entry is None else entry[1]
+
+
+def is_stat_miss(kind: str) -> bool:
+    """Whether a ``stat`` refusal of ``kind`` is an ordinary lookup miss rather than a line warning."""
+    value = str(kind_family(kind) or kind)
+    while value not in _STAT_MISS_KINDS and "." in value:
+        value = value.rsplit(".", 1)[0]
+    return value in _STAT_MISS_KINDS
 
 
 def reason(fact: ResultError) -> str:
@@ -421,7 +447,7 @@ def reason(fact: ResultError) -> str:
     if fact.kind == ErrorKind.wrong_kind:
         return "Is a directory" if (fact.data or {}).get("kind") == "directory" else "Not a directory"
     if fact.path is not None:
-        entry = _host_error_entry(fact.kind)
+        entry = _lookup_host_error(_HOST_ERROR_TABLE, fact.kind)
         if entry is not None:
             return entry[1]
     contract = KIND_CONTRACTS.get(fact.kind)
