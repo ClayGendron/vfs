@@ -112,7 +112,7 @@ class Meter:
             found = await self._real(session, tables, ids, profile, budget)
             self.wanted += len({i for i in ids if i >= 0})
             self.fetched += len(found)
-            self.fetched_bytes += sum(len(m["content"].encode()) for m in found.values())
+            self.fetched_bytes += sum(len((m["content"] if "content" in m else m.content).encode()) for m in found.values())
             return found
 
         sm._chunk_texts = texts

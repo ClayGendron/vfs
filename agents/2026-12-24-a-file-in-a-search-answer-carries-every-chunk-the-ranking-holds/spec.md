@@ -1,6 +1,6 @@
 # A file in a search answer carries every chunk the ranking holds, under one total for the answer
 
-A draft, written on 2026-12-24. It was revised the same day after [its review](reviews/2026-12-24-spec-review.md), whose eight findings are answered below. Nothing is built. It was checked against the branch of [a pending file is narrowed by its signature and ranked by its chunks](../2026-12-24-a-pending-file-is-narrowed-by-its-signature-and-ranked-by-its-chunks/spec.md) at `fc3fcf1a`, which holds all of `dev` at `58652417`. It serves no roadmap story. It answers [the brief](brief.md) and rests on two studies: [study 01](studies/01-how-other-systems-return-several-passages-of-one-document.md), how other systems return several passages of one document, and [study 02](studies/02-what-lifting-the-cap-does-in-vfs.md), what lifting the cap does in vfs.
+A draft, written on 2026-12-24. It was revised the same day after [its review](reviews/2026-12-24-spec-review.md), whose eight findings are answered below. It is built on its branch, and [As built](#as-built) holds where the build departed and what it measured. The draft was checked against the branch of [a pending file is narrowed by its signature and ranked by its chunks](../2026-12-24-a-pending-file-is-narrowed-by-its-signature-and-ranked-by-its-chunks/spec.md) at `fc3fcf1a`, which holds all of `dev` at `58652417`. It serves no roadmap story. It answers [the brief](brief.md) and rests on two studies: [study 01](studies/01-how-other-systems-return-several-passages-of-one-document.md), how other systems return several passages of one document, and [study 02](studies/02-what-lifting-the-cap-does-in-vfs.md), what lifting the cap does in vfs.
 
 ## The outcome wanted
 
@@ -422,11 +422,55 @@ Out:
 
 ## Not checked
 
-- Nothing here was built. The counts are the studies' and the review's, made by spikes and probes on SQLite.
+- The counts in the decisions are the studies' and the review's, made by spikes and probes on SQLite before the build. The counts of the build are under [As built](#as-built).
 - The total fits a reply at limit 10. At limit 20 about three replies in four are shortened, and keep about three regions in four; at limit 50 all are, and keep about three in ten.
 - A real embedding model, and a corpus of the reference size (study 02, section 10).
-- The merge's nDCG@10 at a total of 60. The figures in decision 5 are with no total.
+- The figures in decision 5 are with no total. The merge's nDCG@10 at a total of 60 is under [As built](#as-built).
 - Whether an agent does better work with more regions of a file. Vespa's own guidance says that returning every chunk lowers quality (study 01, section 8); the total is the answer given to that here.
+
+## As built
+
+Where the build departed from the decisions, with its reason, and what it measured. The decisions above are left as they were written.
+
+### Departures
+
+- Decision 3: beside `chunks_within`, `ranking.py` holds `regions_within`, which applies the counts to the hits of an answer. The merge and the reply both cut hits, and one helper keeps the law in one place. `best_first`, the sort key that puts a score that is not a number last, is shared with the merge.
+- Decision 7: `_chunk_texts` answers each chunk as the small type that a pending chunk also takes, text and two line numbers, and not as a database row. A region then reads its text one way whatever it came from. The count of ids it is asked for is unchanged.
+- Decision 7: a body is decoded in the same hop that hashes and cuts it, files without words included, so an answer with a pending file always takes one hop.
+- Decision 8: the loop is one step, `_shortened`, which answers a shorter answer or nothing. The two paths, with structured content and without, each repeat it with their own fit.
+- Decision 8: a fit that clips the errors alone also reports `drawn`. An answer whose errors leave little room can take more fits than the four of the worst measured case. Each fit still holds at least one region fewer than the last.
+- Tests: the body of the two changed cases in `test_search.py` splits into 5 chunks and not 4. Its chunks reach down to the score of the lowest file, so a region there may show 0.
+- Tests: `test_a_chunk_the_body_does_not_have_answers_whole`, `test_a_body_that_is_not_utf8_answers_whole_when_its_chunk_is_gone`, `test_regions_whose_scores_are_not_numbers_come_last` and `test_a_shortened_search_reply_keeps_both_budgets_beside_its_errors` are added. Each covers a branch the list above leaves out.
+- `test_the_search_tool_keeps_every_file_beside_one_large_one` runs an index pass first. The large file is past the limits of the pending words, so before a pass it answers with one whole region.
+
+### Measured
+
+On SQLite, over this repository's own 4,751 files and 100 queries, by `spikes/02/built.py`, before the change and after it. Every query of both runs answered the same files in the same order with the same scores. A reply is the MCP reply at its default budgets.
+
+| Legs and limit | Regions an answer, before: median, p90, max | After | Files with more than three, after | Files lost from replies, before | After | Replies shortened, after | Regions kept in replies, after | Most fits of one reply, after |
+|---|---|---|---|---|---|---|---|---|
+| Lexical, 10 | 26, 29, 30 | 60, 60, 60 | 517 of 1,000 | 0 | 0 | 0 | 5,147 of 5,147 | 1 |
+| Lexical, 20 | 51, 56, 60 | 117, 120, 120 | 962 of 2,000 | 0 | 0 | 77 | 7,758 of 10,078 | 5 |
+| Lexical, 50 | 123, 134, 140 | 256, 300, 300 | 2,236 of 5,000 | 1,844 | 0 | 99 | 7,258 of 24,093 | 5 |
+| Both, 10 | 27, 29, 30 | 59, 60, 60 | 506 of 1,000 | 0 | 0 | 0 | 5,103 of 5,103 | 1 |
+| Both, 20 | 53, 57, 59 | 114, 120, 120 | 1,026 of 2,000 | 0 | 0 | 74 | 8,164 of 10,290 | 4 |
+| Both, 50 | 129, 139, 145 | 261, 300, 300 | 2,446 of 5,000 | 1,903 | 0 | 99 | 7,853 of 25,224 | 5 |
+
+At limit 50 a file was lost from 99 of 100 replies before, on either pair of legs, and from none after.
+
+One file of just under 2 MiB beside nine small ones, at limit 10:
+
+| | Before | After |
+|---|---|---|
+| Regions in the answer | 12 | 60 |
+| Regions of the large file | 3 | 51 |
+| Chunk rows read, lexical leg | 12 | 60 |
+| Chunk rows read, both legs | 103 | 60 |
+| Files in the reply | 10 | 10 |
+
+The count with both legs falls because the texts of every fused chunk were read before the cut, and only the carried ones are now.
+
+The merge over two mounts, nDCG@10 at limit 10 on the native golden set: 0.7524 to 0.7544 with the lexical leg, and 0.7346 to 0.7422 with both. The recorded baseline, taken at limit 50, goes from 0.7531 to 0.7544. The first ten files of one query of forty moved, and `top10_merge.json` records it. `top10.json` and `top10_hybrid.json` did not move. A hit whose regions were not best first after a merge: 17 before on the lexical leg and 149 on both, none after.
 
 ## One line
 
