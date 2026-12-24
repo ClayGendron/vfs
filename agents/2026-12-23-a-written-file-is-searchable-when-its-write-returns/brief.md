@@ -38,3 +38,28 @@ This is a starting point, not a conclusion. A study that finds it wrong says so 
 - Spike code goes in `agents/2026-12-23-a-written-file-is-searchable-when-its-write-returns/spikes/<study number>-<name>/`, with a short `README.md` saying how to run it. A subdirectory holds at most 16 children. Large generated data stays in the session scratch directory, never in the repository.
 - The study itself is one Markdown file at `agents/2026-12-23-a-written-file-is-searchable-when-its-write-returns/studies/<study number>-<name>.md`. Voice: objective and impersonal, no person's name, no "I", "we" or "you", nothing about who did what. One line per paragraph, short sentences, each term defined at first use. Every claim is marked READ (with `path:line`), EXECUTED (with the script that ran it) or INFERRED. What was not run or read is listed at the end under "Not checked".
 - The study ends with a recommendation and the strongest argument against it.
+
+## Second round, 2026-12-24
+
+[The synthesis](research.md) was read and three things were asked for next. The rules above hold for the second round except where this section changes them. The synthesis is the starting point for all three studies: each reads it first, with the studies it cites where needed.
+
+### Rulings added
+
+- **A write waits half a second at most.** A single interactive write that takes longer feels slow. The half second is the whole call as its caller sees it, not one step of it.
+- **Embedding does not hold up the write path.** The synthesis placed embedding after the commit and before the return, under a deadline of 2 seconds. That deadline is withdrawn. Rendering a binary, placed the same way under 10 seconds, falls under the same ruling.
+- **The signature's exact format is to be chosen by measurement.** The first round fixed one form: one hash a trigram, a power-of-two size of at least 2.5 bits a distinct trigram, 512 bits at least. Whether 4,096 positions, 8,192, a scaled size, more hashes or another filter is right was listed as not checked.
+- **The full picture of making the signature part of the system is wanted.** Standalone tables are no longer enough for this piece: it is to be run through the tree's own write path and `grep`.
+- Standing from the first round: refresh starts on the operator's schedule only; storage owns no background work, a ruling whose source and reasons the third study reads before it proposes anything; BM25 ranking from the write need not equal a rebuild's; `grep` stays exact and scales; the simpler design is preferred where it performs; a batch of 1,000 files or 8 MiB writes its own segment.
+
+### The three studies
+
+- **Study 09, the signature's format.** Which filter, how many bits a trigram, how many hashes, which hash, what size rule and what caps, where the test runs, and how the bits are stored on each engine. Output: one format, specified exactly enough to be built from the study alone, with the measurements that chose it and those that rejected the others.
+- **Study 10, the signature in the tree.** A throwaway build of the signature through the real write path, the real scan tier of `grep`, `refresh` and `rebuild`, in a git worktree. Output: every site that changes, what a write and a `grep` cost on the real path counted in statements and rows, which existing tests break and why, and a patch file.
+- **Study 11, the half-second write.** Where a write's time goes today on the real path, what the chunk rows and the fresh row add, and how vectors and renderings reach the index soon after a write without the write waiting for them. Output: a recommended mechanism with its measured latencies, and what a caller who searches straight after an upload sees under it.
+
+### Rules changed for the second round
+
+- Study 10 alone may edit `src/`, `tests/` and `crates/`, and only inside a git worktree it creates under `/tmp/claude-0/s/006390282487/scratchpad/`, on a local branch that is never pushed. It commits its work on that branch, writes the diff against `dev` to `spikes/10-slice/slice.patch`, and removes the worktree and the branch before it ends, so that `git worktree list` shows the main checkout alone. The main checkout's tree, index and branch are not touched by any study.
+- Studies 09 and 11 edit nothing outside the work directory. Where study 11 must run changed code, it does so through a subclass, a wrapper or a patched function inside its own spike scripts.
+- The Postgres databases are `spike_09`, `spike_10` and `spike_11`.
+- The three studies run at once on 4 cores. No study runs the whole test suite. Study 10 runs the test files its change touches.
