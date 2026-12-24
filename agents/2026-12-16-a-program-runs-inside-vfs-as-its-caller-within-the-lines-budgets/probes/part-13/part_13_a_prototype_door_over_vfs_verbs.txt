@@ -1,0 +1,36 @@
+== A. one Tool per verb for the process; two callers' runs at once on two threads
+--- ann: exit=0 trapped=None door charges=1 frames=2
+['/work/deny/x.md', '/work/notes.md', '/work/plan.md']
+--- carol: exit=0 trapped=None door charges=1 frames=2
+['/work/deny/x.md', '/work/notes.md', '/work/plan.md', '/work/secret/budget.md']
+
+== B. threads
+{('tool', 'vfs-programs-1'): 1, ('verb', 'MainThread'): 2, ('tool', 'vfs-programs-0'): 1} | the file system's loop runs on MainThread
+
+== C. what a program gets back
+--- ann's program: exit=0 trapped=None door charges=9 frames=10
+search True ['/work/plan.md', '/work/notes.md'] ['errors', 'legs', 'ops', 'rows', 'success']
+grep [('/work/notes.md', ['the budget for the quarter']), ('/work/plan.md', ['a plan names the budget'])]
+read False [('/work/notes.md', 'the budget for the quarter\n')] [('vfs.not_found', '/work/secret'), ('vfs.not_found', '/work/none.md')]
+guarded write True updated
+stale guard False [('vfs.conflict', 'Conflict: the vid required is not the vid of what is stored')]
+policy False [('vfs.permission_denied.policy', 'Refused by a policy: writes under /work/deny are refused by policy (policy deny-writes-under-deny)')]
+mixed batch False [('vfs.not_found', '/work/secret', {'vfs.target': '/work/secret/budget.md'})]
+b.txt after the batch: False
+
+== D. one door call of 10,000 paths
+--- stat of 10,000 paths: exit=0 trapped=None door charges=1 frames=2
+True 10000
+statements: 10 | request bytes of the frame: 240059 | answer bytes: 1620085
+--- read of 10,000 paths: exit=0 trapped=None door charges=1 frames=2
+True 10000
+statements: 4 | answer bytes: 6930085
+
+== E. a file held open to write, the door writes the same path, then the file is closed
+--- open, door write, close: exit=0 trapped=None door charges=2 frames=3
+door write True
+close 20
+now: 'from the door\n'
+door write under an open read handle True
+rest of the open read: '\n'
+provider verbs: [('stat', '/work/out/c.txt'), ('write', '/work/out/c.txt'), ('read', '/work/out/c.txt'), ('read', '/work/out/a.txt')]

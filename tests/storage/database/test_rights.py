@@ -49,8 +49,8 @@ from vfs.offload import MEASURE_OFFLOAD_ITEMS
 from vfs.ops import VERB_RUNGS
 from vfs.paths import Path, address_of
 from vfs.pattern_matching import ScopeChannel, composed_pattern
-from vfs.results import ErrorKind, Outcome, Ranking, ResultError, Rows, Rungs, Severity
-from vfs.storage import RUNGS_AT, ResolvedPair
+from vfs.results import ErrorKind, Outcome, Ranking, ResultError, Rows, Rungs, Severity, classified
+from vfs.storage import HOLDS, RUNGS_AT, ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import addressing as addressing_module
 from vfs.storage.backends.database import backend as backend_module
@@ -2890,6 +2890,132 @@ async def test_rungs_at_hops_at_the_item_threshold(tmp_path: pathlib.Path, monke
         event.remove(eng, "checkout", on_checkout)
         event.remove(eng, "checkin", on_checkin)
         await storage.close()
+
+
+# ---------------------------------------------------------------------------
+# holds at none — zero reads, unready refusal, past group depth, advisories
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *DRIVER_LEGS])
+async def test_holds_at_none_reads_nothing(
+    env_var: str | None, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``holds(path, "none")`` issues zero SQL statements and zero connection checkouts.
+
+    Guards: entering ``_execute_as`` / ``_rows`` for ``level="none"`` (which checks out a
+    connection and opens a transaction when ``op_execution_options`` is non-empty, as on
+    Postgres ``REPEATABLE READ``) or running any rights query.
+    """
+    monkeypatch.setattr(EngineHost, "statistics_enabled", property(lambda _host: False))
+
+    @asynccontextmanager
+    async def _opened() -> AsyncGenerator[DatabaseStorage]:
+        if env_var is not None:
+            async with server_storage(env_var) as served:
+                yield served
+            return
+        local = DatabaseStorage(url=_fresh_url(tmp_path))
+        try:
+            yield local
+        finally:
+            await local.close()
+
+    async with _opened() as storage:
+        # Warm provisioning, pool, and rights tables before attaching counters.
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/pub"), principal="ann", level="read", authority=SYSTEM)).success is True
+        assert (await storage.holds(path=Path("/pub"), level="read", authority=_ANN)).success is True
+
+        statements = recorded(storage)
+        checkouts = 0
+
+        def on_checkout(*_args: Any) -> None:
+            nonlocal checkouts
+            checkouts += 1
+
+        eng = storage._host.engine.sync_engine
+        event.listen(eng, "checkout", on_checkout)
+        try:
+            callers: tuple[Authority | None, ...] = (SYSTEM, None, _ANN, Authority.anonymous())
+            for caller in callers:
+                res = await storage.holds(path=Path("/pub"), level="none", authority=caller)
+                assert type(res) is Outcome
+                assert res.success is True and res.ops == (HOLDS,) and res.errors == []
+            assert statements == []
+            assert checkouts == 0
+
+            # Simulate non-empty op_execution_options (e.g. Postgres REPEATABLE READ) so entering
+            # _rows would check out a connection even if an inner helper returned early.
+            with monkeypatch.context() as patched:
+                patched.setattr(
+                    backend_module,
+                    "op_execution_options",
+                    lambda _profile, *, writer: {"isolation_level": "REPEATABLE READ"},
+                )
+                for caller in callers:
+                    res = await storage.holds(path=Path("/pub"), level="none", authority=caller)
+                    assert type(res) is Outcome
+                    assert res.success is True and res.ops == (HOLDS,) and res.errors == []
+            assert statements == []
+            assert checkouts == 0
+
+            # Control: a grantable level checks out a connection and issues SQL, proving listeners are live.
+            warm = await storage.holds(path=Path("/pub"), level="read", authority=_ANN)
+            assert warm.success is True
+            assert checkouts > 0 and len(statements) > 0
+        finally:
+            event.remove(eng, "checkout", on_checkout)
+
+
+async def test_holds_at_none_refuses_unready_storage_and_succeeds_past_group_depth(
+    storage: InMemoryStorage, tmp_path: pathlib.Path
+) -> None:
+    """Unready storage refuses ``none``; ready storage succeeds past ``MAX_GROUP_DEPTH`` and keeps advisories.
+
+    Guards: skipping ``ensure_ready()`` on the ``level="none"`` short-circuit, resolving
+    memberships on ``level="none"``, or draining queued host advisories through
+    ``take_advisories`` on a read-only ``holds`` answer.
+    """
+    # 1. Unready storage refuses every caller with ErrorKind.unavailable and ops=(HOLDS,).
+    broken = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/no/such/directory/x.sqlite")
+    try:
+        for caller in (SYSTEM, None, _ANN, Authority.anonymous()):
+            unready = await broken.holds(path=Path("/x"), level="none", authority=caller)
+            assert type(unready) is Outcome
+            assert unready.success is False
+            assert unready.ops == (HOLDS,)
+            assert [error.kind for error in unready.errors] == [ErrorKind.unavailable]
+    finally:
+        await broken.close()
+
+    # 2. A caller whose group chain exceeds MAX_GROUP_DEPTH fails at a grantable rung but succeeds at none.
+    assert (await storage.first_touch()).success is True
+    host = storage._host
+    chain = ["ann", *(f"group:g{n}" for n in range(12))]
+    async with host.session_factory() as session, session.begin():
+        await begin_as_writer(session)
+        await session.execute(
+            host.tables.memberships.insert(),
+            [
+                {"principal_id": inner, "group_id": outer, "granted_by": "system", "granted_at": datetime.now(UTC)}
+                for inner, outer in pairwise(chain)
+            ],
+        )
+    refused_read = await storage.holds(path=Path("/x"), level="read", authority=_ANN)
+    assert refused_read.success is False
+    assert [error.kind for error in refused_read.errors] == [ErrorKind.authority_budget]
+
+    # 3. Queued host advisories stay queued and never ride on holds(..., "none").
+    advisory = classified(ErrorKind.internal, severity=Severity.warning, detail="held advisory")
+    host._advisories.append(advisory)
+    for caller in (SYSTEM, None, _ANN, Authority.anonymous()):
+        res = await storage.holds(path=Path("/x"), level="none", authority=caller)
+        assert type(res) is Outcome
+        assert res.success is True
+        assert res.ops == (HOLDS,)
+        assert res.errors == []
+    assert list(host._advisories) == [advisory]
 
 
 def test_visibility_row_predicate_branches() -> None:

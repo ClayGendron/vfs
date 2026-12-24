@@ -1,0 +1,26 @@
+write of 10,001 entries True
+## inside the door's ceilings
+glob limit=1000  success True, 1000 rows, next_after /many/f00999.txt, []
+glob limit=20000 success True, 10001 rows, next_after None, []
+grep files       success True, 10001 rows, next_after None, []
+stat of 10,001   success True, 10001 rows, next_after None, []
+read big: size 20000000, range 0 + 4194304, vid True
+read six: size 6000000, range 0 + 4194304, vid True
+read three: size 3000000, range 0 + 3000000, vid True
+read exact: size 4194304, range 0 + 4194304, vid True
+read empty: size 0, range 0 + 0, vid True
+read of three     ['/b/three.txt'] success True, 1 rows, next_after None, [('vfs.budget_exhausted.truncated', 'warning', 'Truncated: batch read reached the 4194304-byte wire ceiling; read remaining paths in smaller batches or with r')]
+read of 4 MiB: held 17,862,671 bytes, its JSON 4,195,000; success True, 1 rows, next_after None, []
+edit of a file of 4 MiB: held 21,061,746 bytes, its JSON 361; success True, 1 rows, next_after None, []
+edit whose result is over: held 12,651,734 bytes, its JSON 233; success False, 0 rows, next_after None, [('vfs.invalid', 'error', 'Invalid: edited content exceeds 4194304-byte wire limit')]
+glob of 10,000 rows: held 46,857,179 bytes, its JSON 4,940,092; success True, 10000 rows, next_after /many/f09999.txt, []
+a tighter ceiling already set: read of two  success True, 1 rows, next_after None, [('vfs.budget_exhausted.truncated', 'warning', 'Truncated: batch read reached the 100-byte wire ceiling; read remaining paths in smaller batches or with range')]
+the same, the door's set inside it:  success True, 1 rows, next_after None, [('vfs.budget_exhausted.truncated', 'warning', 'Truncated: batch read reached the 100-byte wire ceiling; read remaining paths in smaller batches or with range')]
+## if_vid='absent'
+a new path    success True, 1 rows, next_after None, []
+a file there  success False, 0 rows, next_after None, [('vfs.exists', 'error', 'Already exists')]
+## a run handed no tools
+python3: exit 1 'ImportError: this run has no tools: the embedder passed none'
+node: exit 1 '    at __wasiverse_main (<wasiverse-bootstrap>:1730:71)'
+perl: exit 22 'protocol: this session has no tools: the caller passed none'
+the door's programs: ['js', 'python', 'perl']

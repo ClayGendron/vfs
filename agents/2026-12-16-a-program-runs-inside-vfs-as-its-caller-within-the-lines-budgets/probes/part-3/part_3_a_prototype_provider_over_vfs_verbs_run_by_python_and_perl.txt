@@ -1,0 +1,43 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+--- python reads a.txt as ann
+    stdout: 'héllo\nworld'
+    verb calls by the provider {'read': 1}; policy steps 1; wasiverse file calls 5 faults 0
+--- python reads big.txt (3 MiB, 'é' across the first window's end) whole, as ann
+    stdout: '3145729 True'
+    verb calls by the provider {'read': 4}; policy steps 4; wasiverse file calls 53 faults 0
+--- python seeks to 2,000,000 in big.txt and reads 100
+    stdout: "b'bbb'"
+    verb calls by the provider {'read': 2}; policy steps 2; wasiverse file calls 4 faults 0
+--- python reads the bytes file
+    stdout: 'ff00fe41ff00fe41ff00fe41ff00fe41'
+    verb calls by the provider {'read': 2}; policy steps 2; wasiverse file calls 5 faults 0
+--- python lists /work/many (10,000)
+    stdout: '10000 f00000.txt f09999.txt'
+    verb calls by the provider {'stat': 1, 'ls': 40}; policy steps 41; wasiverse file calls 42 faults 0
+--- python os.walk /work/sub
+    stdout: "/work/sub [] ['deep.txt']"
+    verb calls by the provider {'stat': 1, 'ls': 1}; policy steps 2; wasiverse file calls 3 faults 0
+--- python opens five paths, as ann
+    stdout: '/work/none.txt FileNotFoundError 44\n/private/hidden.txt FileNotFoundError 44\n/private/listed.txt PermissionError 2\n/work/a.txt read\n/work IsADirectoryError 31\n[False, False, True]'
+    verb calls by the provider {'read': 5, 'stat': 3}; policy steps 8; wasiverse file calls 14 faults 0
+--- python opens five paths, as carol (no grant)
+    stdout: '/work/none.txt FileNotFoundError 44\n/private/hidden.txt FileNotFoundError 44\n/private/listed.txt FileNotFoundError 44\n/work/a.txt FileNotFoundError 44\n/work FileNotFoundError 44\n[False, False, False]'
+    verb calls by the provider {'read': 5, 'stat': 3}; policy steps 8; wasiverse file calls 8 faults 0
+--- python opens five paths, anonymous
+    stdout: '/work/none.txt PermissionError 2\n/private/hidden.txt PermissionError 2\n/private/listed.txt PermissionError 2\n/work/a.txt PermissionError 2\n/work PermissionError 2\n[False, False, False]'
+    verb calls by the provider {'read': 5, 'stat': 3}; policy steps 8; wasiverse file calls 8 faults 0
+--- python lists the root, /bin, /dev, reads /dev/null and /dev/stdin, as ann
+    stdout: "['bin', 'dev', 'mcp', 'private', 'trash', 'work'] [] ['null', 'stderr', 'stdin', 'stdout']\n''\nstdin 28"
+    verb calls by the provider {'stat': 3, 'ls': 3, 'read': 2}; policy steps 8; wasiverse file calls 14 faults 0
+--- python mkdir on the read-only mount
+    stdout: 'PermissionError 63'
+    verb calls by the provider {}; policy steps 0; wasiverse file calls 0 faults 0
+--- python reads big.txt while another caller rewrites it after the first window
+    stdout: 'OSError 72'
+    verb calls by the provider {'read': 2}; policy steps 2; wasiverse file calls 20 faults 0
+--- pandas read_csv of data.csv, as ann
+    stdout: '2150'
+    verb calls by the provider {'stat': 16, 'read': 4}; policy steps 20; wasiverse file calls 25 faults 0
+--- perl reads a.txt and lists /work/sub, as ann
+    stdout: 'héllo\nworld\ndeep.txt'
+    verb calls by the provider {'stat': 3, 'read': 1, 'ls': 1}; policy steps 5; wasiverse file calls 10 faults 0

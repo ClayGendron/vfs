@@ -1,0 +1,5 @@
+awk     exit None, stopped 'out of bounds memory access', last line []
+jq      exit None, stopped 'out of bounds memory access', last line []
+perl    exit None, stopped 'out of bounds memory access', last line []
+node    exit 1, stopped None, last line ['    at f (//eval.js:1:20)']
+python  exit 1, stopped None, last line ['RecursionError: maximum recursion depth exceeded']

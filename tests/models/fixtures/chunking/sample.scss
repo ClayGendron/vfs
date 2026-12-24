@@ -1,0 +1,63 @@
+// A fixture stylesheet: nested rules larger than one chunk, so the cuts fall inside them.
+
+@use "sass:math";
+
+$gutter: 12px;
+$tones: (calm: #2a6f97, alert: #b3261e);
+
+@mixin raised($depth: 2px) {
+  $soft: rgba(0, 0, 0, 0.2);
+  $deep: rgba(0, 0, 0, 0.3);
+  border-radius: math.div($gutter, 3);
+  box-shadow: 0 $depth ($depth * 2) $soft;
+
+  &:hover {
+    box-shadow: 0 ($depth * 2) ($depth * 4) $deep;
+  }
+
+  @if $depth > 4px {
+    outline: 1px solid $deep;
+  } @else {
+    outline: none;
+  }
+}
+
+%quiet {
+  color: map-get($tones, calm);
+  opacity: 0.8;
+}
+
+.aside {
+  @extend %quiet;
+  @include raised { color: red; }
+}
+
+/* An include, a parent selector and a media query inside a rule. */
+
+.notice {
+  @include raised(3px);
+  padding: $gutter;
+
+  .heading {
+    margin-bottom: math.div($gutter, 2);
+
+    @media (min-width: 40em) {
+      font-size: 1.5rem;
+    }
+  }
+
+  &--wide {
+    padding: $gutter ($gutter * 3);
+  }
+
+  > .action {
+    @include raised($depth: 6px);
+    margin-left: auto;
+  }
+}
+
+@each $name, $tone in $tones {
+  .notice--#{$name} {
+    border-left: 4px solid $tone;
+  }
+}

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from collections import UserList
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -37,7 +38,9 @@ from tests.support.replay_contract import counted, heads
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import recorded
 from tests.support.vids import vid_in
+from vfs import Decision, Step, policy
 from vfs import offload as offload_module
+from vfs import steps as steps_module
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import WriteConflictError, raise_if_failed
@@ -46,7 +49,7 @@ from vfs.ops import ALL_OPS, ByteRange, Op, TwoPathOperation
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.permissions import read_write
-from vfs.results import ANSWERS, ErrorKind, Outcome, ResultError, RetryClass, Rows, Severity, refused
+from vfs.results import ANSWERS, ErrorKind, Graph, Outcome, ResultError, RetryClass, Rows, Severity, refused
 from vfs.storage import MkdirCall, ResolvedPair, slicing
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.memory import InMemoryStorage
@@ -55,7 +58,8 @@ from vfs.sync import VirtualFileSystem
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Set as AbstractSet
 
 # ----------------------------------------------------------------------
 # single-shape verbs localize their dispatch
@@ -2924,3 +2928,143 @@ async def test_route_restore_to_guards_every_router_refusal() -> None:
     # Closed VFS refuses restore(to=...).
     await root.close()
     assert (await root.restore("/a.txt", to="/b.txt")).errors[0].kind == ErrorKind.backend_unavailable
+
+
+def _column_shapes(names: tuple[str, ...]) -> tuple[AbstractSet[str] | Sequence[str], ...]:
+    """Every admitted container shape carrying *names*, plus a sequence with duplicates."""
+    return (
+        frozenset(names),
+        set(names),
+        dict.fromkeys(names).keys(),
+        list(names),
+        [*names, names[0]],
+        tuple(names),
+        UserList(names),
+    )
+
+
+async def test_all_eight_verbs_accept_sequence_and_set_columns_without_raising(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mutant: skip router normalization of columns on any of the eight read verbs or leak TypeError/ExceptionGroup."""
+    seen_policy: list[tuple[str, object, type]] = []
+    seen_call_columns: list[tuple[str, object, type]] = []
+    real_build = steps_module.build
+
+    def spy_build(op: Op, call: Any, **kwargs: Any) -> Step:
+        if "columns" in call:
+            cols = call["columns"]
+            seen_call_columns.append((op, cols, type(cols)))
+        return real_build(op, call, **kwargs)
+
+    monkeypatch.setattr(steps_module, "build", spy_build)
+
+    @policy
+    async def record_columns(step: Step) -> Decision:
+        if hasattr(step, "columns"):
+            cols = step.columns
+            seen_policy.append((step.verb, cols, type(cols)))
+        return Decision.allow()
+
+    system = Authority.system()
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_policy(record_columns)
+    assert (await fs.set_posture("/", "read_write", authority=system)).success
+    assert (await fs.write(path="/d/a.txt", content="alpha needle\n", parents=True, authority=system)).success
+    assert (await fs.write(path="/d/a.txt", content="alpha needle v2\n", authority=system)).success
+    assert (await fs.write(path="/d/b.txt", content="beta needle\n", authority=system)).success
+    assert (await fs.mkedge(source="/d/a.txt", target="/d/b.txt", edge_type="rel", authority=system)).success
+
+    verb_cases: tuple[tuple[str, tuple[str, ...], Callable[[Any], Awaitable[Any]]], ...] = (
+        ("read", ("content", "size_bytes"), lambda c: fs.read("/d/a.txt", columns=c, authority=ALICE)),
+        ("read", ("content", "size_bytes"), lambda c: fs.read("/d/a.txt", range=(0, 5), columns=c, authority=ALICE)),
+        ("read", ("content", "size_bytes"), lambda c: fs.read("/d/a.txt", version=1, columns=c, authority=ALICE)),
+        ("read", ("content",), lambda c: fs.read("/dev/null", columns=c, authority=ALICE)),
+        ("stat", ("can_read", "size_bytes"), lambda c: fs.stat("/d/a.txt", columns=c, authority=ALICE)),
+        ("ls", ("can_read", "size_bytes"), lambda c: fs.ls("/d", columns=c, authority=ALICE)),
+        ("tree", ("size_bytes",), lambda c: fs.tree("/d", columns=c, authority=ALICE)),
+        ("glob", ("size_bytes",), lambda c: fs.glob("*", columns=c, authority=ALICE)),
+        ("glob", ("can_read", "size_bytes"), lambda c: fs.glob("*", paths=["/d"], columns=c, authority=ALICE)),
+        ("grep", ("content", "size_bytes"), lambda c: fs.grep("needle", columns=c, authority=ALICE)),
+        ("search", ("size_bytes",), lambda c: fs.search("needle", columns=c, authority=ALICE)),
+        ("traverse", ("size_bytes",), lambda c: fs.traverse("outbound", "/d/a.txt", columns=c, authority=ALICE)),
+    )
+
+    for verb, col_names, invoke in verb_cases:
+        expected_set = frozenset(col_names)
+        shapes = _column_shapes(col_names)
+        seen_policy.clear()
+        seen_call_columns.clear()
+        baseline = await invoke(shapes[0])
+        assert baseline.success is True, (verb, baseline.errors)
+        if isinstance(baseline, Graph):
+            assert verb == "traverse" and len(baseline.nodes) == 2
+        else:
+            assert len(baseline.rows) >= 1, verb
+        assert seen_call_columns and seen_call_columns[-1] == (verb, expected_set, frozenset)
+        assert seen_policy and seen_policy[-1] == (verb, expected_set, frozenset)
+
+        for shape in shapes[1:]:
+            seen_policy.clear()
+            seen_call_columns.clear()
+            got = await invoke(shape)
+            assert got.success is True, (verb, type(shape), got.errors)
+            assert got.errors == baseline.errors, (verb, type(shape))
+            if isinstance(baseline, Graph):
+                assert isinstance(got, Graph)
+                assert got.nodes == baseline.nodes and got.edges == baseline.edges
+            else:
+                assert not isinstance(got, Graph)
+                assert got.rows == baseline.rows, (verb, type(shape))
+            assert seen_call_columns and seen_call_columns[-1] == (verb, expected_set, frozenset), (verb, type(shape))
+            assert seen_policy and seen_policy[-1] == (verb, expected_set, frozenset), (verb, type(shape))
+
+        # Refused shapes classify as invalid and never raise on any of the eight verbs.
+        bad = await invoke("content")
+        assert bad.success is False and bad.errors[0].kind is ErrorKind.invalid, verb
+
+    # AsyncSession forwards widened set/sequence columns cleanly across all eight verbs.
+    session = await fs.session("cols-async", principal="alice")
+    for cols in _column_shapes(("content", "size_bytes")):
+        assert (await session.read("/d/a.txt", columns=cols)).success
+        assert (await session.stat("/d/a.txt", columns=cols)).success
+        assert (await session.ls("/d", columns=cols)).success
+        assert (await session.tree("/d", columns=cols)).success
+        assert (await session.glob("*", paths=["/d"], columns=cols)).success
+        assert (await session.grep("needle", columns=cols)).success
+        assert (await session.search("needle", columns=cols)).success
+        walk = await session.traverse("outbound", "/d/a.txt", columns=cols)
+        assert isinstance(walk, Graph) and walk.success and len(walk.nodes) == 2
+
+    await fs.close()
+
+    # VirtualFileSystem and sync Session accept all admitted set/sequence shapes across all eight verbs.
+    def _check_sync_facades() -> None:
+        with VirtualFileSystem(storage=InMemoryStorage()) as sfs:
+            assert sfs.set_posture("/", "read_write", authority=system).success
+            assert sfs.write(path="/d/a.txt", content="alpha needle\n", parents=True, authority=system).success
+            assert sfs.write(path="/d/b.txt", content="beta needle\n", authority=system).success
+            assert sfs.mkedge(source="/d/a.txt", target="/d/b.txt", edge_type="rel", authority=system).success
+            ssession = sfs.session("cols-sync", principal="alice")
+            for cols in _column_shapes(("content", "size_bytes")):
+                assert sfs.read("/d/a.txt", columns=cols, authority=ALICE).success
+                assert sfs.stat("/d/a.txt", columns=cols, authority=ALICE).success
+                assert sfs.ls("/d", columns=cols, authority=ALICE).success
+                assert sfs.tree("/d", columns=cols, authority=ALICE).success
+                assert sfs.glob("*", paths=["/d"], columns=cols, authority=ALICE).success
+                assert sfs.grep("needle", columns=cols, authority=ALICE).success
+                assert sfs.search("needle", columns=cols, authority=ALICE).success
+                swalk = sfs.traverse("outbound", "/d/a.txt", columns=cols, authority=ALICE)
+                assert isinstance(swalk, Graph) and swalk.success and len(swalk.nodes) == 2
+
+                assert ssession.read("/d/a.txt", columns=cols).success
+                assert ssession.stat("/d/a.txt", columns=cols).success
+                assert ssession.ls("/d", columns=cols).success
+                assert ssession.tree("/d", columns=cols).success
+                assert ssession.glob("*", paths=["/d"], columns=cols).success
+                assert ssession.grep("needle", columns=cols).success
+                assert ssession.search("needle", columns=cols).success
+                sswalk = ssession.traverse("outbound", "/d/a.txt", columns=cols)
+                assert isinstance(sswalk, Graph) and sswalk.success and len(sswalk.nodes) == 2
+
+    await asyncio.to_thread(_check_sync_facades)

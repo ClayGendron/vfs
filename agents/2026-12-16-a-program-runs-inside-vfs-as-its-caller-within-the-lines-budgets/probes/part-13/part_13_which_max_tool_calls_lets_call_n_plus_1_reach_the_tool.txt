@@ -1,0 +1,19 @@
+N (verb_calls) = 3; each program makes 5 door calls
+python, max_tool_calls=3: calls reaching the tool=[1, 2] call N+1 reaches=False frames=6 exit=0
+    call 1 reached | call 2 reached | call 3 budget_exceeded | call 4 budget_exceeded | call 5 budget_exceeded
+python, max_tool_calls=4: calls reaching the tool=[1, 2, 3] call N+1 reaches=False frames=6 exit=0
+    call 1 reached | call 2 reached | call 3 reached | call 4 budget_exceeded | call 5 budget_exceeded
+python, max_tool_calls=5: calls reaching the tool=[1, 2, 3, 4] call N+1 reaches=True frames=6 exit=0
+    call 1 reached | call 2 reached | call 3 reached | call 4 reached | call 5 budget_exceeded
+perl, call frames only, max_tool_calls=3: calls reaching the tool=[1, 2, 3] call N+1 reaches=False frames=5 exit=0
+    call 1 reached | call 2 reached | call 3 reached | call 4 budget_exceeded | call 5 budget_exceeded
+perl, call frames only, max_tool_calls=4: calls reaching the tool=[1, 2, 3, 4] call N+1 reaches=True frames=5 exit=0
+    call 1 reached | call 2 reached | call 3 reached | call 4 reached | call 5 budget_exceeded
+perl, call frames only, max_tool_calls=5: calls reaching the tool=[1, 2, 3, 4, 5] call N+1 reaches=True frames=5 exit=0
+    call 1 reached | call 2 reached | call 3 reached | call 4 reached | call 5 reached
+perl, a list frame first, max_tool_calls=3: calls reaching the tool=[1, 2] call N+1 reaches=False frames=6 exit=0
+    call 1 reached | call 2 reached | call 3 budget_exceeded | call 4 budget_exceeded | call 5 budget_exceeded
+perl, a list frame first, max_tool_calls=4: calls reaching the tool=[1, 2, 3] call N+1 reaches=False frames=6 exit=0
+    call 1 reached | call 2 reached | call 3 reached | call 4 budget_exceeded | call 5 budget_exceeded
+perl, a list frame first, max_tool_calls=5: calls reaching the tool=[1, 2, 3, 4] call N+1 reaches=True frames=6 exit=0
+    call 1 reached | call 2 reached | call 3 reached | call 4 reached | call 5 budget_exceeded

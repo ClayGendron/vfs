@@ -1,0 +1,65 @@
+--- 1. folder last (CPython puts it first): which file each name comes from
+    exit 1 trapped None
+    out| STORED pyarrow.py ran
+    err|   File "/usr/local/lib/python315.zip/pandas/compat/__init__.py", line 29, in <module>
+    err|   File "/usr/local/lib/python315.zip/pandas/compat/pyarrow.py", line 14, in <module>
+    err| AttributeError: module 'pyarrow' has no attribute '__version__'
+    provider calls 65; bytecode or extension paths asked ['/work/__pycache__/pyarrow.cpython-315.pyc']; write-shaped calls []
+--- 2. folder first, as CPython places a script's folder
+    exit 0 trapped None
+    out| STORED random.py ran
+    out| STORED numpy.py ran
+    out| STORED pandas.py ran
+    out| random /work/random.py
+    out| numpy /work/numpy.py
+    out| pandas /work/pandas.py
+    out| helpers /work/helpers.py 42
+    provider calls 64; bytecode or extension paths asked ['/work/__pycache__/helpers.cpython-315.pyc', '/work/__pycache__/numpy.cpython-315.pyc', '/work/__pycache__/pandas.cpython-315.pyc', '/work/__pycache__/random.cpython-315.pyc']; write-shaped calls []
+--- an image by make_package_snapshot(('numpy', 'pandas'), root=False): image_bytes 71172096, prelude 'import numpy\nimport pandas\n', home '/tmp/.home-snapshot', guest_paths ('/usr/local/lib',), env_names ()
+--- 3. folder last, from that image
+    exit 0 trapped None
+    out| random /usr/local/lib/python315.zip/random.pyc
+    out| numpy /usr/local/lib/python315.zip/numpy/__init__.pyc
+    out| pandas /usr/local/lib/python315.zip/pandas/__init__.pyc
+    out| helpers /work/helpers.py 42
+    provider calls 37; bytecode or extension paths asked ['/work/__pycache__/helpers.cpython-315.pyc']; write-shaped calls []
+--- 4a. make a bytecode file with helpers.py's header
+    exit 0 trapped None
+    out| Ug4NCgAAAADbSiNrGwAAAOMAAAAAAAAAAAAAAAABAAAAAAAAAPMOAAAAgAAAAFEAFQBzAFAHIQApAWMBAAAAAAAAAAAAAAABAAAAAwAAAPMIAAAAgAAAAFEAIQApAdoHUExBTlRFRKkAKQHaAXhzAQAAACbaEC93b3JrL2hlbHBlcnMucHnaBWNsZWFucgcAAAABAAAA
+    provider calls 1; bytecode or extension paths asked []; write-shaped calls []
+--- 4b. folder last, a planted bytecode file beside helpers.py (stock finder)
+    exit 1 trapped None
+    out| STORED pyarrow.py ran
+    err|   File "/usr/local/lib/python315.zip/pandas/compat/__init__.py", line 29, in <module>
+    err|   File "/usr/local/lib/python315.zip/pandas/compat/pyarrow.py", line 14, in <module>
+    err| AttributeError: module 'pyarrow' has no attribute '__version__'
+    provider calls 65; bytecode or extension paths asked ['/work/__pycache__/pyarrow.cpython-315.pyc']; write-shaped calls []
+--- 4c. the same from the pandas image
+    exit 0 trapped None
+    out| random /usr/local/lib/python315.zip/random.pyc
+    out| numpy /usr/local/lib/python315.zip/numpy/__init__.pyc
+    out| pandas /usr/local/lib/python315.zip/pandas/__init__.pyc
+    out| helpers /work/helpers.py PLANTEDPLANTED
+    provider calls 36; bytecode or extension paths asked ['/work/__pycache__/helpers.cpython-315.pyc']; write-shaped calls []
+--- 5a. state: first run from the default image
+    exit 0 trapped None
+    out| seen None mods 598
+    out| random 0.211158887199132 urandom 23b8aa41 hash -1197795309
+    provider calls 39; bytecode or extension paths asked []; write-shaped calls []
+--- 5b. state: second run from the default image
+    exit 0 trapped None
+    out| seen None mods 598
+    out| random 0.7696209082942015 urandom c6612033 hash -1197795309
+    provider calls 39; bytecode or extension paths asked []; write-shaped calls []
+--- 5c. state: first run from the pandas image
+    exit 0 trapped None
+    out| seen None mods 598
+    out| random 0.2664208725476074 urandom 7a1dc53e hash -1197795309
+    provider calls 23; bytecode or extension paths asked []; write-shaped calls []
+--- 5d. state: second run from the pandas image
+    exit 0 trapped None
+    out| seen None mods 598
+    out| random 0.01959057744854542 urandom 9966c8e4 hash -1197795309
+    provider calls 23; bytecode or extension paths asked []; write-shaped calls []
+--- 6. four runs from one image at once: [(0, b'0.6415871950799631'), (0, b'0.08676819805527547'), (0, b'0.27155822727608203'), (0, b'0.20571148676797946')]
+stats {'compiled': 0, 'loaded': 2, 'written': 0, 'snapshots_made': 1, 'snapshots_restored': 8, 'sessions_open': 0, 'tool_threads_running': 0}

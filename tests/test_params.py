@@ -4,6 +4,7 @@ matrix (invalid, parameter named, zero dispatch), and the precedence pins."""
 from __future__ import annotations
 
 import inspect
+from collections import UserList
 from typing import TYPE_CHECKING, Any, cast, get_args
 
 import pytest
@@ -33,6 +34,7 @@ from vfs.session_guard import GuardedVerbs, SessionGuard
 from vfs.storage.backends.database.backend import DatabaseStorage
 from vfs.storage.grants import GRANTABLE_LEVELS, Posture
 from vfs.sync import Session, VirtualFileSystem
+from vfs.tool_context import AsyncToolContext, ToolContext, VerbHost
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
@@ -132,6 +134,17 @@ def test_the_version_preconditions_are_gone_from_every_face_and_the_table() -> N
     assert {spec.name for spec in PARAMS["write"]} >= {"if_vid", "if_vids", "if_absent"}
 
 
+def test_columns_is_annotated_alike_on_every_face() -> None:
+    """Breaks if one face's type is narrower than the shapes the gate admits, which a type checker then refuses."""
+    faces = (AsyncVirtualFileSystem, VirtualFileSystem, AsyncSession, Session, VerbHost, AsyncToolContext, ToolContext)
+    taking = [op for op, specs in PARAMS.items() if any(spec.name == "columns" for spec in specs)]
+    assert len(taking) == 8
+    for op in taking:
+        for face in faces:
+            annotation = inspect.signature(getattr(face, op)).parameters["columns"].annotation
+            assert annotation == "AbstractSet[str] | Sequence[str] | None", (face.__name__, op)
+
+
 _THE_ELEVEN = frozenset(
     {"write", "edit", "mkdir", "delete", "restore", "copy", "move", "mkedge", "rmedge", "grant", "revoke"}
 )
@@ -192,6 +205,8 @@ def test_the_filing_keyword_sits_on_the_twelve_changing_methods_of_a_storage_and
 
 GUARDED = ("read", "write", "edit", "delete", "move", "copy", "chmod", "restore", "accept_body")
 PRECONDITIONS = frozenset({"if_vid", "if_vids", "if_dest_vid", "if_dest_vids"})
+GIVEN = frozenset({"write", "delete", "move", "copy"})
+"""The verbs a caller of the guard may give a vid of its own, for the one path a call names."""
 
 
 @pytest.mark.parametrize("op", GUARDED)
@@ -200,9 +215,11 @@ def test_a_guarded_verb_takes_the_kernels_arguments_but_the_preconditions_it_fil
         taken = inspect.signature(getattr(owner, op)).parameters.values()
         return [(each.name, each.default, each.kind) for each in taken if each.name not in without]
 
-    guard = shape(SessionGuard, without=set())
-    assert guard == shape(AsyncVirtualFileSystem, without=PRECONDITIONS)
-    assert shape(AsyncSession, without=set()) == [each for each in guard if each[0] != "authority"]
+    filled = {"if_vids", "if_dest_vids"} if op in GIVEN else PRECONDITIONS
+    assert shape(SessionGuard, without=set()) == shape(AsyncVirtualFileSystem, without=filled)
+    session = shape(AsyncSession, without=set())
+    assert session == shape(AsyncVirtualFileSystem, without=PRECONDITIONS | {"authority"})
+    assert PRECONDITIONS.isdisjoint(name for name, _, _ in session)
     protocol = [each.name for each in inspect.signature(getattr(GuardedVerbs, op)).parameters.values()]
     assert protocol == [name for name, _, _ in shape(AsyncVirtualFileSystem, without=set())]
 
@@ -706,3 +723,123 @@ def test_transfer_if_dest_vids_param_rules() -> None:
         assert param_violation(op, {"src": "/a", "dest": "/b", "if_vid": vid}) is None
         assert param_violation(op, {batch: [], "if_vids": {"/a": vid}}) is None
         assert param_violation(op, {batch: [], "replace": True, "if_vids": {"/a": vid}}) is None
+
+
+async def test_columns_accepts_sets_and_sequences_and_refuses_other_shapes() -> None:
+    """Mutant: reject Set/Sequence shapes, admit str/bytes/dict/iterators, skip OneBody, or drop normalize_columns."""
+    read_ops: tuple[tuple[Op, dict[str, object]], ...] = (
+        ("read", {"path": "/a"}),
+        ("stat", {"path": "/a"}),
+        ("ls", {"path": "/"}),
+        ("tree", {"path": "/"}),
+        ("glob", {"pattern": "*"}),
+        ("grep", {"pattern": "x"}),
+        ("search", {"query": "x"}),
+        ("traverse", {"method": "outbound", "path": "/a"}),
+    )
+    admitted: tuple[object, ...] = (
+        frozenset({"content", "size_bytes"}),
+        {"content", "size_bytes"},
+        {"content": 1, "size_bytes": 2}.keys(),
+        ["content", "size_bytes"],
+        ["content", "content", "size_bytes"],
+        ("content", "size_bytes"),
+        ("content", "content"),
+        UserList(["content", "size_bytes"]),
+        UserList(["content", "content"]),
+        frozenset(),
+        set(),
+        {}.keys(),
+        [],
+        (),
+        UserList(),
+    )
+    for op, base_call in read_ops:
+        for cols in admitted:
+            assert param_violation(op, {**base_call, "columns": cols}) is None, (op, cols)
+
+    # OneBody rejects both-body and no-body columns across every admitted set/sequence shape.
+    bad_body_shapes: tuple[object, ...] = (
+        frozenset({"content", "data"}),
+        {"content", "data"},
+        {"content": 1, "data": 2}.keys(),
+        ["content", "data"],
+        ("content", "data"),
+        UserList(["content", "data"]),
+        frozenset({"size_bytes"}),
+        {"size_bytes"},
+        {"size_bytes": 1}.keys(),
+        ["size_bytes"],
+        ("size_bytes",),
+        UserList(["size_bytes"]),
+    )
+    for cols in bad_body_shapes:
+        problem = param_violation("read", {"path": "/a", "range": (0, 4), "columns": cols})
+        assert problem == "read range: a ranged read projects exactly one of content and data", cols
+
+    good_body_shapes: tuple[object, ...] = (
+        frozenset({"content", "size_bytes"}),
+        {"content", "size_bytes"},
+        {"content": 1, "size_bytes": 2}.keys(),
+        ["content", "content", "size_bytes"],
+        ("content", "size_bytes"),
+        UserList(["content", "content"]),
+    )
+    for cols in good_body_shapes:
+        assert param_violation("read", {"path": "/a", "range": (0, 4), "columns": cols}) is None, cols
+
+    refused_containers: tuple[object, ...] = (
+        "content",
+        b"content",
+        bytearray(b"content"),
+        memoryview(b"content"),
+        {"content": 1},
+        {"content": 1}.values(),
+        (c for c in ("content",)),
+        iter(["content"]),
+        123,
+    )
+    fs = RecorderFS()
+    for bad in refused_containers:
+        expected = f"read columns must be a set or sequence of strings, got {type(bad).__name__}"
+        assert param_violation("read", {"path": "/a", "columns": bad}) == expected, bad
+        result = await fs.read("/a", columns=cast("Any", bad))
+        assert result.success is False and result.errors[0].kind is ErrorKind.invalid, bad
+        assert expected in result.errors[0].message, result.errors[0].message
+        assert fs.calls == [], bad
+
+    bad_items: tuple[tuple[object, str], ...] = (
+        (["content", 7], "int"),
+        (("content", 7), "int"),
+        (UserList(["content", 7]), "int"),
+        ({"content", 7}, "int"),
+        (frozenset({"content", 7}), "int"),
+        ({"content": 1, 7: 2}.keys(), "int"),
+        ({"content": 1}.items(), "tuple"),
+    )
+    for bad, item_type in bad_items:
+        expected = f"read columns items must be strings, got {item_type}"
+        assert param_violation("read", {"path": "/a", "columns": bad}) == expected, bad
+        result = await fs.read("/a", columns=cast("Any", bad))
+        assert result.success is False and result.errors[0].kind is ErrorKind.invalid, bad
+        assert expected in result.errors[0].message, result.errors[0].message
+        assert fs.calls == [], bad
+
+    # normalize_columns preserves None and existing frozenset, collapses duplicates, and normalizes admitted shapes.
+    assert params_mod.normalize_columns(None) is None
+    existing = frozenset({"content", "size_bytes"})
+    assert params_mod.normalize_columns(existing) is existing
+    for cols, expected_set in (
+        ({"content", "size_bytes"}, frozenset({"content", "size_bytes"})),
+        ({"content": 1, "size_bytes": 2}.keys(), frozenset({"content", "size_bytes"})),
+        (["content", "content", "size_bytes"], frozenset({"content", "size_bytes"})),
+        (("content",), frozenset({"content"})),
+        (UserList(["content", "content"]), frozenset({"content"})),
+        ([], frozenset()),
+        ((), frozenset()),
+        (set(), frozenset()),
+        ({}.keys(), frozenset()),
+        (UserList(), frozenset()),
+    ):
+        normalized = params_mod.normalize_columns(cast("Any", cols))
+        assert type(normalized) is frozenset and normalized == expected_set

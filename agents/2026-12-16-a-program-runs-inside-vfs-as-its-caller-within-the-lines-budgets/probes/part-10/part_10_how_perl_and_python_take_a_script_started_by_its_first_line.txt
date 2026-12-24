@@ -1,0 +1,64 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+A. perl, the #! word -w, then the path, then two words
+  argv ['-w', '/work/s.pl', 'x y', 'z']
+  exit 0
+  stdout '0=/work/s.pl argv=x y|z\nu='
+  stderr 'Use of uninitialized value $u in concatenation (.) or string at /work/s.pl line 2.'
+  calls on /work: [('stat', '/work/s.pl'), ('read', '/work/s.pl')]
+  secret in output: False
+B. perl, no word handed: does perl read -w from the #! line itself
+  argv ['/work/s.pl']
+  exit 0
+  stdout '0=/work/s.pl argv=\nu='
+  stderr 'Use of uninitialized value $u in concatenation (.) or string at /work/s.pl line 2.'
+  calls on /work: [('stat', '/work/s.pl'), ('read', '/work/s.pl')]
+  secret in output: False
+C. perl, a script whose #! line is the env form
+  argv ['/work/env.pl']
+  exit 0
+  stdout 'env-form ran'
+  stderr ''
+  calls on /work: [('stat', '/work/env.pl'), ('read', '/work/env.pl')]
+  secret in output: False
+D. python3, the #! word -u, then the path, then one word
+  argv ['-u', '/work/s.py', 'a']
+  exit 0
+  stdout "argv ['/work/s.py', 'a'] file /work/s.py"
+  stderr ''
+  calls on /work: [('stat', '/work/s.py'), ('read', '/work/s.py'), ('read', '/work/s.py'), ('stat', '/work/s.py'), ('read', '/work/s.py'), ('read', '/work/s.py')]
+  secret in output: False
+E. python3, two options as Linux hands them, one word '-u -B'
+  argv ['-u -B', '/work/s.py']
+  exit 2
+  stdout ''
+  stderr 'unknown option -u -B'
+  calls on /work: []
+  secret in output: False
+F. python3, an error in a readable script: its traceback reads the script again
+  argv ['/work/boom.py']
+  exit 1
+  stdout ''
+  stderr 'Traceback (most recent call last):\n  File "/work/boom.py", line 4, in <module>\n    print(x / y)  # TOP-SECRET-LINE\n          ~~^~~\nZeroDivisionError: division by zero'
+  calls on /work: [('stat', '/work/boom.py'), ('read', '/work/boom.py'), ('read', '/work/boom.py'), ('stat', '/work/boom.py'), ('read', '/work/boom.py'), ('read', '/work/boom.py'), ('stat', '/work/boom.py'), ('read', '/work/boom.py')]
+  secret in output: True
+G. python3, the script refused EACCES
+  argv ['/work/hidden.py']
+  exit 2
+  stdout ''
+  stderr "/usr/local/bin/python.wasm: can't open file '/work/hidden.py': [Errno 2] Permission denied"
+  calls on /work: [('stat', '/work/hidden.py'), ('read', '/work/hidden.py'), ('read', '/work/hidden.py'), ('stat', '/work/hidden.py'), ('read', '/work/hidden.py')]
+  secret in output: False
+H. perl, the script refused EACCES
+  argv ['/work/hidden.pl']
+  exit 13
+  stdout ''
+  stderr 'Can\'t open perl script "/work/hidden.pl": Permission denied'
+  calls on /work: [('stat', '/work/hidden.pl'), ('read', '/work/hidden.pl')]
+  secret in output: False
+I. python3, an error in a script whose reads after the first four are refused, as if its read was revoked mid-run
+  argv ['/work/boom.py']
+  exit 1
+  stdout ''
+  stderr 'Traceback (most recent call last):\n  File "/work/boom.py", line 4, in <module>\nZeroDivisionError: division by zero'
+  calls on /work: [('stat', '/work/boom.py'), ('read', '/work/boom.py'), ('read', '/work/boom.py'), ('stat', '/work/boom.py'), ('read', '/work/boom.py'), ('read', '/work/boom.py'), ('stat', '/work/boom.py'), ('read', '/work/boom.py')]
+  secret in output: False

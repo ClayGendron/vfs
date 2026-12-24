@@ -1,0 +1,9 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+importing the provider types loads wasiverse._native: False
+open(path, 'w'), write, close: exit 0 b''
+    ('open', '/work/new.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('stat_handle', 1)
+    ('write', 1, 5, 0, False)
+    ('close', 1, True)
+inodes: fstat ino twice False stat ino stable True fstat == stat False
+readdir inode of a.txt in two folders equal True stat inodes equal False b''

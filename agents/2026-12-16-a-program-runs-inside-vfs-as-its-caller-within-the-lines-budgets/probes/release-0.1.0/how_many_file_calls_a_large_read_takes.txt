@@ -1,0 +1,13 @@
+awk     3 MiB: exit 0, 3073 reads, 3073 of them of 1024 bytes, 2 other calls
+sed     3 MiB: exit 0, 3073 reads, 3073 of them of 1024 bytes, 2 other calls
+perl    3 MiB: exit 0, 49 reads, 49 of them of 65536 bytes, 4 other calls
+md5sum  3 MiB: exit 0, 49 reads, 48 of them of 65536 bytes, 3 other calls
+node    3 MiB: exit 0, 54 reads, 49 of them of 65536 bytes, 2 other calls
+python  3 MiB: exit 0, 49 reads, 49 of them of 65536 bytes, 3 other calls
+awk     3 MiB at 16 x 10 file calls: exit None, stopped 'out of file calls', read 0.16 MiB
+sed     3 MiB at 16 x 10 file calls: exit None, stopped 'out of file calls', read 0.16 MiB
+python  3 MiB at 16 x 10 file calls: exit 0, stopped None, read 3.00 MiB
+awk     3 MiB at 1024 x 10 file calls: exit 0, stopped None, read 3.00 MiB
+sed     3 MiB at 1024 x 10 file calls: exit 0, stopped None, read 3.00 MiB
+python  3 MiB at 1024 x 10 file calls: exit 0, stopped None, read 3.00 MiB
+sed     200 MiB at 160,000 file calls: exit None, stopped 'out of file calls', read 156 MiB

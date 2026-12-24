@@ -1,0 +1,18 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+== A. which entry points offer a checkpoint
+run: has a checkpoint or suspend keyword: False
+run_async: has a checkpoint or suspend keyword: False
+run_wasm: has a checkpoint or suspend keyword: False
+Session has checkpoint: True
+Session takes program= or argv=: False
+Session.run takes: ['self', 'code', 'fuel']
+== B. a checkpoint while a turn is blocked inside a provider call
+checkpoint during a blocked turn: RuntimeError a turn is already running in this session
+the turn then ended: 0 b'abc\n'
+== C. a checkpoint while a file is held open between turns
+checkpoint with a file open: SnapshotFailed cannot checkpoint session: left 1 file open; close them first
+== D. how large a saved checkpoint is
+x = 1: exit 0; saved 7,846,919 bytes; turn 0.01 s, checkpoint 0.11 s, save 0.14 s (research only)
+import pandas: exit 0; saved 22,269,576 bytes; turn 0.82 s, checkpoint 0.16 s, save 0.38 s (research only)
+== E. a saved checkpoint started in a second process
+second process: 0 b'42'

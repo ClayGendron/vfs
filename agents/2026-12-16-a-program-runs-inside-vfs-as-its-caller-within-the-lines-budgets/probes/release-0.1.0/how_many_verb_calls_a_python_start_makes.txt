@@ -1,0 +1,30 @@
+-c at /: exit 0, 0 verb calls, 0 file calls
+    []
+-c in /work: exit 0, 1 verb calls, 1 file calls
+    ['stat /work']
+standard input in /work: exit 0, 1 verb calls, 1 file calls
+    ['stat /work']
+a script at /: exit 0, 7 verb calls, 24 file calls
+    ['stat /s.py', 'stat /s.py', 'read /s.py', 'read /s.py', 'stat /s.py', 'read /s.py', 'read /s.py']
+a script in /work: exit 0, 8 verb calls, 25 file calls
+    ['stat /work', 'stat /work/s.py', 'stat /work/s.py', 'read /work/s.py', 'read /work/s.py', 'stat /work/s.py', 'read /work/s.py', 'read /work/s.py']
+a script in a folder below: exit 0, 8 verb calls, 25 file calls
+    ['stat /work', 'stat /work/below/s.py', 'stat /work/below/s.py', 'read /work/below/s.py', 'read /work/below/s.py', 'stat /work/below/s.py', 'read /work/below/s.py', 'read /work/below/s.py']
+a folder as the script: exit 0, 7 verb calls, 12 file calls
+    ['stat /work', 'stat /work/proj', 'stat /work/proj', 'stat /work/proj', 'ls /work/proj', 'stat /work/proj/__main__.py', 'read /work/proj/__main__.py']
+-m helpers: exit 0, 7 verb calls, 12 file calls
+    ['stat /work', 'stat /work', 'stat /work', 'stat /work', 'ls /work', 'stat /work/helpers.py', 'read /work/helpers.py']
+-c 'import pandas': exit 0, 1 verb calls, 1 file calls
+    ['stat /work']
+a script that imports pandas: exit 0, 8 verb calls, 25 file calls
+    ['stat /work', 'stat /work/pd.py', 'stat /work/pd.py', 'read /work/pd.py', 'read /work/pd.py', 'stat /work/pd.py', 'read /work/pd.py', 'read /work/pd.py']
+a script and one sibling: exit 0, 14 verb calls, 36 file calls
+    ['stat /work', 'stat /work/one.py', 'stat /work/one.py', 'read /work/one.py', 'read /work/one.py', 'stat /work/one.py', 'read /work/one.py', 'read /work/one.py', 'stat /work', 'stat /work', 'stat /work', 'ls /work', 'stat /work/helpers.py', 'read /work/helpers.py']
+a script and two siblings: exit 0, 17 verb calls, 43 file calls
+    ['stat /work', 'stat /work/two.py', 'stat /work/two.py', 'read /work/two.py', 'read /work/two.py', 'stat /work/two.py', 'read /work/two.py', 'read /work/two.py', 'stat /work', 'stat /work', 'stat /work', 'ls /work', 'stat /work/helpers.py', 'read /work/helpers.py', 'stat /work', 'stat /work/other.py', 'read /work/other.py']
+a script and a module of a package: exit 0, 20 verb calls, 46 file calls
+    ['stat /work', 'stat /work/pkgs.py', 'stat /work/pkgs.py', 'read /work/pkgs.py', 'read /work/pkgs.py', 'stat /work/pkgs.py', 'read /work/pkgs.py', 'read /work/pkgs.py', 'stat /work', 'stat /work', 'stat /work', 'ls /work', 'stat /work/pkg/__init__.py', 'read /work/pkg/__init__.py', 'stat /work/pkg', 'stat /work/pkg', 'stat /work/pkg', 'ls /work/pkg', 'stat /work/pkg/a.py', 'read /work/pkg/a.py']
+a script and a name nobody has: exit 0, 12 verb calls, 30 file calls
+    ['stat /work', 'stat /work/none.py', 'stat /work/none.py', 'read /work/none.py', 'read /work/none.py', 'stat /work/none.py', 'read /work/none.py', 'read /work/none.py', 'stat /work', 'stat /work', 'stat /work', 'ls /work']
+a script that is absent: exit 2, 6 verb calls, 6 file calls
+    ['stat /work', 'stat /work/absent.py', 'stat /work/absent.py', 'stat /work', 'stat /work/absent.py', 'read /work/absent.py']

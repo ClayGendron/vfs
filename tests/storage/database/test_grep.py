@@ -28,7 +28,7 @@ from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import WALL_TIME_CAUSE, Deadline
 from vfs.models import CONTENT_KINDS, Entry, EntryRow, GrepHit
-from vfs.models.rows import build_vfs_tables
+from vfs.models.rows import LIVE_NAME_INDEX, build_vfs_tables
 from vfs.offload import offload_pool
 from vfs.paths import Path
 from vfs.pattern_matching import ScopeChannel, compile_filter, compile_verifier
@@ -1512,11 +1512,15 @@ class TestChannelFacts:
 
     def test_the_disjunction_charges_its_true_bind_width(self) -> None:
         # An ext arm spends the pair (ext value, dot-suffix name); a
-        # name arm spends one — the count the executed statement pays.
+        # name arm spends one, whole or a prefix — the count the executed statement pays.
         _, ext_binds = self._facts(("*.py",))
         assert ext_binds == 2
         _, mixed_binds = self._facts(("*.py", "**/Makefile"))
         assert mixed_binds == 3
+        _, prefix_binds = self._facts(("test_*.py",))
+        assert prefix_binds == 3
+        _, exact_ext_binds = self._facts(("SKILL.md",))
+        assert exact_ext_binds == 3
 
     def test_an_ext_arm_carries_the_dotfile_rescue(self) -> None:
         sql = self._sql(("*.py",))
@@ -1526,8 +1530,11 @@ class TestChannelFacts:
 
     def test_a_name_literal_arm_pins_equality(self) -> None:
         sql = self._sql(("**/Makefile",))
-        assert "= 'Makefile'" in sql
+        assert "vfs_entries.name = 'Makefile'" in sql
         assert "LIKE" not in sql
+        unicode_sql = self._sql(("**/café.md", "**/🚀.md"))
+        assert "vfs_entries.name = 'café.md'" in unicode_sql
+        assert "vfs_entries.name = '🚀.md'" in unicode_sql
 
     def test_arms_union_and_facts_conjoin(self) -> None:
         sql = self._sql(("*.py", "**/Makefile"))
@@ -1540,6 +1547,51 @@ class TestChannelFacts:
         sql = self._sql(("test_*.py",), profile)
         assert "LIKE 'test\\_%'" in sql
         assert "ESCAPE" in sql
+
+    async def test_grep_with_whole_name_glob_seeks_live_name_index_in_path_order(self, tmp_path: Any) -> None:
+        """Guards: whole-name globs in scan-tier grep losing the live-name index seek or sorting,
+        for multi-byte filenames too."""
+        files = {f"/r{i % 20:02d}/f{i:04d}.md": "filler body" for i in range(400)}
+        files |= {
+            "/a/SKILL.md": "needle body",
+            "/b/c/SKILL.md": "needle body",
+            "/a/café.md": "needle body",
+            "/b/c/café.md": "needle body",
+            "/a/cafe.md": "needle body",
+            "/a/🚀.md": "needle body",
+            "/b/c/🚀.md": "needle body",
+        }
+        storage = await _fresh(tmp_path, files)
+        await storage._host.settle_statistics()
+        recorded: list[tuple[str, Any]] = []
+
+        def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+            if statement.startswith("SELECT") and "vfs_entries" in statement and "LIMIT" in statement:
+                recorded.append((statement, parameters))
+
+        engine = storage._host.engine.sync_engine
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            for name, expected in (
+                ("SKILL.md", ["/a/SKILL.md", "/b/c/SKILL.md"]),
+                ("café.md", ["/a/café.md", "/b/c/café.md"]),
+                ("🚀.md", ["/a/🚀.md", "/b/c/🚀.md"]),
+            ):
+                recorded.clear()
+                result = await storage.grep(pattern="needle", globs=(f"**/{name}",), allow_scan=True)
+                assert result.success is True, result.errors
+                assert [str(hit.path) for hit in result.rows] == expected, name
+                [(statement, params)] = recorded
+                assert "vfs_entries.name = ?" in statement and name in params, (name, params)
+                async with storage._host.session_factory() as session:
+                    conn = await session.connection(execution_options={"vfs_no_begin": True})
+                    plan = (await conn.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, params)).all()
+                details = [str(row[-1]) for row in plan]
+                assert any(LIVE_NAME_INDEX in detail for detail in details), (name, details)
+                assert not any("TEMP B-TREE" in detail for detail in details), (name, details)
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+            await storage.close()
 
 
 class TestLadderPricing:

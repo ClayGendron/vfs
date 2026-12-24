@@ -1,0 +1,38 @@
+## a commit in flight at a stop
+no stop                           : exit 0, stopped None, printed 'ok'; answered 2.0 s after the commit began; there True, then True: the answer was the last word
+    the verb answered (True, [])
+a cancel, the tool not waited for : cancelled; answered 0.3 s after the commit began; there False, then True: LANDED AFTER THE ANSWER
+    the verb answered None
+a cancel, the tool waited for     : cancelled; answered 2.0 s after the commit began; there True, then True: the answer was the last word
+    the verb answered None
+timeout_s=0.8, not waited for     : exit 0, stopped None, printed "timeout write timed out at the run's timeout"; answered 0.7 s after the commit began; there False, then True: LANDED AFTER THE ANSWER
+    the verb answered None
+timeout_s=0.8, waited for         : exit 0, stopped None, printed "timeout write timed out at the run's timeout"; answered 2.0 s after the commit began; there True, then True: the answer was the last word
+    the verb answered None
+    the run is cancelled as it waits: True
+timeout_s=0.8, then a cancel      : cancelled; answered 2.0 s after the commit began; there True, then True: the answer was the last word
+    the verb answered None
+## how requests are counted
+perl by name, max_tool_requests=4: 'ok ok ok budget_exceeded budget_exceeded' '' exit 0; tool ran 3; requests 6
+perl raw frames, max_tool_requests=4: 'ok  ok  ok  ok  budget_exceeded' '' exit 0; tool ran 4; requests 5
+node by name, max_tool_requests=4: 'ok ok ok budget_exceeded budget_exceeded' '' exit 0; tool ran 3; requests 6
+perl by name, max_tool_requests=None: 'ok ok ok ok ok' '' exit 0; tool ran 5; requests 6
+perl by name, max_tool_requests=0: 'protocol protocol protocol protocol protocol' '' exit 0; tool ran 0; requests 5
+node, 3 wrong arguments of 5: 'invalid_arguments invalid_arguments invalid_arguments budget_exceeded budget_exceeded' '' exit 0; tool ran 0; requests 6
+    invalid_arguments: 'ask: argument n: expected integer, got string', fault None
+    invalid_arguments: 'ask: argument n: expected integer, got string', fault None
+    invalid_arguments: 'ask: argument n: expected integer, got string', fault None
+## what an exception becomes, and the sizes
+a tool that raises: 'tool_error ask failed (internal error)' '' exit 0; tool ran 1; requests 2
+    tool_error: 'ask failed (internal error)', fault 'RuntimeError: /srv/secret'
+an answer of 16 MiB less 1 KiB: '16776192' '' exit 0; tool ran 1; requests 2
+an answer of 16 MiB: 'too_large the result of ask is 16777251 bytes encoded, over the 16777216-byte (16 MiB) cap' '' exit 0; tool ran 1; requests 2
+    too_large: 'the result of ask is 16777251 bytes encoded, over the 16777216-byte (16 MiB) cap', fault None
+4 MiB of a two-byte letter: '2097152' '' exit 0; tool ran 1; requests 2
+4 MiB of newlines: '4194304' '' exit 0; tool ran 1; requests 2
+8 MiB of a two-byte letter: 'too_large the result of ask is 25165859 bytes encoded, over the 16777216-byte (16 MiB) cap' '' exit 0; tool ran 1; requests 2
+    too_large: 'the result of ask is 25165859 bytes encoded, over the 16777216-byte (16 MiB) cap', fault None
+8 MiB of newlines: 'too_large the result of ask is 16777251 bytes encoded, over the 16777216-byte (16 MiB) cap' '' exit 0; tool ran 1; requests 2
+    too_large: 'the result of ask is 16777251 bytes encoded, over the 16777216-byte (16 MiB) cap', fault None
+a request over 1 MiB: 'too_large the frame is 1048640 bytes; at most 1048576 (1 MiB)' '' exit 0; tool ran 0; requests 2
+    too_large: 'the frame is 1048640 bytes; at most 1048576 (1 MiB)', fault None

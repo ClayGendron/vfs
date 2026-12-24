@@ -49,6 +49,11 @@ PAGES: Final = (
 )
 
 
+# Fenced blocks and code spans, which may hold anything, and then what Markdown reads as HTML.
+_CODE: Final = re.compile(r"^```.*?^```|`[^`\n]*`", re.MULTILINE | re.DOTALL)
+_HTML: Final = re.compile(r"<!--|</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?/?>")
+
+
 @pytest.mark.parametrize("name", PAGES)
 def test_every_python_fence_of_the_page_runs(name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     page = (DOCUMENTATION / name).read_text(encoding="utf-8")
@@ -61,6 +66,16 @@ def test_every_python_fence_of_the_page_runs(name: str, tmp_path: Path, monkeypa
     for transport in ("_serve_stdio", "_serve_http"):
         monkeypatch.setattr(serve_module, transport, _served)
     assert run_python_fences(page, _left_to_the_reader(name)) == []
+
+
+def test_no_page_holds_html_which_the_site_does_not_draw() -> None:
+    """Guards a page with a comment or a tag in it, which the site refuses to build."""
+    held = {}
+    for page in sorted(DOCUMENTATION.rglob("*.md")):
+        prose = _CODE.sub("", page.read_text(encoding="utf-8"))
+        if found := _HTML.findall(prose):
+            held[str(page.relative_to(DOCUMENTATION))] = found
+    assert held == {}
 
 
 def test_the_page_lists_the_verbs_that_are_served() -> None:

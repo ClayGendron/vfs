@@ -51,7 +51,7 @@ def test_refused_and_unknown_programs_live_together_in_unavailable() -> None:
     assert "curl" in unavailable_module.REFUSED_PROGRAMS
     assert "wget" in unavailable_module.REFUSED_PROGRAMS
     assert "git" in unavailable_module.UNKNOWN_PROGRAMS
-    assert "rg" in unavailable_module.UNKNOWN_PROGRAMS
+    assert "docker" in unavailable_module.UNKNOWN_PROGRAMS
     assert host_module.REFUSED_PROGRAMS is unavailable_module.REFUSED_PROGRAMS
     assert host_module.UNKNOWN_PROGRAMS is unavailable_module.UNKNOWN_PROGRAMS
 

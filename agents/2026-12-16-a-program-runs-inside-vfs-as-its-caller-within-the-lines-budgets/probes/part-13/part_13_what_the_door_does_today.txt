@@ -1,0 +1,118 @@
+== A. where a tool runs; the call is synchronous for the program
+--- echo: exit=0 trapped=None
+stdout: dict {'text': 'hi', 'n': 2}
+Echo the text and say where the tool ran.
+(text: str)
+tools record: frames=2 unlisted=0 abandoned=0
+   1 list None ok  26 1063 None
+   2 call echo ok  61 52 None
+files.calls: {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} fuel_used: 117671782
+tool ran on thread MainThread | same loop as the one awaiting run_async: True | main thread: MainThread
+== B. a tool's exception in the program
+--- fails: exit=0 trapped=None
+stdout: tool_error ToolError tool_error False 'no such path /secret/x'
+denied ToolDenied denied True 'refused at /secret/x'
+other ToolError tool_error False 'fails failed (internal error)'
+tools record: frames=4 unlisted=0 abandoned=0
+   1 list None ok  26 1063 None
+   2 call fails tool_error no such path /secret/x 69 90 None
+   3 call fails denied refused at /secret/x 65 84 None
+   4 call fails tool_error fails failed (internal error) 64 97 RuntimeError: /srv/store/secret broke
+files.calls: {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} fuel_used: 118412649
+== C. a slow tool under deadline_s=1 (tool sleeps 3 s)
+--- slow under deadline: exit=None trapped=deadline wall=1.06s
+tools record: frames=2 unlisted=0 abandoned=0
+   1 list None ok  26 1063 None
+   2 call slow timeout slow timed out at the run's deadline 61 101 None
+files.calls: {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} fuel_used: None
+slow cancelled: True
+== D. a large argument and a large answer
+--- large: exit=0 trapped=None
+stdout: arg 1000000 1000000
+arg 1100000 ToolTooLarge too_large the frame is 1100059 bytes; at most 1048576 (1 MiB)
+answer 15000000 15000000
+answer 17000000 ToolTooLarge too_large the result of big is 17000035 bytes encoded, over the 16777216-byte (16 MiB) cap
+tools record: frames=5 unlisted=0 abandoned=0
+   1 list None ok  26 1063 None
+   2 call echo ok  1000059 1000056 None
+   3 None None too_large the frame is 1100059 bytes; at most 1048576 (1 MiB) 1100059 121 None
+   4 call big ok  61 15000035 None
+   5 call big too_large the result of big is 17000035 bytes encoded, over the 16777216-byte (16 MiB) cap 61 147 None
+files.calls: {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} fuel_used: 892121356
+== E. max_tool_calls=5: the discovery frame counts
+--- budget: exit=0 trapped=None
+stdout: call 0 ok
+call 1 ok
+call 2 ok
+call 3 ok
+call 4 ToolBudgetExceeded budget_exceeded this run allows 5 tool frames; this was frame 6
+call 5 ToolBudgetExceeded budget_exceeded this run allows 5 tool frames; this was frame 7
+program goes on
+tools record: frames=7 unlisted=0 abandoned=0
+   1 list None ok  26 1063 None
+   2 call echo ok  60 51 None
+   3 call echo ok  60 51 None
+   4 call echo ok  60 51 None
+   5 call echo ok  60 51 None
+   6 None None budget_exceeded this run allows 5 tool frames; this was frame 6 60 123 None
+   7 None None budget_exceeded this run allows 5 tool frames; this was frame 7 60 123 None
+files.calls: {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} fuel_used: 119096535
+--- no frames at all: exit=0 trapped=None
+stdout: ImportError the host refused the tool list (budget_exceeded): this run allows 0 tool frames; this was frame 1
+tools record: frames=1 unlisted=0 abandoned=0
+   1 None None budget_exceeded this run allows 0 tool frames; this was frame 1 26 123 None
+files.calls: {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} fuel_used: 115172769
+--- request bytes: exit=0 trapped=None
+stdout: ToolBudgetExceeded budget_exceeded this run allows 1000000 bytes of tool requests; 600085 are used, and this frame is 600059
+tools record: frames=3 unlisted=0 abandoned=0
+   1 list None ok  26 1063 None
+   2 call echo ok  600059 600055 None
+   3 None None budget_exceeded this run allows 1000000 bytes of tool requests; 600085 are used, and this frame is 600059 600059 165 None
+files.calls: {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} fuel_used: 196251280
+== F. door calls against max_file_calls and fuel
+--- 50 tool calls under max_file_calls=40: exit=0 trapped=None
+stdout: fifty
+tools record: frames=51 unlisted=0 abandoned=0
+   1 list None ok  26 1063 None
+   2 call echo ok  60 51 None
+   3 call echo ok  60 51 None
+   4 call echo ok  60 51 None
+   5 call echo ok  60 51 None
+   6 call echo ok  60 51 None
+   7 call echo ok  60 51 None
+   8 call echo ok  60 51 None
+files.calls: {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} fuel_used: 125919481
+fuel with a tool of 0 s: 549903744 | with a tool of 1 s: 116923325
+fuel for 100 calls: 134672554 | for 200: 152472407 | per call about: 177998
+== G. a cancel of the run while a tool waits
+run raised CancelledError 0.00s after the cancel; tool saw cancel: True
+== H. Perl: Host::Door::call with raw frames
+--- perl: exit=0 trapped=None
+stdout: list: {"v":1,"id":1,"ok":true,"tools":[{"name":"echo","description":"Echo the text and say where
+call: {"v":1,"id":2,"ok":true,"value":{"text":"perl","n":4}}
+nan: {"v":1,"id":null,"ok":false,"error":{"kind":"protocol","message":"the frame holds NaN, which JSON does not allow"}}
+extra key: {"v":1,"id":4,"ok":false,"error":{"kind":"invalid_arguments","message":"echo: the arguments: unknown argument 'authority'"}}
+tools record: frames=4 unlisted=0 abandoned=0
+   1 list None ok  26 1063 None
+   2 call echo ok  63 54 None
+   3 None None protocol the frame holds NaN, which JSON does not allow 60 115 None
+   4 call echo invalid_arguments echo: the arguments: unknown argument 'authority' 79 124 None
+files.calls: None fuel_used: 1893895
+--- perl with no tools: exit=0 trapped=None
+stdout: no tools: Host::Door::call: no host door configured in the sandbox at -e line 1.
+files.calls: None fuel_used: 1636748
+== I. arguments that are not JSON-shaped, from Python
+--- shapes: exit=0 trapped=None
+stdout: {1, 2} ToolArgumentError invalid_arguments takes(): argument 'value' is a set, which has no JSON form
+[nan] ToolArgumentError invalid_arguments takes(): argument 'value'[0] is nan; only finite numbers cross
+[b'ab'] ToolArgumentError invalid_arguments takes: argument value[0]: bytes are accepted only where the schema says {"type": "string", "contentE
+[[[[1]]]] 1
+extra kw ToolArgumentError invalid_arguments takes(): got an unexpected keyword argument 'authority'
+unknown module 'host.tools' has no tool 'nope'; this run offers: echo, fails, slow, big, takes
+tools record: frames=3 unlisted=0 abandoned=0
+   1 list None ok  26 1063 None
+   2 call takes invalid_arguments takes: argument value[0]: bytes are accepted only where the schema says {"type": "string", "contentEncoding": "base64"} 78 202 None
+   3 call takes ok  68 34 None
+files.calls: {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} fuel_used: 125503133
+== J. tools= handed to a program with no door
+jq with tools raised ArtifactsMissing /tmp/claude-0/s/996450330415/scratchpad/p13store/jq/jq.wasm failed SHA-256 verification (got b9ee96b40c6792b6..., expected 98de8d289ff5a828...)

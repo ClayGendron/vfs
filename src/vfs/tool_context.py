@@ -32,6 +32,7 @@ import contextvars
 import logging
 import threading
 from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Generic, Literal, NamedTuple, NoReturn, Protocol, TypeVar, overload
 
@@ -93,7 +94,7 @@ class VerbHost(Protocol):
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
         verify: bool = True,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
@@ -105,7 +106,7 @@ class VerbHost(Protocol):
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[EntryRow]: ...
 
@@ -126,7 +127,7 @@ class VerbHost(Protocol):
         *,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[EntryRow]: ...
 
@@ -137,7 +138,7 @@ class VerbHost(Protocol):
         *,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[EntryRow]: ...
 
@@ -297,7 +298,7 @@ class VerbHost(Protocol):
         max_count: int | None = None,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[EntryRow]: ...
 
@@ -319,7 +320,7 @@ class VerbHost(Protocol):
         output_mode: GrepOutputMode = "lines",
         max_count: int | None = None,
         allow_scan: bool = False,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[GrepHit]: ...
 
@@ -333,7 +334,7 @@ class VerbHost(Protocol):
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Ranking: ...
 
@@ -348,7 +349,7 @@ class VerbHost(Protocol):
         edge_types_not: tuple[str, ...] = (),
         minimal: bool = False,
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Graph: ...
 
@@ -509,7 +510,7 @@ class ToolContextLifecycle:
         self,
         path: str | None,
         paths: Sequence[str] | None,
-        columns: frozenset[str] | None,
+        columns: AbstractSet[str] | Sequence[str] | None,
         verify: bool,
         range: ByteRange | tuple[int, int] | list[int] | None,
         version: int | None,
@@ -529,7 +530,7 @@ class ToolContextLifecycle:
         self,
         path: str | None,
         paths: Sequence[str] | None,
-        columns: frozenset[str] | None,
+        columns: AbstractSet[str] | Sequence[str] | None,
     ) -> Coroutine[Any, Any, Rows[EntryRow]]:
         cwd = str(self._cwd)
         return self._fs.stat(
@@ -561,7 +562,7 @@ class ToolContextLifecycle:
         paths: Sequence[str] | None,
         after: str | None,
         limit: int | None,
-        columns: frozenset[str] | None,
+        columns: AbstractSet[str] | Sequence[str] | None,
     ) -> Coroutine[Any, Any, Rows[EntryRow]]:
         cwd = str(self._cwd)
         return self._fs.ls(
@@ -579,7 +580,7 @@ class ToolContextLifecycle:
         max_depth: int | None,
         after: str | None,
         limit: int | None,
-        columns: frozenset[str] | None,
+        columns: AbstractSet[str] | Sequence[str] | None,
     ) -> Coroutine[Any, Any, Rows[EntryRow]]:
         cwd = str(self._cwd)
         return self._fs.tree(
@@ -839,7 +840,7 @@ class ToolContextLifecycle:
         max_count: int | None,
         after: str | None,
         limit: int | None,
-        columns: frozenset[str] | None,
+        columns: AbstractSet[str] | Sequence[str] | None,
     ) -> Coroutine[Any, Any, Rows[EntryRow]]:
         cwd = str(self._cwd)
         scoped = (cwd,) if paths is None else _join_path_seq(cwd, paths)
@@ -875,7 +876,7 @@ class ToolContextLifecycle:
         output_mode: GrepOutputMode,
         max_count: int | None,
         allow_scan: bool,
-        columns: frozenset[str] | None,
+        columns: AbstractSet[str] | Sequence[str] | None,
     ) -> Coroutine[Any, Any, Rows[GrepHit]]:
         cwd = str(self._cwd)
         scoped = (cwd,) if paths is None else _join_path_seq(cwd, paths)
@@ -908,7 +909,7 @@ class ToolContextLifecycle:
         ext_not: tuple[str, ...],
         globs: tuple[str, ...],
         globs_not: tuple[str, ...],
-        columns: frozenset[str] | None,
+        columns: AbstractSet[str] | Sequence[str] | None,
     ) -> Coroutine[Any, Any, Ranking]:
         cwd = str(self._cwd)
         scoped = (cwd,) if paths is None else _join_path_seq(cwd, paths)
@@ -934,7 +935,7 @@ class ToolContextLifecycle:
         edge_types_not: tuple[str, ...],
         minimal: bool,
         limit: int | None,
-        columns: frozenset[str] | None,
+        columns: AbstractSet[str] | Sequence[str] | None,
     ) -> Coroutine[Any, Any, Graph]:
         cwd = str(self._cwd)
         return self._fs.traverse(
@@ -1099,7 +1100,7 @@ class AsyncToolContext:
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         verify: bool = True,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
         version: int | None = None,
@@ -1116,7 +1117,7 @@ class AsyncToolContext:
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[EntryRow]:
         return await _run_async(
             self._state,
@@ -1147,7 +1148,7 @@ class AsyncToolContext:
         *,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[EntryRow]:
         return await _run_async(
             self._state,
@@ -1163,7 +1164,7 @@ class AsyncToolContext:
         *,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[EntryRow]:
         return await _run_async(
             self._state,
@@ -1376,7 +1377,7 @@ class AsyncToolContext:
         max_count: int | None = None,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[EntryRow]:
         return await _run_async(
             self._state,
@@ -1405,7 +1406,7 @@ class AsyncToolContext:
         output_mode: GrepOutputMode = "lines",
         max_count: int | None = None,
         allow_scan: bool = False,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[GrepHit]:
         return await _run_async(
             self._state,
@@ -1441,7 +1442,7 @@ class AsyncToolContext:
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Ranking:
         return await _run_async(
             self._state,
@@ -1461,7 +1462,7 @@ class AsyncToolContext:
         edge_types_not: tuple[str, ...] = (),
         minimal: bool = False,
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Graph:
         return await _run_async(
             self._state,
@@ -1626,7 +1627,7 @@ class ToolContext:
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         verify: bool = True,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
         version: int | None = None,
@@ -1643,7 +1644,7 @@ class ToolContext:
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[EntryRow]:
         return _run_sync(
             self._state,
@@ -1674,7 +1675,7 @@ class ToolContext:
         *,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[EntryRow]:
         return _run_sync(
             self._state,
@@ -1690,7 +1691,7 @@ class ToolContext:
         *,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[EntryRow]:
         return _run_sync(
             self._state,
@@ -1903,7 +1904,7 @@ class ToolContext:
         max_count: int | None = None,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[EntryRow]:
         return _run_sync(
             self._state,
@@ -1932,7 +1933,7 @@ class ToolContext:
         output_mode: GrepOutputMode = "lines",
         max_count: int | None = None,
         allow_scan: bool = False,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[GrepHit]:
         return _run_sync(
             self._state,
@@ -1968,7 +1969,7 @@ class ToolContext:
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Ranking:
         return _run_sync(
             self._state,
@@ -1988,7 +1989,7 @@ class ToolContext:
         edge_types_not: tuple[str, ...] = (),
         minimal: bool = False,
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Graph:
         return _run_sync(
             self._state,

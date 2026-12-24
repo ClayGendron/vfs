@@ -1,0 +1,84 @@
+cases that type sed: 62
+
+== 49 cases answer the same with wasiverse's sed
+   programs/cp-mv-rm-mkdir-touch/workflow-make-copy-edit-move-remove
+   programs/pipelines/extract-ids-from-errors
+   programs/pipelines/find-type-f-sorted-basenames
+   programs/pipelines/replace-in-copies-of-many-files
+   programs/pipelines/sed-then-sort-then-uniq
+   programs/sed/ampersand-is-the-whole-match
+   programs/sed/anchors-start-and-end
+   programs/sed/basic-regex-backreferences
+   programs/sed/basic-regex-plus-is-literal-without-backslash
+   programs/sed/bracket-expression-and-classes
+   programs/sed/delete-first-line
+   programs/sed/delete-line-range
+   programs/sed/delete-matching-lines
+   programs/sed/empty-regex-reuses-last-regex
+   programs/sed/equals-prints-line-number
+   programs/sed/extended-regex-with-E
+   programs/sed/extended-regex-with-r
+   programs/sed/extract-with-n-and-p-flag
+   programs/sed/hold-space-reverses-lines
+   programs/sed/in-place-delete-lines
+   programs/sed/in-place-edit-of-a-file
+   programs/sed/in-place-edit-with-backup-suffix
+   programs/sed/in-place-on-several-files-resets-line-numbers
+   programs/sed/last-line-address
+   programs/sed/line-to-regex-range
+   programs/sed/multiple-e-expressions-apply-in-order
+   programs/sed/n-command-joins-next-line
+   programs/sed/n-with-p-prints-selected-lines
+   programs/sed/negated-address
+   programs/sed/newline-escape-in-replacement
+   programs/sed/no-match-leaves-input-unchanged
+   programs/sed/no-trailing-newline-preserved
+   programs/sed/p-without-n-duplicates-lines
+   programs/sed/quit-after-line
+   programs/sed/quit-at-first-match
+   programs/sed/regex-address-range
+   programs/sed/script-from-file-with-f
+   programs/sed/semicolon-separates-commands
+   programs/sed/strip-trailing-and-leading-whitespace
+   programs/sed/substitute-alternate-delimiter
+   programs/sed/substitute-case-insensitive-flag
+   programs/sed/substitute-first-match-per-line
+   programs/sed/substitute-global-flag
+   programs/sed/substitute-on-matching-lines-only
+   programs/sed/substitute-p-flag-with-n
+   programs/sed/tab-escape-in-regex-and-replacement
+   programs/sed/unknown-command-is-an-error
+   programs/sed/w-flag-writes-matches-to-file
+   programs/sed/y-transliterates-characters
+
+== 11 cases differ with wasiverse's sed where the host's GNU sed matches
+-- programs/sed/address-zero-regex-range
+   stdout b'x\n---\nx\nx\n' -> b'---\nx\nx\n'
+-- programs/sed/append-insert-change-one-liners
+   stdout b'top\n# beta\nbeta mentions alpha once\n# beta\nafter one\nbeta mentions alpha once\n# beta\nreplaced\n' -> b''; status 0 -> 1; stderr b'' -> b'sed: 1: "1i\\top": extra characters after \\ at the end of i command\nsed: 1: "1a after one": command a expects \\ followed by text\nsed: 1: "2c replaced": command c expects \\ followed by text\n'
+-- programs/sed/braces-group-commands-under-an-address
+   stdout b'write the intro\ncheck the numbers\n' -> b''; status 0 -> 1; stderr b'' -> b'sed: 1: "/TODO/{s/TODO: //;p}": extra characters at the end of p command\n'
+-- programs/sed/case-conversion-escapes
+   stdout b'Hello World\nHELLO WORLD\nhello World\n' -> b'uhello uworld\nUhello world\nLHELLOE World\n'
+-- programs/sed/line-numbers-continue-across-files-without-s
+   stdout b'5\n3\n2\n' -> b'5\n'; status 0 -> 1; stderr b'' -> b'sed: unrecognized option: s\nusage: sed script [-Ealnru] [-i extension] [file ...]\n\tsed [-Ealnu] [-i extension] [-e script] ... [-f script_file] ... [file ...]\n'
+-- programs/sed/missing-file-fails-but-processes-others
+   stdout b'# betA\nbetA mentions alpha once\nstatus=2\n' -> b'# betA\nbetA mentions alpha once\nstatus=1\n'
+-- programs/sed/reads-stdin-and-dash
+   stdout b'y\n# beta\nbeta mentions alpha once\nw\n' -> b'y\n# beta\nbeta mentions alpha once\n'; status 0 -> 1; stderr b'' -> b'sed: -: No such file or directory\n'
+-- programs/sed/step-address-first-tilde-step
+   stdout b'42 19 100 42 15 \n19 3 15 \n' -> b'\n\n'; stderr b'' -> b'sed: 1: "1~2p": invalid command code ~\nsed: 1: "0~3p": invalid command code ~\n'
+-- programs/sed/substitute-nth-occurrence
+   stdout b'a-b+c-d\na-b+c+d\n' -> b'a-b+c-d\n'; status 0 -> 1; stderr b'' -> b'sed: 1: "s/-/+/2g": more than one number or \'g\' in substitute flags\n'
+-- programs/sed/unterminated-s-is-an-error
+   stderr b"sed: -e expression #1, char 5: unterminated `s' command\n" -> b'sed: 1: "s/a/b": unterminated substitute in regular expression\n'
+-- programs/sed/z-separates-on-nul
+   stdout b'a,b,\n' -> b'\n'; stderr b'' -> b'sed: unrecognized option: z\nusage: sed script [-Ealnru] [-i extension] [file ...]\n\tsed [-Ealnu] [-i extension] [-e script] ... [-f script_file] ... [file ...]\n'
+
+== 2 cases the harness itself changes (host GNU sed does not match either)
+-- programs/sed/options-through-one-reader
+   GNU: stderr b"sed: option '--s' is ambiguous; possibilities: '--silent' '--sandbox' '--separate'\nUsage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...\nTry 'sed --help' for more information.\nsed: invalid option -- 'j'\nUsage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...\nTry 'se" -> b"sed: option '--s' is ambiguous; possibilities: '--silent' '--sandbox' '--separate'\nUsage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...\n\n  -n, --quiet, --silent\n                 suppress automatic printing of pattern space\n      --debug\n                 annotate program execution\n"
+   wasiverse: stdout b'a\nb\nstatus=1\nstatus=1\nstatus=1\nstatus=1\n' -> b'a\nstatus=1\nstatus=1\nstatus=1\nstatus=1\n'; stderr b"sed: option '--s' is ambiguous; possibilities: '--silent' '--sandbox' '--separate'\nUsage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...\nTry 'sed --help' for more information.\nsed: invalid option -- 'j'\nUsage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...\nTry 'se" -> b'sed: unrecognized option: -\nusage: sed script [-Ealnru] [-i extension] [file ...]\n\tsed [-Ealnu] [-i extension] [-e script] ... [-f script_file] ... [file ...]\nsed: unrecognized option: -\nusage: sed script [-Ealnru] [-i extension] [file ...]\n\tsed [-Ealnu] [-i extension] [-e script] ... [-f script_fil'
+-- programs/which/names-programs
+   GNU: stdout b'status=1\n' -> b'/usr/bin/ls\n/usr/bin/sed\nstatus=1\n'
+   wasiverse: stdout b'status=1\n' -> b'/usr/bin/ls\n/tmp/claude-0/s/996450330415/scratchpad/sedbin/sed\nstatus=1\n'

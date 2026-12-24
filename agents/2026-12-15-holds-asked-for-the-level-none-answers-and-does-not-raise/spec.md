@@ -1,65 +1,75 @@
 # `holds` asked for the level `none` answers, and does not raise
 
-A draft, written on 2026-12-15 against `dev` at `c279eb26`. It is not reviewed, and nothing is built. It serves no story of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md); it records a fault found by [the review of part 3](../2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/plan-reviews/part-3-plan-review.md) of the tool spec, finding M3, which that part does not fix. It rests on the rights question as built on `dev`.
+A draft, written on 2026-12-15 and revised on 2026-12-21 against `a-tool-is-a-file-a-grant-names-and-exec-runs` at `6d7d7138`. Kind: fix; flags: touches the database storage backend (`DatabaseStorage.holds`), `SupportsHolds` protocol docstring, and `GrantsContract`, and needs `scripts/ci.sh`, `scripts/docs.sh check`, and the Postgres conformance legs. It was built on 2026-12-21 in `1c81c540`. It serves no story of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md); it records a fault found by [the review of part 3](../2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/plan-reviews/part-3-plan-review.md) of the tool spec, finding M3, which that part does not fix.
 
 ## The outcome wanted
 
-A storage asked `holds(path, level="none")` answers a successful `Outcome` for every caller and every path. Today the call raises `KeyError`, which is neither an answer nor a refusal.
+A ready storage asked `holds(path, level="none")` answers a successful `Outcome` (`ops=(HOLDS,)`, `errors=[]`) for every caller and every path without opening a database session, checking out a connection, or issuing any SQL statement, while an unready storage still answers its own refusal. Today the call raises `KeyError('none')` for every resolvable caller on a ready storage.
 
 ## Builds on
 
-- **`SupportsHolds.holds`**, built on `dev`: one caller, one level, one path, with `level: Rung` (`src/vfs/storage/protocol.py:676-698`).
-- **`Rung`**, built on `dev`: six values, of which `none` is the lowest (`src/vfs/ops.py:324`).
-- **The compiled rights**, built on `dev`: `Resolution` holds one `Rights` for each of the five grantable rungs (`src/vfs/storage/backends/database/rights.py:207-229`; `GRANTABLE_LEVELS`, `src/vfs/storage/grants.py:79`).
+- **`SupportsHolds.holds`**, built on `dev`: one caller, one level, one path, with `level: Rung` (`src/vfs/storage/protocol.py:695-722`).
+- **`DatabaseStorage.holds`**, built on `dev` and exported on `documentation/reference/python-api/storage.md:18`: dispatches `held` through `_execute_as` -> `_rows` (`src/vfs/storage/backends/database/backend.py:1443-1448`, `:2245-2264`).
+- **`SupportsRungsAt` / `rungs_at`**, built on `dev` and this branch by part 3 of the tool spec (`src/vfs/storage/protocol.py:730-756`, `src/vfs/storage/backends/database/rights_reads.py:79-124`, `tests/support/grants_contract.py:1435-1500`): short-circuits empty/trivial work after `ensure_ready()` before opening a session.
+- **`Rung`**, built on `dev`: six values (`RUNGS`), of which `none` is the lowest (`src/vfs/ops.py:335`).
+- **The compiled rights**, built on `dev`: `Resolution` holds one `Rights` for each of the five grantable rungs (`src/vfs/storage/backends/database/rights.py:194-235`; `GRANTABLE_LEVELS`, `src/vfs/storage/grants.py:79`).
 
 ## What the code does today
 
-Run on 2026-12-15 on the root storage of the default file system.
+Checked on 2026-12-21 at `0e7d237a` / `6d7d7138`.
 
-- **`holds` at `none` raises for every caller.** `holds(path=Path("/x"), level="none", authority=...)` raised `KeyError: 'none'` for the system, for a named caller and for a caller with no name.
-- **The raise is in the last step.** The caller is resolved and the posture rows are read, and then `grant_refusal` asks `gate.resolution.at(gate.needs.primary)` (`rights.py:1017`), which indexes a mapping that has no entry for `none` (`rights.py:229`).
-- **The type admits the value.** `holds` declares `level: Rung`, and `none` is a `Rung`. A type checker accepts the call.
-- **No code in `src/` asks it.** The one call of a storage's `holds` asks for `read_write` (`src/vfs/mounts.py:409`).
+- **`holds` at `none` raises `KeyError('none')` for resolvable callers on a ready storage.** `holds(path=Path("/x"), level="none", authority=...)` raises `KeyError: 'none'` at `src/vfs/storage/backends/database/rights.py:1194` -> `rights.py:235` for `SYSTEM`, `authority=None`, a named caller, an anonymous caller, and a two-subject caller. An unready storage already refuses with `ErrorKind.unavailable` (`ops=('holds',)`), and a caller whose groups exceed `MAX_GROUP_DEPTH` returns `ErrorKind.authority_budget`.
+- **Running inside `_execute_as` -> `_rows` opens a Postgres transaction even if `held` returns early.** On SQLite, `op_execution_options` is `{}` so an early return in `held` takes zero checkouts, but on Postgres `op_execution_options` is `{'isolation_level': 'REPEATABLE READ'}` (`src/vfs/storage/backends/database/dialects.py:537`), so entering `_rows` (`backend.py:2262-2264`) checks out a pooled connection and emits `BEGIN` / `ROLLBACK` before `held` runs.
+- **The type admits `"none"`, while no `src/` caller passes it.** `holds` declares `level: Rung`, and the two `src/` call sites (`src/vfs/mounts.py:418` at `read_write`, `src/vfs/base.py:6470` at `VERB_RUNGS[op]`) never pass `"none"`.
 
 ## The problem
 
-A public method of a storage protocol raises on a value its own signature admits. AGENTS.md, "Code smells": bad input becomes a classified `Result`, never an exception. Nothing reaches the fault today. Part 3 of the tool spec adds `rungs_at`, whose agreement with `holds` is stated for the five grantable rungs because of it, and a consumer that compares the two at all six rungs would meet the raise.
+A public method of a storage protocol raises an unhandled `KeyError` on a value its own signature admits, violating Constitution Article 2 §1 and AGENTS.md ("Code smells"). Because of this fault, `GrantsContract::test_rungs_at_agrees_with_holds_at_every_grantable_rung` skips `"none"`, leaving `holds` and `rungs_at` untested for agreement across the full six-rung ladder.
 
 ## Decisions
 
-1. **`holds` at `none` succeeds for every caller at every path.** Reason: `none` is the bottom of the ladder, and every rung is at or above it (`LEVEL_RANK`, `src/vfs/storage/grants.py:85`). It is also the answer that agrees with `rungs_at`: `holds(path, level)` succeeds exactly when the rung held is at or above `level`, and every rung held is at or above `none`.
-2. **It is answered before any read of rights.** `held` returns the successful `Outcome` when `level` is `none`, before the caller is resolved (`src/vfs/storage/backends/database/rights_reads.py:51-62`). A storage that is not ready still answers its own refusal, since that check runs first in `_execute_as` (`backend.py:1760-1761`). Reason: the answer depends on no stored fact, and a caller whose groups cannot be resolved is still at or above `none`.
-3. **`Resolution.at` is left as it is.** It keeps raising for a rung it was not compiled for. Reason: it is internal, and every other caller passes a grantable rung by construction; a fallback there would hide a wrong rung elsewhere.
-4. **The docstring of `SupportsHolds` gains one sentence**: asked for `none`, the answer is always a success.
+Ruled on 2026-12-21.
+
+### 1. `holds(path, level="none")` succeeds on a ready storage for every caller at every path.
+
+Reason: `none` is the bottom of the ladder (`LEVEL_RANK`, `src/vfs/storage/grants.py:85`), every rung held is at or above it, and succeeding agrees with `rungs_at` across all six `RUNGS` (`holds(path, level)` succeeds iff the rung held is at or above `level`).
+
+### 2. Short-circuit `level == "none"` in `DatabaseStorage.holds` right after `await self._host.ensure_ready()`, before `_execute_as` / `_rows`.
+
+In `src/vfs/storage/backends/database/backend.py:1443-1448`, when `level == "none"`, check `if (refusal := await self._host.ensure_ready()) is not None: return refused(HOLDS, refusal, answer=Outcome)` and otherwise unconditionally return `Outcome(ops=(HOLDS,))` (never calling `self._host.take_advisories`, which is exclusively for public mutating verbs at `engine.py:438-454`, and taking zero session creation, zero pool checkout, and zero SQL statements on both SQLite and Postgres). Reason: matching `rungs_at_paths` (`rights_reads.py:96-102`) avoids checking out a Postgres connection or starting a `REPEATABLE READ` transaction, preserves queued mutating-verb advisories and `errors == []`, ensures an unready storage still refuses with `unavailable`, and lets a caller whose groups exceed `MAX_GROUP_DEPTH` succeed at `none` because the answer depends on no stored fact.
+
+### 3. Leave `Resolution.at` strict.
+
+`Resolution.at` (`src/vfs/storage/backends/database/rights.py:235`) keeps raising on rungs outside `GRANTABLE_LEVELS`. Reason: it is internal and every other caller passes a grantable rung by construction; a fallback there would mask bugs elsewhere.
+
+### 4. Document the `none` contract on both class `SupportsHolds` and exported `DatabaseStorage.holds`.
+
+Add to both class `SupportsHolds` (`src/vfs/storage/protocol.py:701-714`) and `DatabaseStorage.holds` (`src/vfs/storage/backends/database/backend.py:1444`): ``Asked for ``none`` on a ready storage, every caller succeeds at every path.`` Reason: protocol implementers read class `SupportsHolds` (whose `holds` method is stub-only), while users read `DatabaseStorage.holds` on `documentation/reference/python-api/storage.md:18`, and scoping to "a ready storage" agrees with Decision 2's unready refusal.
+
+### 5. Rename and widen the `rungs_at` agreement contract test to all six `RUNGS`.
+
+Rename `GrantsContract::test_rungs_at_agrees_with_holds_at_every_grantable_rung` (`tests/support/grants_contract.py:1435-1500`) to `GrantsContract::test_rungs_at_agrees_with_holds_at_every_rung` and widen it to test agreement across all six `RUNGS` (including `"none"`). Reason: `rungs_at` is built on `dev`, and proving agreement across every value of `Rung` pins Decisions 1 and 2 on every conformance leg.
 
 ## Left as it is
 
-- `grant_refusal`, its signature and its three refusals.
-- The test doubles that implement `holds` (`tests/support/base_doubles.py:234`, `tests/base/test_mount_authority.py:264`, `:284`). They answer whatever they are built to answer.
+- `grant_refusal`, its signature, and its three refusals.
+- The six test doubles implementing `holds` (`tests/support/base_doubles.py:247`, `tests/base/test_mount_authority.py:264`, `:284`, `tests/base/test_root_layout.py:447`, `tests/storage/test_protocol.py:564`, `tests/mcp/test_serve.py:3432`).
 
 ## Tests
 
-Written first and seen failing.
+Written first and seen failing, then verified with `scripts/ci.sh`, `scripts/docs.sh check`, and the Postgres conformance legs (`TestMemoryConformance`, `TestSqliteConformance`, `TestPostgresConformance`, `TestPostgresPsycopgConformance`):
 
-- `GrantsContract::test_holds_at_none_succeeds_for_every_caller`, in `tests/support/grants_contract.py`: for the system, a named caller, a caller with no name and a caller acting for two subjects, at a stored path, an absent path and a path beneath a posture of `none`, `holds(path, "none")` succeeds with no error. It runs on the memory and SQLite legs, and on Postgres where `VFS_TEST_POSTGRES_URL` is set.
-- `tests/storage/database/test_rights.py::test_holds_at_none_reads_nothing`: with a statement listener attached after a warm call, `holds(path, "none")` issues no statement that reads the principal, relabel or grant tables.
+- `GrantsContract::test_holds_at_none_succeeds_for_every_caller` (`tests/support/grants_contract.py`): for `SYSTEM`, `authority=None`, a named caller, an anonymous caller, and a two-subject caller, at a stored path, an absent path, a path beneath a `none` posture, and (when `isinstance(storage, SupportsSessionFolders)`) a path beneath sealed `/tmp` for both an outside caller and a session caller, `holds(path, "none")` returns `Outcome` with `success is True`, `ops == (HOLDS,)`, and `errors == []`.
+- `GrantsContract::test_rungs_at_agrees_with_holds_at_every_rung` (renamed and widened from `tests/support/grants_contract.py:1435`): `rungs_at` and `holds` agree across all six `RUNGS` on every conformance leg.
+- `tests/storage/database/test_rights.py::test_holds_at_none_reads_nothing`: with `recorded(storage)` and a SQLAlchemy `checkout` listener attached after a warm call, `holds(path, "none")` issues zero SQL statements and zero connection checkouts on SQLite and Postgres (and under simulated non-empty `op_execution_options`) for `SYSTEM`, a named caller, and an anonymous caller.
+- `tests/storage/database/test_rights.py::test_holds_at_none_refuses_unready_storage_and_succeeds_past_group_depth`: an unready `DatabaseStorage` refuses `holds(path, "none")` with `ErrorKind.unavailable` (`ops == (HOLDS,)`) for `SYSTEM`, named, and anonymous callers, while a ready storage succeeds at `none` for a caller whose group nesting exceeds `MAX_GROUP_DEPTH`.
 
 ## Scope
 
-In: `src/vfs/storage/backends/database/rights_reads.py` (`held`), `src/vfs/storage/protocol.py` (one sentence), and the two tests.
+In: `src/vfs/storage/backends/database/backend.py` (`DatabaseStorage.holds` short-circuit and docstring), `src/vfs/storage/protocol.py` (class `SupportsHolds` docstring), `tests/support/grants_contract.py`, and `tests/storage/database/test_rights.py`.
 
-Out: `rungs_at`, which is part 3 of the tool spec. Once this is built, that part's agreement test may ask all six rungs.
-
-## Not checked
-
-- No test was run and nothing was built.
-- The Postgres leg was not run; the raise is in Python and does not depend on the engine.
-- Whether a third party's storage answers `holds` at `none` is not known.
-
-## Choices to confirm
-
-1. **Success, or a refusal.** The side taken: success, since every caller is at or above `none`. The other side refuses with `vfs.invalid`, "level must be one of" the five grantable rungs, as `grant` does for a level it cannot grant (`rights.py:1009-1011`). Success is taken because `holds` asks what is held, not what may be granted, and because it keeps one rule for all six rungs.
+Out: `src/vfs/storage/backends/database/rights.py`, `src/vfs/storage/backends/database/rights_reads.py` (`held` is no longer reached for `"none"`), and test doubles.
 
 ## One line
 
-`holds` asked whether a caller holds `none` answers yes, with no read, where today it raises `KeyError`.
+`DatabaseStorage.holds(path, level="none")` checks `ensure_ready()` and returns a successful `Outcome` with zero connection checkouts or SQL statements, documented on both protocol and backend and pinned across all six `RUNGS`.

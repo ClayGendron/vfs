@@ -1,0 +1,8 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+image made: 71172096 bytes, 1.37s wall (research)
+=== 500000 rows, 14099829 bytes, under part 5's defaults
+    default image: exit 0 trapped None fuel 9402194271 verb calls 42 wall 2.41s (research) stdout b'500000 12' stderr b''
+    pandas image: exit 0 trapped None fuel 4617590219 verb calls 26 wall 1.19s (research) stdout b'500000 12' stderr b''
+=== 1000000 rows, 28199720 bytes, under part 5's defaults
+    default image: exit 0 trapped None fuel 14001225079 verb calls 55 wall 3.28s (research) stdout b'1000000 12' stderr b''
+    pandas image: exit 0 trapped None fuel 9217037462 verb calls 39 wall 2.12s (research) stdout b'1000000 12' stderr b''

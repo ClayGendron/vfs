@@ -1,0 +1,5 @@
+A: 20 runs started at once; 16 reached the provider read while held; 4 had already ended
+A:   16 x exit=0 trapped=None out=b'ok\n'
+A:   4 x raised RuntimeError: pooling allocator exhausted: no free instance slot available
+B: exit=0; loop thread 'MainThread'; on_output called on ['MainThread']
+C: wasiverse worker pool width 4 (defaults().async_workers = min(8, cpu_count) = 4); os.cpu_count() = 4

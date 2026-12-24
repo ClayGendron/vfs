@@ -1,0 +1,23 @@
+image of numpy and pandas: made in 1.4 s, 71,237,632 bytes of memory, 22,350,129 on disk, loaded in 0.25 s
+image of every package: made in 9.2 s, 248,774,656 bytes of memory, 98,054,709 on disk, loaded in 1.28 s
+no image, 'print(1)': 0.02 s, longest gap of the event loop 3 ms, exit 0, fuel 38,024,801, peak memory 40 MiB
+no image, 'import pandas; print(1)': 1.20 s, longest gap of the event loop 4 ms, exit 0, fuel 4,785,910,095, peak memory 68 MiB
+no image, 8 at once: 0.07 s, longest gap of the event loop 5 ms, exit 0, fuel 38,024,801, peak memory 40 MiB
+numpy and pandas, 'print(1)': 0.04 s, longest gap of the event loop 3 ms, exit 0, fuel 2,904,183, peak memory 68 MiB
+numpy and pandas, 'import pandas; print(1)': 0.04 s, longest gap of the event loop 3 ms, exit 0, fuel 2,935,230, peak memory 68 MiB
+numpy and pandas, 8 at once: 0.16 s, longest gap of the event loop 4 ms, exit 0, fuel 2,792,000, peak memory 68 MiB
+every package, 'print(1)': 0.13 s, longest gap of the event loop 3 ms, exit 0, fuel 3,547,515, peak memory 237 MiB
+every package, 'import pandas; print(1)': 0.12 s, longest gap of the event loop 3 ms, exit 0, fuel 3,541,224, peak memory 237 MiB
+every package, 8 at once: 0.29 s, longest gap of the event loop 6 ms, exit 0, fuel 3,537,464, peak memory 237 MiB
+100,000 rows at 200 MiB: ValueError, snapshot memory size 248774656 exceeds the memory limit 209715200
+300,000 rows at 200 MiB: ValueError, snapshot memory size 248774656 exceeds the memory limit 209715200
+100,000 rows at 256 MiB: exit 1, peak 250 MiB pandas.errors.ParserError: Error tokenizing data. C error: out of memory
+300,000 rows at 256 MiB: exit 1, peak 252 MiB pandas.errors.ParserError: Error tokenizing data. C error: out of memory
+100,000 rows at 512 MiB: exit 0, peak 260 MiB 
+300,000 rows at 512 MiB: exit 0, peak 284 MiB 
+a live session held open: 237 MiB each
+two forks draw ['0.543690947706605 000251e5 ce486d', '0.5414285995949919 d34ff170 8ee977']
+a session keeps a name: b'42\n' and another has none: 1
+a turn stopped by its time limit: timeout | the session: timeout
+import pandas beside a stored pyarrow.py, no image: b'a stored pyarrow.py ran\n'
+import pandas beside a stored pyarrow.py, every package: b''

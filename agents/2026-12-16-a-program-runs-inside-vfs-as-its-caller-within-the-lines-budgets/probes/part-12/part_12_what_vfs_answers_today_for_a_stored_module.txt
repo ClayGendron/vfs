@@ -1,0 +1,29 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+== small (36 bytes) bit=True: exec -> 126 errors=[('vfs.wrong_kind', 'Wrong kind: cannot execute binary file: Exec format error')] stdout='' stderr=''
+     read /work/m.wasm columns=['content', 'executable', 'size_bytes', 'source'] range=(0, 1048577)
+     read /work/m.wasm columns=['data', 'executable', 'size_bytes', 'source'] range=(0, 1048577)
+   small: line ./m.wasm -> 126 'bash: line 1: ./m.wasm: cannot execute binary file: Exec format error'
+   small: mime_type='application/wasm' source='bytes' size_bytes=36 data=None content=None
+   small: a read of range (0, 0) answers success=False rows=0 errors=['vfs.invalid']
+== small (36 bytes) bit=False: exec -> 126 errors=[('vfs.permission_denied', 'Permission denied: the file does not carry the executable bit')] stdout='' stderr=''
+     read /work/m.wasm columns=['content', 'executable', 'size_bytes', 'source'] range=(0, 1048577)
+== over 1 MiB (1500044 bytes) bit=True: exec -> 137 errors=[('vfs.budget_exhausted', 'Budget exhausted: source budget of 1048576 exceeded')] stdout='' stderr=''
+     read /work/m.wasm columns=['content', 'executable', 'size_bytes', 'source'] range=(0, 1048577)
+   over 1 MiB: line ./m.wasm -> 137 'bash: line 1: ./m.wasm: source budget of 1048576 exceeded'
+   over 1 MiB: mime_type='application/wasm' source='bytes' size_bytes=1500044 data=None content=None
+   over 1 MiB: a read of range (0, 0) answers success=False rows=0 errors=['vfs.invalid']
+== over 1 MiB (1500044 bytes) bit=False: exec -> 126 errors=[('vfs.permission_denied', 'Permission denied: the file does not carry the executable bit')] stdout='' stderr=''
+     read /work/m.wasm columns=['content', 'executable', 'size_bytes', 'source'] range=(0, 1048577)
+== component (8 bytes) bit=True: exec -> 126 errors=[('vfs.wrong_kind', 'Wrong kind: cannot execute binary file: Exec format error')] stdout='' stderr=''
+     read /work/m.wasm columns=['content', 'executable', 'size_bytes', 'source'] range=(0, 1048577)
+     read /work/m.wasm columns=['data', 'executable', 'size_bytes', 'source'] range=(0, 1048577)
+   component: line ./m.wasm -> 126 'bash: line 1: ./m.wasm: cannot execute binary file: Exec format error'
+   component: mime_type='application/octet-stream' source='bytes' size_bytes=8 data=None content=None
+   component: a read of range (0, 0) answers success=False rows=0 errors=['vfs.invalid']
+== component (8 bytes) bit=False: exec -> 126 errors=[('vfs.permission_denied', 'Permission denied: the file does not carry the executable bit')] stdout='' stderr=''
+     read /work/m.wasm columns=['content', 'executable', 'size_bytes', 'source'] range=(0, 1048577)
+== a bytes body that is not a module but declares application/wasm
+   mime_type: application/wasm | exec -> 0 errors=[] stdout='shell-ran' stderr=''
+== a text body holding the eight magic bytes
+   write: False [('vfs.invalid', "Invalid: Value error, content contains null bytes (path='/work/t.wasm')")]
+== exec_takes_input for a stored path: True

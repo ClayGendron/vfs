@@ -1,0 +1,7 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+--- wasiverse deadline only: deadline_s=1.0, provider read sleeps 3.0s
+outcome: exit None trapped deadline stdout b''; wall 3.37s (research only)
+provider saw: ['read /d.txt started', 'read /d.txt finished']
+--- an outer asyncio timeout as well: deadline_s=1.0, provider read sleeps 3.0s
+outcome: raised TimeoutError; wall 1.50s (research only)
+provider saw: ['read /d.txt started', 'read /d.txt cancelled']

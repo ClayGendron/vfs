@@ -1,0 +1,155 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+10,000-file batch written: True 10000
+
+== A. each verb, each caller, each kind of path
+ann       /work/a.txt            stat: 1 rows; first {'path': '/work/a.txt', 'kind': 'file', 'size_bytes': 13, 'version': 1, 'vid': '13f391b92cc61d557d13', 'updated_at': datetime.datetime(2026, 12, 16, 23, 7, 27, 674411), 'populated': frozenset({'size_bytes', 'updated_at', 'kind', 'path', 'version', 'vid'})}; body bytes None
+                                 read: 1 rows; first {'path': '/work/a.txt', 'kind': 'file', 'source': 'text', 'content_hash': '4920c098f87034386739f1ff95b0c743717e8b16b1e9b1e39bdc56adf4b76baf', 'size_bytes': 13, 'version': 1, 'vid': '13f391b92cc61d557d13', 'range_start': 0, 'range_length': 13, 'range_verified': True, 'populated': frozenset({'vid', 'source', 'range_verified', 'kind', 'range_length', 'path', 'range_start', 'version', 'size_bytes', 'content', 'content_hash'})}; body bytes 13
+                                 ls:   1 rows; first {'path': '/work/a.txt', 'kind': 'file', 'version': 1, 'vid': '13f391b92cc61d557d13', 'populated': frozenset({'kind', 'vid', 'version', 'path'})}; body bytes None
+ann       /work/b.bin            stat: 1 rows; first {'path': '/work/b.bin', 'kind': 'file', 'size_bytes': 16, 'version': 1, 'vid': 'c59a57f5fcdb8bb9ba24', 'updated_at': datetime.datetime(2026, 12, 16, 23, 7, 27, 701118), 'populated': frozenset({'size_bytes', 'updated_at', 'kind', 'path', 'version', 'vid'})}; body bytes None
+                                 read: 1 rows; first {'path': '/work/b.bin', 'kind': 'file', 'source': 'bytes', 'content_hash': '31a9d3bc804b0247fb9d7c4ac14b146e4e0e1ad4ac8a697642a315fc72cbacae', 'size_bytes': 16, 'version': 1, 'vid': 'c59a57f5fcdb8bb9ba24', 'populated': frozenset({'vid', 'source', 'kind', 'path', 'version', 'size_bytes', 'content', 'content_hash'})}; body bytes None
+                                 ls:   1 rows; first {'path': '/work/b.bin', 'kind': 'file', 'version': 1, 'vid': 'c59a57f5fcdb8bb9ba24', 'populated': frozenset({'kind', 'vid', 'version', 'path'})}; body bytes None
+ann       /work/sub              stat: 1 rows; first {'path': '/work/sub', 'kind': 'directory', 'version': 1, 'vid': '10ab1e7340d2bc45b937', 'updated_at': datetime.datetime(2026, 12, 16, 23, 7, 27, 748267), 'populated': frozenset({'size_bytes', 'updated_at', 'kind', 'path', 'version', 'vid'})}; body bytes None
+                                 read: vfs.wrong_kind
+                                 ls:   1 rows; first {'path': '/work/sub/deep.txt', 'kind': 'file', 'version': 1, 'vid': 'ef0f2356af026cb67049', 'populated': frozenset({'kind', 'vid', 'version', 'path'})}; body bytes None
+ann       /work/none.txt         stat: vfs.not_found
+                                 read: vfs.not_found
+                                 ls:   vfs.not_found
+ann       /private/listed.txt    stat: 1 rows; first {'path': '/private/listed.txt', 'kind': 'file', 'populated': frozenset({'kind', 'path'})}; body bytes None
+                                 read: vfs.permission_denied
+                                 ls:   1 rows; first {'path': '/private/listed.txt', 'kind': 'file', 'populated': frozenset({'kind', 'path'})}; body bytes None
+ann       /private/hidden.txt    stat: vfs.not_found
+                                 read: vfs.not_found
+                                 ls:   vfs.not_found
+ann       /private/none.txt      stat: vfs.not_found
+                                 read: vfs.not_found
+                                 ls:   vfs.not_found
+carol     /work/a.txt            stat: vfs.not_found
+                                 read: vfs.not_found
+                                 ls:   vfs.not_found
+carol     /work/b.bin            stat: vfs.not_found
+                                 read: vfs.not_found
+                                 ls:   vfs.not_found
+carol     /work/sub              stat: vfs.not_found
+                                 read: vfs.not_found
+                                 ls:   vfs.not_found
+carol     /work/none.txt         stat: vfs.not_found
+                                 read: vfs.not_found
+                                 ls:   vfs.not_found
+carol     /private/listed.txt    stat: vfs.not_found
+                                 read: vfs.not_found
+                                 ls:   vfs.not_found
+carol     /private/hidden.txt    stat: vfs.not_found
+                                 read: vfs.not_found
+                                 ls:   vfs.not_found
+carol     /private/none.txt      stat: vfs.not_found
+                                 read: vfs.not_found
+                                 ls:   vfs.not_found
+anonymous /work/a.txt            stat: vfs.unauthenticated
+                                 read: vfs.unauthenticated
+                                 ls:   vfs.unauthenticated
+anonymous /work/b.bin            stat: vfs.unauthenticated
+                                 read: vfs.unauthenticated
+                                 ls:   vfs.unauthenticated
+anonymous /work/sub              stat: vfs.unauthenticated
+                                 read: vfs.unauthenticated
+                                 ls:   vfs.unauthenticated
+anonymous /work/none.txt         stat: vfs.unauthenticated
+                                 read: vfs.unauthenticated
+                                 ls:   vfs.unauthenticated
+anonymous /private/listed.txt    stat: vfs.unauthenticated
+                                 read: vfs.unauthenticated
+                                 ls:   vfs.unauthenticated
+anonymous /private/hidden.txt    stat: vfs.unauthenticated
+                                 read: vfs.unauthenticated
+                                 ls:   vfs.unauthenticated
+anonymous /private/none.txt      stat: vfs.unauthenticated
+                                 read: vfs.unauthenticated
+                                 ls:   vfs.unauthenticated
+
+== B. a ranged read of text counts UTF-8 bytes and snaps outward at a character
+range (0, 5): range_start 0 range_length 5 body bytes 5 size_bytes 3145729 version 1 hash set True verified False
+range (1, 2): range_start 1 range_length 2 body bytes 2 size_bytes 3145729 version 1 hash set True verified False
+range (1048575, 2): range_start 1048575 range_length 2 body bytes 2 size_bytes 3145729 version 1 hash set True verified False
+range (1048576, 4): range_start 1048575 range_length 5 body bytes 5 size_bytes 3145729 version 1 hash set True verified False
+range (1048575, 1): range_start 1048575 range_length 2 body bytes 2 size_bytes 3145729 version 1 hash set True verified False
+range (3145726, 65536): range_start 3145726 range_length 3 body bytes 3 size_bytes 3145729 version 1 hash set True verified False
+range (3145729, 10): range_start 3145729 range_length 0 body bytes 0 size_bytes 3145729 version 1 hash set True verified False
+a.txt: size_bytes 13 len(content.encode()) 13
+
+== C. a bytes body: the text columns, then the data columns
+text columns: 1 rows; first {'path': '/work/b.bin', 'kind': 'file', 'source': 'bytes', 'content_hash': '31a9d3bc804b0247fb9d7c4ac14b146e4e0e1ad4ac8a697642a315fc72cbacae', 'size_bytes': 16, 'version': 1, 'vid': 'c59a57f5fcdb8bb9ba24', 'populated': frozenset({'vid', 'source', 'kind', 'path', 'version', 'size_bytes', 'content', 'content_hash'})}; body bytes None
+data range (2, 4): 1 rows; first {'path': '/work/b.bin', 'kind': 'file', 'source': 'bytes', 'content_hash': '31a9d3bc804b0247fb9d7c4ac14b146e4e0e1ad4ac8a697642a315fc72cbacae', 'size_bytes': 16, 'version': 1, 'vid': 'c59a57f5fcdb8bb9ba24', 'range_start': 2, 'range_length': 4, 'range_verified': False, 'populated': frozenset({'vid', 'source', 'data', 'kind', 'range_verified', 'range_length', 'path', 'range_start', 'version', 'size_bytes', 'content_hash'})}; body bytes 4 b'\xfeA\xff\x00'
+both body columns with a range: vfs.invalid
+data columns of a text body: 1 rows; first {'path': '/work/a.txt', 'kind': 'file', 'source': 'text', 'content_hash': '4920c098f87034386739f1ff95b0c743717e8b16b1e9b1e39bdc56adf4b76baf', 'size_bytes': 13, 'version': 1, 'vid': '13f391b92cc61d557d13', 'populated': frozenset({'vid', 'source', 'data', 'kind', 'path', 'version', 'size_bytes', 'content_hash'})}; body bytes None
+a ranged read that also asks updated_at: 1 rows; first {'path': '/work/a.txt', 'kind': 'file', 'source': 'text', 'content_hash': '4920c098f87034386739f1ff95b0c743717e8b16b1e9b1e39bdc56adf4b76baf', 'size_bytes': 13, 'version': 1, 'vid': '13f391b92cc61d557d13', 'updated_at': datetime.datetime(2026, 12, 16, 23, 7, 27, 674411), 'range_start': 0, 'range_length': 13, 'range_verified': True, 'populated': frozenset({'vid', 'source', 'updated_at', 'range_verified', 'kind', 'range_length', 'path', 'range_start', 'version', 'size_bytes', 'content', 'content_hash'})}; body bytes 13
+
+== D. a version moves under a reader
+version 1 -> 2 hash equal False
+version= with range: vfs.invalid
+
+== E. a directory of 10,000 children in pages of 256
+first page: 256 rows; next_after /work/many/f00255.txt ; row {'path': '/work/many/f00000.txt', 'kind': 'file', 'version': 1, 'vid': '244ff5d0447a7258952c', 'populated': frozenset({'kind', 'vid', 'version', 'path'})}
+pages 40 names 10000
+a cursor that names no child: vfs.invalid
+unpaged: 10000 rows []
+
+== F. the root and its reserved names, as ann
+/                            stat: 1 rows; first {'path': '/', 'kind': 'directory', 'populated': frozenset({'kind', 'path'})}; body bytes None
+                             read: vfs.wrong_kind
+                             ls:   6 rows; first {'path': '/bin', 'kind': 'directory', 'populated': frozenset({'kind', 'path'})}; body bytes None ['/bin:directory', '/dev:directory', '/mcp:directory', '/private:directory', '/trash:directory', '/work:directory']
+/bin                         stat: 1 rows; first {'path': '/bin', 'kind': 'directory', 'populated': frozenset({'kind', 'path'})}; body bytes None
+                             read: vfs.wrong_kind
+                             ls:   no rows []
+/dev                         stat: 1 rows; first {'path': '/dev', 'kind': 'directory', 'populated': frozenset({'kind', 'path'})}; body bytes None
+                             read: vfs.wrong_kind
+                             ls:   4 rows; first {'path': '/dev/null', 'kind': 'file', 'populated': frozenset({'kind', 'path'})}; body bytes None ['/dev/null:file', '/dev/stderr:file', '/dev/stdin:file', '/dev/stdout:file']
+/dev/null                    stat: 1 rows; first {'path': '/dev/null', 'kind': 'file', 'populated': frozenset({'kind', 'path'})}; body bytes None
+                             read: 1 rows; first {'path': '/dev/null', 'kind': 'file', 'source': 'text', 'size_bytes': 0, 'range_start': 0, 'range_length': 0, 'range_verified': False, 'populated': frozenset({'source', 'range_verified', 'kind', 'range_start', 'path', 'range_length', 'size_bytes', 'content'})}; body bytes 0
+                             ls:   1 rows; first {'path': '/dev/null', 'kind': 'file', 'populated': frozenset({'kind', 'path'})}; body bytes None ['/dev/null:file']
+/dev/stdin                   stat: 1 rows; first {'path': '/dev/stdin', 'kind': 'file', 'populated': frozenset({'kind', 'path'})}; body bytes None
+                             read: vfs.invalid
+                             ls:   1 rows; first {'path': '/dev/stdin', 'kind': 'file', 'populated': frozenset({'kind', 'path'})}; body bytes None ['/dev/stdin:file']
+/mcp                         stat: 1 rows; first {'path': '/mcp', 'kind': 'directory', 'populated': frozenset({'kind', 'path'})}; body bytes None
+                             read: vfs.wrong_kind
+                             ls:   no rows []
+/proc                        stat: vfs.not_found
+                             read: vfs.not_found
+                             ls:   vfs.not_found []
+/trash                       stat: 1 rows; first {'path': '/trash', 'kind': 'directory', 'populated': frozenset({'kind', 'path'})}; body bytes None
+                             read: vfs.wrong_kind
+                             ls:   no rows []
+/tmp                         stat: vfs.not_found
+                             read: vfs.not_found
+                             ls:   vfs.not_found []
+/home                        stat: vfs.not_found
+                             read: vfs.not_found
+                             ls:   vfs.not_found []
+/.vfs                        stat: vfs.invalid
+                             read: vfs.invalid
+                             ls:   vfs.invalid []
+/usr/local/bin/python.wasm   stat: vfs.not_found
+                             read: vfs.not_found
+                             ls:   vfs.not_found []
+
+== G. path forms vfs's gate takes or refuses
+'/work/ a.txt '                              1 rows; first {'path': '/work/a.txt', 'kind': 'file', 'source': 'text', 'content 
+'work/a.txt'                                 1 rows; first {'path': '/work/a.txt', 'kind': 'file', 'source': 'text', 'content 
+'/work/../work/a.txt'                        1 rows; first {'path': '/work/a.txt', 'kind': 'file', 'source': 'text', 'content 
+'/work/é.txt'                               1 rows; first {'path': '/work/é.txt', 'kind': 'file', 'source': 'text', 'content 
+'/work/A.TXT'                                vfs.not_found detail=Not found
+'/work/a\x01.txt'                            vfs.invalid detail=Invalid: Path contains control character: U+0001
+'/work/a\u200b.txt'                          vfs.invalid detail=Invalid: Path contains disallowed format/bidi character: U+200B
+'/ddddddddddddddddddddddddddddddddddddddd'   vfs.invalid detail=Invalid: Path segment too long (max 255 bytes): 'ddddddddddddddddddddd
+'/work/dddddddddddddddddddddddddddddddddd'   vfs.invalid detail=Invalid: Path too long (max 1024 bytes)
+'/work/a.txt/'                               1 rows; first {'path': '/work/a.txt', 'kind': 'file', 'source': 'text', 'content 
+
+== I. statements one file call costs a named caller, on SQLite in memory, once warm
+read, a window of 1 MiB of big.txt: 3 statements
+read, a window of data of b.bin: 3 statements
+stat of a file: 3 statements
+stat of an absent path: 4 statements
+ls, one page of 256 of /work/many: 4 statements
+read of a directory (wrong_kind): 3 statements
+
+== H. a verb called from another thread's loop: which call is its parent
+outer call id ['01MA0HRV5R0K27CVMQX1GVV0KB'] ; inner reads (verb, parent), first without the captured context, then with it: [('read', None), ('read', '01MA0HRV5R0K27CVMQX1GVV0KB')]

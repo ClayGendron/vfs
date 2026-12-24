@@ -1,0 +1,2 @@
+wasiverse's pool: 4 runs loop; the run is answered after 6.31 s, deadline, verb calls 1
+threads of its own: 4 runs loop; the run is answered after 0.61 s, exited, verb calls 1

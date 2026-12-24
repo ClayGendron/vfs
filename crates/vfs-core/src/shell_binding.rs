@@ -461,7 +461,11 @@ fn process_runtime() -> &'static ProcessRuntime {
 fn compile(forked: bool) -> Result<Runtime, String> {
     let mut config = wasmtime::Config::new();
     config.consume_fuel(true);
-    // Unix signals, not Mach ports, catch a trap on macOS, so a forked child can run a line.
+    // Compiled code checks its own bounds and takes no fault handler of the process, so another
+    // WebAssembly engine beside this one keeps its own, whichever started first.
+    config.signals_based_traps(false);
+    // Read only where a handler is taken, which the line above turns off; kept so that a forked
+    // child could still run a line.
     config.macos_use_mach_ports(false);
     config.epoch_interruption(true);
     config.async_stack_size(WASM_STACK_BYTES);

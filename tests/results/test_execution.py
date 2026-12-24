@@ -71,7 +71,7 @@ def _errors() -> list[ResultError]:
 
 def test_exit_status_reads_the_kind_and_its_parents() -> None:
     members = list(ErrorKind)
-    assert len(members) == 30
+    assert len(members) == 31
     assert exit_status(ErrorKind.changed) == 126
     assert {kind: exit_status(kind) for kind in members} == {kind: _EXPECTED.get(kind, 126) for kind in members}
     assert exit_status("vfs.invalid.unindexable_pattern") == 2

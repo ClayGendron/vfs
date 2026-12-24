@@ -1,0 +1,4 @@
+write tool ['vfs.invalid']
+write absent ['vfs.invalid']
+delete tool ['vfs.invalid']
+mkdir ['vfs.invalid']

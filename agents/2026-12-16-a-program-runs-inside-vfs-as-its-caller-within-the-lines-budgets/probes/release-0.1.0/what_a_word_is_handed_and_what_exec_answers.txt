@@ -1,0 +1,145 @@
+== what is listed
+shell words 112 | served words 23 ['awk', 'base64', 'cmp', 'column', 'comm', 'df', 'diff', 'du', 'jaq', 'jq', 'less', 'ln', 'md5sum', 'paste', 'perl', 'readlink', 'realpath', 'rev', 'rg', 'ripgrep', 'sha256sum', 'sqlite3', 'yes']
+bytes of their manuals: 44031
+held by both: []
+entries of /bin: 135
+stat: file True None None 3337
+== lines
+$ cd /work; rev names.txt
+ecila
+bob
+[exit 0 ((0,), (0,)) []]
+$ cat /work/names.txt | rev | sort | head -1
+bob
+[exit 0 ((0, 0, 0, 0),) []]
+$ echo '{"a": 41}' | jaq '.a + 1' | cat
+42
+[exit 0 ((0, 0, 0),) []]
+$ cd /work; awk -F, 'NR>1 {t += $2} END {print t}' a.csv | awk '{print $1 * 2}'
+14
+[exit 0 ((0,), (0, 0)) []]
+$ cd /work; awk 'BEGIN { print "x" > "out.txt" }'; cat out.txt
+x
+[exit 0 ((0,), (0,), (0,)) []]
+$ perl -e 'exit 3'; echo $?
+3
+[exit 0 ((3,), (0,)) []]
+$ perl -e 'exit 300'; echo $?
+44
+[exit 0 ((44,), (0,)) []]
+$ perl -e 'exit 1' && echo no || echo yes
+yes
+[exit 0 ((1,), (0,)) []]
+$ cd /work; A=1 perl -e 'print join("|", @ARGV), "|$ENV{A}|$ENV{HOME}|$ENV{PWD}\n"' 'a b' '*' ';' --help
+a b|*|;|--help|1|/home/ann|/work
+[exit 0 ((0,), (0,)) []]
+$ perl -e 'print "out\n"; print STDERR "err\n"' 2>/dev/null
+out
+[exit 0 ((0,),) []]
+$ printf 'a\nb\n' | xargs -n1 rev
+rev: a: cannot read
+rev: b: cannot read
+[exit 123 ((0, 123),) []]
+$ find /work -name '*.txt' -exec md5sum {} \;
+find: predicate '-exec' is not supported; run a command on each name with: find ... -print0 | xargs -0 COMMAND, or find ... | while IFS= read -r f; do COMMAND "$f"; done
+[exit 1 ((1,),) []]
+$ /work/s.sh abc
+cba
+[exit 0 ((0,),) []]
+$ bash -c 'echo abc | rev'
+bash: line 1: bash: -c: not taken; type the line itself
+[exit 2 ((2,),) []]
+$ sqlite3 :memory: 'select 6*7'
+42
+[exit 0 ((0,),) []]
+$ rg -l alice /work
+/work/names.txt
+[exit 0 ((0,),) []]
+$ x=$(echo abc | rev); echo "<$x>"
+<cba>
+[exit 0 ((0,), (0,)) []]
+$ echo ignored | jq --help | head -1
+NAME
+[exit 0 ((0, 0, 0),) []]
+$ jq -h | head -1
+Just Another Query Tool
+[exit 0 ((0, 0),) []]
+$ type rev; command -v jq; which rev
+rev is /bin/rev
+/bin/jq
+/bin/rev
+[exit 0 ((0,), (0,), (0,)) []]
+   [stopped 'out of fuel', exit_code None, truncated ('stdout',)]
+$ yes | head -2
+y
+y
+[exit 0 ((141, 0),) []]
+   [stopped 'out of fuel', exit_code None, truncated ('stdout',)]
+$ yes > /dev/null; echo $?
+137
+[exit 0 ((137,), (0,)) []]
+$ timeout 0.3 awk 'BEGIN { while (1); }'; echo $?
+124
+[exit 0 ((124,), (0,)) []]
+$ perl -e 'print chr(255), "\n"' | wc -c
+2
+[exit 0 ((0, 0),) []]
+$ node -v
+bash: line 1: node: command not found
+[exit 127 ((127,),) []]
+== exec
+'ecila\nbob\n' 0 ('rev', ('names.txt',), None, '/work', {})
+'cba\n' 0 ('rev', (), b'abc\n', '/', {'B': '2'})
+125 'wasiverse: cannot enter working directory /gone: No such file or directory\n' True
+a shell word handed a word that is not UTF-8: 2 'bash: the line, directory, arguments, and environment are Unicode text, and one ' ['Invalid: the line, directory, arguments, and environment are Unicode text, and one holds a lone surrogate']
+a shell word handed a env value that is not UTF-8: 2 'bash: the line, directory, arguments, and environment are Unicode text, and one ' ['Invalid: the line, directory, arguments, and environment are Unicode text, and one holds a lone surrogate']
+a shell word handed a cwd that is not UTF-8: 2 '' ['Invalid: exec cwd: Path contains lone surrogate: U+D800']
+arguments=: 2 'jq: a shell word takes words\n' ['vfs.invalid']
+/bin/jq/x: 126 ['vfs.wrong_kind']
+== who sees it
+ann 0 'cba\n' []
+anonymous 0 'cba\n' []
+posture none at /bin/perl: True []
+grant to bob: True
+$ perl -e 'print 1'; ls /bin | grep -c perl
+0
+bash: line 1: perl: command not found; sed -i edits a file in place
+[exit 1 ((127,), (0, 1)) ['vfs.unrecognized']]
+exec: 127 '' ['vfs.not_found']
+$ perl -e 'print 1'; ls /bin | grep -c perl
+11
+[exit 0 ((0,), (0, 0)) []]
+exec: 0 '1' []
+   [policy asked: /bin/awk ('BEGIN { print 1 }',)]
+   [policy asked: /bin/awk ('--help',)]
+$ awk 'BEGIN { print 1 }'; echo x | awk --help | head -1
+bash: line 1: awk: Permission denied
+bash: line 1: awk: Permission denied
+[exit 0 ((126,), (0, 126, 0)) ['vfs.permission_denied.policy']]
+   [policy asked: /bin/awk ('BEGIN { print 1 }',)]
+exec: 126 '' ['vfs.permission_denied.policy']
+   [policy asked: /bin/awk ('BEGIN { print 1 }',)]
+   [policy asked: /bin/awk ('--help',)]
+$ awk 'BEGIN { print 1 }'; echo x | awk --help | head -1
+1
+NAME
+[exit 0 ((0,), (0, 0, 0)) []]
+   [policy asked: /bin/awk ('BEGIN { print 1 }',)]
+exec: 0 '1\n' []
+== a name an application registered
+add_tool of jq, as the tree stands: taken
+== one database, three starts: a tool named jq, then the programs, then no program
+tool | entries 113 | '' | exec 2 "jq: unknown option -n\nUsage: jq [options]\nRun 'jq --help' for details.\n"
+programs | entries 135 | '    jq, jaq - filter JSON, YAML, TOML, X' | exec 0 ''
+none | entries 135 | '    jq, jaq - filter JSON, YAML, TOML, X' | exec 126 'jq: the tool is not available in this process\n'
+== what wasiverse refuses with an exception
+a word that is not UTF-8: ValueError: args[0] is not valid UTF-8: 'utf-8' codec can't encode character '\ud800' in position 0: surrogates not allowe
+a word with a NUL: ValueError: args[0] must not contain a NUL character
+-Xhost-results first: exit 1 b'rev: -Xhost-results: cannot read\n'
+-Xhost-results after a word: exit 1 b'rev: x: cannot read\n'
+-Xhost-local-imports: exit 1 b'rev: -Xhost-local-imports: cannot read\n'
+env _PYTHON_X: ValueError: env key '_PYTHON_X' is reserved: a name that begins with _PYTHON_ steers CPython's start
+env PWD: ValueError: env must not set PWD; name the working directory with cwd
+env value not UTF-8: ValueError: env['A'] is not valid UTF-8: 'utf-8' codec can't encode character '\ud800' in position 0: surrogates not allow
+cwd /usr/local/lib: exit 125 b'wasiverse: cannot enter working directory /usr/local/lib: No such file or directory\n'
+cwd /gone: exit 125 b'wasiverse: cannot enter working directory /gone: No such file or directory\n'

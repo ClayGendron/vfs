@@ -1,0 +1,6 @@
+jq -f /work/s.jq, input piped: exit 0 stdout b'42\n' stderr b''
+  calls: [('read', '/work/s.jq')]
+jq -f /work/s.jq /work/d.json, the caller's word an input file: exit 0 stdout b'42\n' stderr b''
+  calls: [('read', '/work/s.jq'), ('read', '/work/d.json'), ('read', '/work/d.json')]
+jq -f behind a byte-order mark: exit 3 stdout b'' stderr b'Error: expected token\n  \xe2\x95\xad\xe2\x94\x80[/work/bom.jq]\n  \xe2\x94\x82\n1 \xe2\x94\x82 \xef\xbb\xbf#!/usr/bin/jq -f\n  \xe2\x94\x86 \xe2\x94\xac                \n  \xe2\x94\x86 \xe2\x94\x82                \n  \xe2\x94\x86 \xe2\x95\xb0\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2'
+  calls: [('read', '/work/bom.jq')]

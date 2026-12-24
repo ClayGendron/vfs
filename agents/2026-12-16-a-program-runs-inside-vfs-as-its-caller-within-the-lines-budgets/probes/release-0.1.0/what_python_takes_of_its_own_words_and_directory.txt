@@ -1,0 +1,53 @@
+## flags, from the image and with none
+-u: exit 0 'ok' 
+-B: exit 0 'ok' 
+-E: exit 0 'ok' 
+-s: exit 0 'ok' 
+-I: exit 0 'ok' 
+-X dev: exit 0 'ok' 
+-Xutf8: exit 0 'ok' 
+-V: exit 0 "Python 3.15.2 (wasm32-wasip1: numpy's default integer is 32-bit; no threads; no ctypes, mm" 
+--version: exit 0 "Python 3.15.2 (wasm32-wasip1: numpy's default integer is 32-bit; no threads; no ctypes, mm" 
+-O: exit 2 '' unknown option -O
+-OO: exit 2 '' unknown option -OO
+-W ignore: exit 2 '' unknown option -W
+-Wignore: exit 2 '' unknown option -Wignore
+-S: exit 2 '' unknown option -S
+-P: exit 2 '' unknown option -P
+-b: exit 2 '' unknown option -b
+-q: exit 2 '' unknown option -q
+-v: exit 2 '' unknown option -v
+-i: exit 2 '' unknown option -i
+-h: exit 2 '' unknown option -h
+--help: exit 2 '' unknown option --help
+-Bu: exit 2 '' unknown option -Bu
+-x: exit 2 '' unknown option -x
+-d: exit 2 '' unknown option -d
+-R: exit 2 '' unknown option -R
+-X dev, its flag: exit 0 'False' 
+-I, its flag and a sibling: exit 0 '1\nhelpers ran' 
+## the runner's own flags
+-Xhost-results: ValueError, argv may not pass -Xhost-results before the program: pass results= instead
+-Xhost-results=figures: ValueError, argv may not pass -Xhost-results=figures before the program: pass results= instead
+-Xhost-local-imports: ValueError, argv may not begin with -Xhost-local-imports: pass local_imports= instead
+-B -Xhost-results: ValueError, argv may not pass -Xhost-results before the program: pass results= instead
+-X dev -Xhost-results: ValueError, argv may not pass -Xhost-results before the program: pass results= instead
+-B -Xhost-local-imports: exit 0 '41' 
+-X host-results: exit 0 '41' 
+-X -Xhost-results: exit 0 '41' 
+-IXhost-results: exit 2 '' unknown option -IXhost-results
+-Xhost-other: exit 0 '41' 
+-Xhost-results=other: exit 0 '41' 
+after the program: exit 0 "['-c', '-Xhost-results']" 
+rev -Xhost-results: exit 1 '' rev: -Xhost-results: cannot read
+jq -Xhost-results: exit 2 '' Error: unknown flag: -X
+awk -Xhost-results: exit 2 '' awk: no program given
+node -Xhost-results: exit 1 ''     at __wasiverse_main (<wasiverse-bootstrap>:1736:37)
+## the working directory
+/usr/local/lib: ValueError, mounting the library of 'python' failed: sandbox path '/usr/local/lib' is reserved for Python's library (/usr/local/lib)
+/usr/local/lib/python315.zip: ValueError, mounting the library of 'python' failed: sandbox path '/usr/local/lib/python315.zip' is reserved for Python's library (/usr/local/lib)
+/usr/local/lib/below: ValueError, mounting the library of 'python' failed: sandbox path '/usr/local/lib/below' is reserved for Python's library (/usr/local/lib)
+/usr/local: exit 0 '/usr/local' 
+/usr/local/libx: exit 125 '' wasiverse: cannot enter working directory /usr/local/libx: No such file or directory
+rev in /usr/local/lib: exit 0 '' 
+a script stored in /usr/local/lib: exit 2 '' /usr/local/bin/python.wasm: can't open file '/usr/local/lib/s.py': [Errno 44] No such file or directory

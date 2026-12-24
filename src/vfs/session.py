@@ -32,6 +32,7 @@ from vfs.turns import NO_TURN
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Set as AbstractSet
 
     from vfs.base import AsyncVirtualFileSystem
     from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
@@ -369,7 +370,7 @@ class AsyncSession:
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         verify: bool = True,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
         version: int | None = None,
@@ -383,7 +384,7 @@ class AsyncSession:
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[EntryRow]:
         return await self._fs.stat(path, paths, columns=columns, authority=self._authority)
 
@@ -404,7 +405,7 @@ class AsyncSession:
         *,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[EntryRow]:
         return await self._fs.ls(path, paths, after=after, limit=limit, columns=columns, authority=self._authority)
 
@@ -415,7 +416,7 @@ class AsyncSession:
         *,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[EntryRow]:
         return await self._fs.tree(
             path, max_depth, after=after, limit=limit, columns=columns, authority=self._authority
@@ -598,7 +599,7 @@ class AsyncSession:
         max_count: int | None = None,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[EntryRow]:
         return await self._fs.glob(
             pattern,
@@ -633,7 +634,7 @@ class AsyncSession:
         output_mode: GrepOutputMode = "lines",
         max_count: int | None = None,
         allow_scan: bool = False,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[GrepHit]:
         return await self._fs.grep(
             pattern,
@@ -665,7 +666,7 @@ class AsyncSession:
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Ranking:
         return await self._fs.search(
             query,
@@ -690,7 +691,7 @@ class AsyncSession:
         edge_types_not: tuple[str, ...] = (),
         minimal: bool = False,
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Graph:
         return await self._fs.traverse(
             method,

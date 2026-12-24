@@ -1,0 +1,10 @@
+a run that ends: ('ended', 3), kept 3+0, verbs 0, refused 0, places held at the answer 0 and once settled 0, 0.01 s
+verb calls past 50: ('verb_calls', None), kept 0+0, verbs 50, refused 1, places held at the answer 1 and once settled 0, 0.02 s
+a program that exits 0 at its refused call: ('verb_calls', None), kept 0+0, verbs 50, refused 1, places held at the answer 1 and once settled 0, 0.02 s
+output forever: ('output_bytes', None), kept 1000+0, verbs 0, refused 0, places held at the answer 1 and once settled 0, 0.00 s
+output past 1,000 over two streams of 600: ('output_bytes', None), kept 400+600, verbs 0, refused 0, places held at the answer 1 and once settled 0, 0.02 s
+exactly 1,000 bytes: ('ended', 0), kept 1000+0, verbs 0, refused 0, places held at the answer 0 and once settled 0, 0.00 s
+a read of 9 s, a deadline of 0.3 s: ('deadline', None), kept 0+0, verbs 2, refused 0, places held at the answer 1 and once settled 0, 0.30 s
+a third run, both places held, a deadline of 0.2 s: ('not started', None)
+holder 0: ('deadline', None), kept 0+0, verbs 2, refused 0, places held at the answer 2 and once settled 0, 0.50 s
+holder 1: ('deadline', None), kept 0+0, verbs 2, refused 0, places held at the answer 2 and once settled 0, 0.50 s

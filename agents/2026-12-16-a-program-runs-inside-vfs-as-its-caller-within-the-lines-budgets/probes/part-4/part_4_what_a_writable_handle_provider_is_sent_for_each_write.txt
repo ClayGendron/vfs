@@ -1,0 +1,286 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+--- python: create
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 1, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'close': 1} refused 0 faults 0
+    ('open', '/work/new.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('stat_handle', 1)
+    ('write', 1, 5, 0, False)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1, '/work/new.txt': 5} dirs ['/work', '/work/full']
+--- python: overwrite
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 1, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'close': 1} refused 0 faults 0
+    ('open', '/work/a.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('stat_handle', 1)
+    ('write', 1, 3, 0, False)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 3, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: exclusive create of an existing file
+exit 1 trapped None stdout b''
+stderr b'Traceback (most recent call last):\n  File "<string>", line 1, in <module>\n    open(\'/work/a.txt\',\'x\')\n    ~~~~^^^^^^^^^^^^^^^^^^^\nFileExistsError: [Errno 20] File exists: \'/work/a.txt\'\n'
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1} refused 0 faults 0
+    ('open', '/work/a.txt', {'follow_symlinks': True, 'create': True, 'exclusive': True, 'access': 'wo'})
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: append
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 1, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 3, 'close': 1} refused 0 faults 0
+    ('open', '/work/a.txt', {'follow_symlinks': True, 'create': True, 'access': 'wo', 'append': True})
+    ('stat_handle', 1)
+    ('stat_handle', 1)
+    ('write', 1, 4, None, True)
+    ('stat_handle', 1)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 13, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: partial write in the middle
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 1, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'close': 1} refused 0 faults 0
+    ('open', '/work/a.txt', {'follow_symlinks': True, 'access': 'rw'})
+    ('stat_handle', 1)
+    ('write', 1, 2, 2, False)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: truncate through a handle
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'set_size': 1, 'close': 1} refused 0 faults 0
+    ('open', '/work/a.txt', {'follow_symlinks': True, 'access': 'rw'})
+    ('stat_handle', 1)
+    ('set_size', 1, 3)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 3, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: os.truncate by path
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'set_size': 1, 'close': 1} refused 0 faults 0
+    ('open', '/work/a.txt', {'follow_symlinks': True, 'access': 'wo'})
+    ('set_size', 1, 2)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 2, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: 1,000 unbuffered writes of 10 bytes
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 1000, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'close': 1} refused 0 faults 0
+    ('open', '/work/n.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('stat_handle', 1)
+    ('write', 1, 10, 0, False) ... 1000 calls, 10000 bytes ... ('write', 1, 10, 9990, False)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1, '/work/n.txt': 10000} dirs ['/work', '/work/full']
+--- python: 1,000 buffered writes of 10 bytes
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 1, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'close': 1} refused 0 faults 0
+    ('open', '/work/n.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('stat_handle', 1)
+    ('write', 1, 10000, 0, False)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1, '/work/n.txt': 10000} dirs ['/work', '/work/full']
+--- python: mkdir and makedirs
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 4, 'remove': 0, 'rmdir': 0, 'rename': 0, 'stat_path': 3} refused 0 faults 0
+    ('mkdir', '/work/d')
+    ('stat_path', '/work/e/f')
+    ('stat_path', '/work/e')
+    ('stat_path', '/work')
+    ('mkdir', '/work/e')
+    ('mkdir', '/work/e/f')
+    ('mkdir', '/work/e/f/g')
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/d', '/work/e', '/work/e/f', '/work/e/f/g', '/work/full']
+--- python: mkdir of an existing directory
+exit 1 trapped None stdout b''
+stderr b'Traceback (most recent call last):\n  File "<string>", line 1, in <module>\n    import os; os.mkdir(\'/work\')\n               ~~~~~~~~^^^^^^^^^\nFileExistsError: [Errno 20] File exists: \'/work\'\n'
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 1, 'remove': 0, 'rmdir': 0, 'rename': 0} refused 0 faults 0
+    ('mkdir', '/work')
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: unlink
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'unlink': 1} refused 0 faults 0
+    ('unlink', '/work/a.txt')
+    tree after: {'/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: rmdir of an empty and a full directory
+exit 0 trapped None stdout b'full 55\n'
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 1, 'remove': 0, 'rmdir': 2, 'rename': 0} refused 0 faults 0
+    ('mkdir', '/work/d')
+    ('rmdir', '/work/d')
+    ('rmdir', '/work/full')
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: rename a file, and replace onto an existing file
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 2} refused 0 faults 0
+    ('rename', '/work/a.txt', '/work/c.txt')
+    ('rename', '/work/c.txt', '/work/b.txt')
+    tree after: {'/work/b.txt': 9, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: rename a directory
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 1} refused 0 faults 0
+    ('rename', '/work/full', '/work/moved')
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/moved/x': 1} dirs ['/work', '/work/moved']
+--- python: fsync
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 2, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'sync': 1, 'close': 1} refused 0 faults 0
+    ('open', '/work/s.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('stat_handle', 1)
+    ('write', 1, 3, 0, False)
+    ('sync', 1, False)
+    ('write', 1, 3, 3, False)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1, '/work/s.txt': 6} dirs ['/work', '/work/full']
+--- python: close without writing
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'close': 1} refused 0 faults 0
+    ('open', '/work/empty.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('stat_handle', 1)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/empty.txt': 0, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: open to write, then stat the path and read it back before close
+exit 0 trapped None stdout b'3 abc\n'
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 1, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 2, 'stat_handle': 2, 'stat_path': 1, 'read_at': 2, 'close': 2} refused 0 faults 0
+    ('open', '/work/p.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('stat_handle', 1)
+    ('write', 1, 3, 0, False)
+    ('stat_path', '/work/p.txt')
+    ('open', '/work/p.txt', {'follow_symlinks': True, 'access': 'ro'})
+    ('stat_handle', 2)
+    ('read_at', 2, 0, 4)
+    ('read_at', 2, 3, 1)
+    ('close', 2, True)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1, '/work/p.txt': 3} dirs ['/work', '/work/full']
+--- python: write then exit 3
+exit 3 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 1, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'close': 1} refused 0 faults 0
+    ('open', '/work/c.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('stat_handle', 1)
+    ('write', 1, 1, 0, False)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/c.txt': 1, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: write, no close, exit 0
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 1, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'close': 1} refused 0 faults 0
+    ('open', '/work/c.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('stat_handle', 1)
+    ('write', 1, 1, 0, False)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/c.txt': 1, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: write then an uncaught exception
+exit 1 trapped None stdout b''
+stderr b'Traceback (most recent call last):\n  File "<string>", line 1, in <module>\n    f=open(\'/work/c.txt\',\'w\'); f.write(\'x\'); f.flush(); raise ValueError(\'boom\')\n                                                        ^^^^^^^^^^^^^^^^^^^^^^^^\nValueError: boom\n'
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 1, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 2, 'stat_handle': 1, 'close': 1} refused 0 faults 0
+    ('open', '/work/c.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('stat_handle', 1)
+    ('write', 1, 1, 0, False)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/c.txt': 1, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: write then out of fuel
+exit None trapped 'out of fuel' stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 1, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'close': 1} refused 0 faults 0
+    ('open', '/work/c.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('stat_handle', 1)
+    ('write', 1, 1, 0, False)
+    ('close', 1, False)
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/c.txt': 1, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: two handles on one path
+exit 0 trapped None stdout b"b'21cdefgh\\n'\n"
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 2, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 3, 'stat_handle': 3, 'close': 3, 'read_at': 2} refused 0 faults 0
+    ('open', '/work/a.txt', {'follow_symlinks': True, 'access': 'rw'})
+    ('stat_handle', 1)
+    ('open', '/work/a.txt', {'follow_symlinks': True, 'access': 'rw'})
+    ('stat_handle', 2)
+    ('write', 1, 2, 0, False)
+    ('write', 2, 1, 0, False)
+    ('close', 1, True)
+    ('close', 2, True)
+    ('open', '/work/a.txt', {'follow_symlinks': True, 'access': 'ro'})
+    ('stat_handle', 3)
+    ('read_at', 3, 0, 10)
+    ('read_at', 3, 9, 1)
+    ('close', 3, True)
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: read, then rewrite by a second open (read-modify-write)
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 1, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 2, 'stat_handle': 2, 'read_at': 2, 'close': 2} refused 0 faults 0
+    ('open', '/work/a.txt', {'follow_symlinks': True, 'access': 'ro'})
+    ('stat_handle', 1)
+    ('read_at', 1, 0, 10)
+    ('read_at', 1, 9, 1)
+    ('close', 1, True)
+    ('open', '/work/a.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('stat_handle', 2)
+    ('write', 2, 9, 0, False)
+    ('close', 2, True)
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: utime and shutil.copy2
+exit 0 trapped None stdout b'utime 58\ncopy2 58\n'
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 1, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'set_times': 2, 'stat_path': 6, 'open': 2, 'stat_handle': 2, 'read_at': 3, 'close': 2} refused 0 faults 0
+    ('stat_path', '/work/copy.txt')
+    ('stat_path', '/work/a.txt')
+    ('stat_path', '/work/copy.txt')
+    ('stat_path', '/work/a.txt')
+    ('stat_path', '/work/copy.txt')
+    ('open', '/work/a.txt', {'follow_symlinks': True, 'access': 'ro'})
+    ('stat_handle', 1)
+    ('open', '/work/copy.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('stat_handle', 2)
+    ('read_at', 1, 0, 65536)
+    ('read_at', 1, 9, 65536)
+    ('read_at', 1, 9, 65536)
+    ('write', 2, 9, 0, False)
+    ('close', 2, True)
+    ('close', 1, True)
+    ('stat_path', '/work/a.txt')
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/copy.txt': 9, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: chmod
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} refused 0 faults 0
+
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- python: a 100 MiB write
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 1600, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'close': 1} refused 0 faults 0
+    ('open', '/work/big.bin', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('stat_handle', 1)
+    ('write', 1, 65536, 0, False) ... 1600 calls, 104857600 bytes ... ('write', 1, 65536, 104792064, False)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/big.bin': 104857600, '/work/full/x': 1} dirs ['/work', '/work/full']
+    100 MiB: write calls 1600, distinct sizes [65536]..[65536], maxrss grew 211 MiB
+--- perl: open '>' and print
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 1, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'stat_path': 1, 'open': 1, 'stat_handle': 1, 'close': 1} refused 0 faults 0
+    ('stat_path', '/work/new.txt')
+    ('open', '/work/new.txt', {'follow_symlinks': True, 'create': True, 'truncate': True, 'access': 'wo'})
+    ('stat_handle', 1)
+    ('write', 1, 2, 0, False)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1, '/work/new.txt': 2} dirs ['/work', '/work/full']
+--- perl: -pi in-place edit
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 1, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 1, 'stat_path': 2, 'open': 3, 'stat_handle': 3, 'readdir_page': 1, 'read_at': 2, 'close': 3} refused 0 faults 0
+    ('stat_path', '/work/a.txt')
+    ('open', '/work/a.txt', {'follow_symlinks': True, 'access': 'ro'})
+    ('stat_handle', 1)
+    ('open', '/work/XXukXUrp', {'follow_symlinks': True, 'create': True, 'exclusive': True, 'access': 'rw'})
+    ('stat_handle', 2)
+    ('stat_handle', 2)
+    ('read_at', 1, 0, 65536)
+    ('read_at', 1, 9, 65536)
+    ('write', 2, 9, 0, False)
+    ('close', 2, True)
+    ('rename', '/work/XXukXUrp', '/work/a.txt')
+    ('close', 3, True)
+    ('close', 1, True)
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- perl: unlink, mkdir, rename
+exit 0 trapped None stdout b''
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 1, 'remove': 0, 'rmdir': 0, 'rename': 1, 'stat_path': 1, 'unlink': 1} refused 0 faults 0
+    ('stat_path', '/work/b.txt')
+    ('unlink', '/work/b.txt')
+    ('mkdir', '/work/d')
+    ('rename', '/work/a.txt', '/work/d/a.txt')
+    tree after: {'/work/d/a.txt': 9, '/work/full/x': 1} dirs ['/work', '/work/d', '/work/full']
+--- utils: ln -s
+exit 1 trapped None stdout b''
+stderr b'ln: /work/l: Not supported (os error 58)\n'
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'symlink': 1} refused 0 faults 0
+
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']
+--- utils: ln
+exit 1 trapped None stdout b''
+stderr b'ln: /work/l: Not supported (os error 58)\n'
+files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'link': 1} refused 0 faults 0
+
+    tree after: {'/work/a.txt': 9, '/work/b.txt': 4, '/work/full/x': 1} dirs ['/work', '/work/full']

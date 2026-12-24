@@ -1,0 +1,27 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+A. the shell's sed -i, as alice
+   before: owner None executable True versions 2; /work ['/work/a.txt']; /trash []
+   body 'a TODO\nb\n'
+   line: 0 'st=0\n' ''
+   after: owner None executable True versions 3; /work ['/work/a.txt']; /trash []
+   body 'a FIXME\nb\n'
+B. the verbs part 4 maps wasiverse's sed -i to, as alice
+   unlink's stat of the temporary: [<ErrorKind.not_found: 'vfs.not_found'>]
+   write of the temporary: True []
+   move over a.txt: True []
+   after: owner None executable False versions 1; /work ['/work/a.txt']; /trash ['/trash/work/a.txt']
+   body 'a FIXME\nb\n'
+C. the same rename when bob changed a.txt after alice read it
+   move over a.txt: False [(<ErrorKind.conflict: 'vfs.conflict'>, "kind=<ErrorKind.conflict: 'vfs.conflict'> message='Conflict: the vid required is not the vid of what is stored' severity=<Severity.error: 'error'> path='/work/a.txt' source='/' data={'version': 3, 'vi")]
+   after: owner None executable True versions 3; /work ['/work/.!42!a.txt', '/work/a.txt']; /trash []
+   body "bob's change\n"
+D. what the shell answers for sed today
+   'type -t sed' -> 0 'builtin\n' ''
+   'which sed; echo st=$?' -> 0 'st=1\n' ''
+   'sed --version | head -1' -> 0 'sed (vfs shell) 0.1.0\n' ''
+   'sed --help | head -2' -> 0 'Usage: sed [OPTION]... SCRIPT [FILE]...\n  or:  sed [OPTION]... -e SCRIPT... [-f FILE]... [FILE]...\n' ''
+   "printf 'x\\n' | sed s/x/y/" -> 0 'y\n' ''
+   'man sed | head -1' -> 0 'Usage: sed [OPTION]... SCRIPT [FILE]...\n' ''
+   stat /bin/sed: [<ErrorKind.not_found: 'vfs.not_found'>] 0
+   add_tool named sed: cannot register tool 'sed': clashes with a library shell program
+E. of the 31 words, those a table of the shell holds: {'sed': 'a library shell program'} of 31 ; library programs: 36

@@ -1,0 +1,32 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+--- a WASI import with the wrong signature (92 bytes)
+    raised RuntimeError: 'Wasmtime error: instantiate_pre failed: incompatible import type for `wasi_snapshot_preview1::fd_write`: types incompatible: expected type `(func (param i32) (result i32))`, found type `(func (param i32 i32 i32 i32) (res'
+    a prefix of decision 17 matches: False
+--- _start exported as a global (42 bytes)
+    raised RuntimeError: 'missing required guest export `_start`'
+    a prefix of decision 17 matches: True
+--- _start exported as a memory (25 bytes)
+    raised RuntimeError: 'missing required guest export `_start`'
+    a prefix of decision 17 matches: True
+--- _start takes a parameter (51 bytes)
+    raised RuntimeError: 'missing required guest export `_start`'
+    a prefix of decision 17 matches: True
+--- _start returns a value (53 bytes)
+    raised RuntimeError: 'missing required guest export `_start`'
+    a prefix of decision 17 matches: True
+--- fd_write with no memory exported (110 bytes)
+    exit None trapped 'guest module does not export linear memory' stdout b''
+--- a start section that traps (71 bytes)
+    exit None trapped 'wasm `unreachable` instruction executed' stdout b''
+--- a data segment past its memory (70 bytes)
+    exit None trapped 'out of bounds memory access' stdout b''
+--- an element segment past its table (82 bytes)
+    exit None trapped 'wasm trap: undefined element: out of bounds table access' stdout b''
+--- an exception tag (a proposal not enabled) (68 bytes)
+    exit 0 trapped None stdout b''
+=== a custom section appended: same behaviour, a new key in the compiled cache
+    base             exit 0 trapped None compiled +1
+    base again       exit 0 trapped None compiled +0
+    salted a         exit 0 trapped None compiled +1
+    salted a again   exit 0 trapped None compiled +0
+    salted b         exit 0 trapped None compiled +1

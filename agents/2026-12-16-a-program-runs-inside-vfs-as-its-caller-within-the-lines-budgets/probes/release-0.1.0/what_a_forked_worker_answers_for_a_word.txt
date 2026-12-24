@@ -1,0 +1,5 @@
+parent | ls /bin | grep -c . | 0 '135\n' ''
+parent | echo abc | tr a b | 0 'bbc\n' ''
+parent | rev --help | head -1 | 0 'NAME\n' ''
+parent | echo abc | rev | 0 'cba\n' ''
+the child ended with status 14

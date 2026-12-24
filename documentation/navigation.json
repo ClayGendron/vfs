@@ -93,7 +93,7 @@
           "pages": ["/reference/call-log", "/reference/rights-history", "/reference/trash-history"]
         },
         { "title": null, "pages": ["/reference/access-levels"] },
-        { "title": null, "pages": ["/reference/shell", "/reference/skill-format"] },
+        { "title": null, "pages": ["/reference/shell", "/reference/programs", "/reference/skill-format"] },
         { "title": null, "pages": ["/reference/glossary"] }
       ]
     },

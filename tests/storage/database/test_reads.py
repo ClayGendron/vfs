@@ -36,7 +36,7 @@ from vfs.authority import Authority, Principal
 from vfs.deadline import row_ceiling
 from vfs.models import Edge, Entry, EntryRow, content_digest
 from vfs.models.entry import CONTENT_KINDS
-from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
+from vfs.models.rows import LIVE_NAME_INDEX, SCHEMA_FORMAT_VERSION, build_vfs_tables
 from vfs.paths import Path, extract_extension
 from vfs.pattern_matching import ScopeChannel
 from vfs.pattern_matching import glob as glob_module
@@ -605,9 +605,11 @@ class TestPatternFan:
             rows, statement, params = await fan("SKILL.md")
             assert rows == ["/a/SKILL.md", "/b/c/SKILL.md"]
             assert "vfs_entries.name LIKE" not in statement and "SKILL.md" in params, statement
+            assert "vfs_entries.name = ?" in statement, (statement, params)
             rows, statement, params = await fan("/b/**/SKILL.md")
             assert rows == ["/b/c/SKILL.md"]
             assert "vfs_entries.path LIKE" in statement and "SKILL.md" in params, statement
+            assert "vfs_entries.name = ?" in statement, (statement, params)
             for pattern, case_mode in (("SKILL.*", "sensitive"), ("*.md", "sensitive"), ("skill.md", "insensitive")):
                 rows, statement, params = await fan(pattern, case_mode)
                 assert not {"SKILL.md", "skill.md"} & set(params), (pattern, params)
@@ -623,6 +625,42 @@ class TestPatternFan:
             assert [str(o.path) for o in (await storage.glob(patterns=("a_b.md",))).rows] == ["/d/a_b.md"]
             assert [str(o.path) for o in (await storage.glob(patterns=("a%b.md",))).rows] == ["/d/a%b.md"]
             assert [str(o.path) for o in (await storage.glob(patterns=("/d/**/a_b.md",))).rows] == ["/d/a_b.md"]
+        finally:
+            await storage.close()
+
+    async def test_non_ascii_whole_name_glob_seeks_live_name_index_in_path_order(self, tmp_path) -> None:
+        """Guards: whole-name globs that fall off the live-name index or sort, for multi-byte filenames too."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        try:
+            entries = [Entry(path=Path(f"/r{i % 20:02d}/f{i:04d}.md"), content="x") for i in range(400)]
+            entries += [
+                Entry(path=Path("/a/café.md"), content="x"),
+                Entry(path=Path("/b/c/café.md"), content="x"),
+                Entry(path=Path("/a/cafe.md"), content="x"),
+                Entry(path=Path("/a/🚀.md"), content="x"),
+                Entry(path=Path("/b/c/🚀.md"), content="x"),
+                Entry(path=Path("/a/🚀.txt"), content="x"),
+            ]
+            assert (await storage.write(entries=entries, parents=True)).success is True
+            await storage._host.settle_statistics()
+            recorded = _recorded(storage)
+            for name, expected in (
+                ("café.md", ["/a/café.md", "/b/c/café.md"]),
+                ("🚀.md", ["/a/🚀.md", "/b/c/🚀.md"]),
+            ):
+                for pattern in (name, f"**/{name}"):
+                    recorded.clear()
+                    result = await storage.glob(patterns=(pattern,), kind="file", limit=5)
+                    assert [str(o.path) for o in result.rows] == expected, pattern
+                    [(statement, params)] = [
+                        (s, p) for s, p in recorded if s.startswith("SELECT") and "vfs_entries" in s
+                    ]
+                    assert "vfs_entries.name = ?" in statement and name in params, (pattern, params)
+                    async with storage._host.session_factory() as session:
+                        plan = (await session.execute(text("EXPLAIN QUERY PLAN " + _literal(statement, params)))).all()
+                    details = [str(row[-1]) for row in plan]
+                    assert any(LIVE_NAME_INDEX in detail for detail in details), (pattern, details)
+                    assert not any("TEMP B-TREE" in detail for detail in details), (pattern, details)
         finally:
             await storage.close()
 

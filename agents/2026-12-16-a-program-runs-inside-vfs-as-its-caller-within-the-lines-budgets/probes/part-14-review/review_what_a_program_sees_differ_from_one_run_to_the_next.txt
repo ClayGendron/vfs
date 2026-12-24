@@ -1,0 +1,14 @@
+default  time.time          same in two runs: False  first: 1797487487
+default  time.monotonic_ns  same in two runs: False  first: 10
+default  random.random      same in two runs: False  first: 0.7055794964442345
+default  os.urandom         same in two runs: False  first: d94bda5fce24f3f9
+default  uuid4              same in two runs: False  first: 284c298a-7ca5-4fc0-bf3f-4f0a213c2645
+default  hash(str)          same in two runs: True   first: 69611762
+default  set                same in two runs: True   first: order alpha,beta,gamma
+seeded   time.time          same in two runs: False  first: 1797487489
+seeded   time.monotonic_ns  same in two runs: False  first: 9
+seeded   random.random      same in two runs: True   first: 0.5048127237883048
+seeded   os.urandom         same in two runs: True   first: 8790e95a1baf001d
+seeded   uuid4              same in two runs: True   first: 52a27291-9c22-49e4-ab2c-43c1c7ed8563
+seeded   hash(str)          same in two runs: True   first: 69611762
+seeded   set                same in two runs: True   first: order alpha,beta,gamma

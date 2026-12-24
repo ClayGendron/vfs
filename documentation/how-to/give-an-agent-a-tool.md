@@ -44,7 +44,7 @@ Where no posture was set, every caller holds every tool. Close the tool with a p
 - `"list"` lets a caller see the tool's name in `ls /bin` and `stat /bin/<name>` as a bare file row, without reading its manual.
 - `"read"` lets a caller read the tool's manual at `/bin/<name>` and run the tool; the entry carries the executable bit (`x`) as stored. No caller other than the system holds above `"read"` beneath `/bin`.
 
-A caller who holds `"none"` sees the exact same result as if the tool were never registered.
+A named caller who holds `"none"` and lists, reads or runs the tool gets the same answer as if it were never registered. A caller with no name gets Unauthenticated from a call such as `exec` or `stat`, which shows that the path is set apart.
 
 ```python
 system = Authority.system()
@@ -71,6 +71,8 @@ assert bob_line.stdout == "ready\n"
 **A posture of `"none"` at `/bin` itself closes the shell too.** `ls`, `cat`, `cd` and `echo` are files of `/bin` as the tool is, so every line a caller runs then answers `command not found` until each word is given back. Close `/bin` as a whole only for callers who are to run tools and nothing else.
 
 `/bin` also lists every word the shell runs itself, such as `grep`, `sort` and `search`, each with its manual. A word is held as a host's tool is, by every caller, named or not: `read` at its path runs it. A posture at `/bin` decides the host's tools and the shell's words together, and a posture or a grant at one word's path, such as `"read"` at `/bin/wc`, opens or closes that word alone. A grant or a revoke at a word's path is taken. A host that closes its root closes the shell too, and gives it back by a posture or a grant of `"read"` at `/bin`. A short spelling is its own word: `trav` is held at `/bin/trav`, so close it beside `/bin/traverse`. Where no posture was set, every caller holds every word.
+
+A program such as `jq` is a file of `/bin` too, where the host downloaded it, and the same posture decides it: a posture of `"read"` at `/bin` opens the programs beside the shell. A tool cannot take the name of a program, whether or not it was downloaded, and `add_tool` raises `ValueError` for one. The names are `awk`, `base64`, `bun`, `cmp`, `column`, `comm`, `df`, `diff`, `du`, `jaq`, `jq`, `js`, `less`, `ln`, `md5sum`, `node`, `paste`, `perl`, `python`, `python3`, `qjs`, `readlink`, `realpath`, `rev`, `rg`, `ripgrep`, `sed`, `sha256sum`, `sqlite3`, `utils` and `yes`. [The Programs a Line Can Run](../reference/programs.md) says what each is.
 
 ## Step 4: Read the Manual
 

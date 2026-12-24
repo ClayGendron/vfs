@@ -1,0 +1,107 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+defaults: Defaults(memory_bytes=1073741824, deadline_s=60.0, output_bytes=16777216, async_workers=4, file_calls=10000, tool_calls=1000, tool_request_bytes=16777216, open_files=1024, session_idle_s=900.0, session_lifetime_s=3600.0, session_shutdown_s=5.0, host_request_bytes=1048576)
+--- py baseline print  limits={}
+  exit_code=0 trapped=None truncated=() fuel_used=37908146
+  stdout 3 bytes, ends b'hi\n'
+  stderr 0 bytes, ends b''
+  provider calls: sent 0, counted by wasiverse {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 0.47s (research only)
+--- pl baseline print  limits={}
+  exit_code=0 trapped=None truncated=() fuel_used=1591789
+  stdout 3 bytes, ends b'hi\n'
+  stderr 0 bytes, ends b''
+  provider calls: sent 0, counted by wasiverse {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 0.09s (research only)
+--- py fuel, tight loop  limits={'fuel': 3000000000}
+  exit_code=None trapped='out of fuel' truncated=() fuel_used=3000000000
+  stdout 7 bytes, ends b'before\n'
+  stderr 0 bytes, ends b''
+  provider calls: sent 0, counted by wasiverse {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 0.35s (research only)
+--- pl fuel, tight loop  limits={'fuel': 3000000000}
+  exit_code=None trapped='out of fuel' truncated=() fuel_used=3000000000
+  stdout 7 bytes, ends b'before\n'
+  stderr 0 bytes, ends b''
+  provider calls: sent 0, counted by wasiverse {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 0.68s (research only)
+--- py deadline, tight loop  limits={'deadline_s': 2.0}
+  exit_code=None trapped='deadline' truncated=() fuel_used=None
+  stdout 7 bytes, ends b'before\n'
+  stderr 0 bytes, ends b''
+  provider calls: sent 0, counted by wasiverse {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 2.06s (research only)
+--- pl deadline, tight loop  limits={'deadline_s': 2.0}
+  exit_code=None trapped='deadline' truncated=() fuel_used=None
+  stdout 7 bytes, ends b'before\n'
+  stderr 0 bytes, ends b''
+  provider calls: sent 0, counted by wasiverse {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 2.02s (research only)
+--- py memory, one step of 400 MiB  limits={'memory_bytes': 268435456}
+  exit_code=1 trapped=None truncated=() fuel_used=135332386
+  stdout 7 bytes, ends b'before\n'
+  stderr 117 bytes, ends b'Traceback (most recent call last):\n  File "<string>", line 2, in <module>\n    b = bytearray(400 * 2**20)\nMemoryError\n'
+  provider calls: sent 0, counted by wasiverse {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 0.10s (research only)
+--- py memory, 1 MiB steps  limits={'memory_bytes': 268435456, 'deadline_s': 60.0}
+  exit_code=1 trapped=None truncated=() fuel_used=272597810
+  stdout 7 bytes, ends b'before\n'
+  stderr 228 bytes, ends b' refcount : 3\nobject type     : 0x1a11680\nobject type name: MemoryError\nobject repr     : MemoryError()\nlost sys.stderr\n'
+  provider calls: sent 0, counted by wasiverse {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 0.26s (research only)
+--- pl memory, one step of 400 MiB  limits={'memory_bytes': 268435456}
+  exit_code=12 trapped=None truncated=() fuel_used=1630215
+  stdout 0 bytes, ends b''
+  stderr 101 bytes, ends b'Out of memory in perl:util:safesysrealloc\npanic: fold_constants JMPENV_PUSH returned 2 at -e line 1.\n'
+  provider calls: sent 0, counted by wasiverse {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 0.01s (research only)
+--- pl memory, steps  limits={'memory_bytes': 268435456, 'deadline_s': 60.0}
+  exit_code=1 trapped=None truncated=() fuel_used=256113968
+  stdout 7 bytes, ends b'before\n'
+  stderr 41 bytes, ends b'Out of memory in perl:util:safesysmalloc\n'
+  provider calls: sent 0, counted by wasiverse {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 0.13s (research only)
+--- py output, 4 MiB to stdout  limits={'output_bytes': 1048576}
+  exit_code=3 trapped=None truncated=('stdout',) fuel_used=47195824
+  stdout 1048576 bytes, ends b'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+  stderr 6 bytes, ends b'after\n'
+  provider calls: sent 0, counted by wasiverse {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 0.07s (research only)
+--- py output, 600 KiB to each stream  limits={'output_bytes': 1048576}
+  exit_code=0 trapped=None truncated=() fuel_used=48736672
+  stdout 614400 bytes, ends b'oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo'
+  stderr 614400 bytes, ends b'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
+  provider calls: sent 0, counted by wasiverse {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 0.07s (research only)
+--- py output forever  limits={'output_bytes': 1048576, 'deadline_s': 5.0}
+  exit_code=None trapped='deadline' truncated=('stdout',) fuel_used=None
+  stdout 1048576 bytes, ends b'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+  stderr 0 bytes, ends b''
+  provider calls: sent 0, counted by wasiverse {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 5.05s (research only)
+--- pl output forever  limits={'output_bytes': 1048576, 'deadline_s': 5.0}
+  exit_code=None trapped='deadline' truncated=('stdout',) fuel_used=None
+  stdout 1048576 bytes, ends b'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+  stderr 0 bytes, ends b''
+  provider calls: sent 0, counted by wasiverse {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 5.02s (research only)
+--- py file calls, 100 stats, max 20  limits={'max_file_calls': 20}
+  exit_code=None trapped='out of file calls' truncated=() fuel_used=1789479
+  stdout 7 bytes, ends b'before\n'
+  stderr 0 bytes, ends b''
+  provider calls: sent 20, counted by wasiverse {'stat': 20, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 0.07s (research only)
+--- pl file calls, 100 stats, max 20  limits={'max_file_calls': 20}
+  exit_code=None trapped='out of file calls' truncated=() fuel_used=1590971
+  stdout 7 bytes, ends b'before\n'
+  stderr 0 bytes, ends b''
+  provider calls: sent 20, counted by wasiverse {'stat': 20, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 0.02s (research only)
+--- py open files, 40 opens, max 8  limits={'max_open_files': 8}
+  exit_code=0 trapped=None truncated=() fuel_used=39724749
+  stdout 53 bytes, ends b'refused at 8 33 No file descriptors available\nheld 8\n'
+  stderr 0 bytes, ends b''
+  provider calls: sent 8, counted by wasiverse {'stat': 0, 'list': 0, 'read': 8, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 0.06s (research only)
+--- pl open files, 40 opens, max 8  limits={'max_open_files': 8}
+  exit_code=0 trapped=None truncated=() fuel_used=1916231
+  stdout 50 bytes, ends b'refused at 8 No file descriptors available\nheld 8\n'
+  stderr 0 bytes, ends b''
+  provider calls: sent 17, counted by wasiverse {'stat': 9, 'list': 0, 'read': 8, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 0.02s (research only)
+--- py stdin of 64 MiB  limits={}
+  exit_code=0 trapped=None truncated=() fuel_used=247709193
+  stdout 9 bytes, ends b'67108864\n'
+  stderr 0 bytes, ends b''
+  provider calls: sent 0, counted by wasiverse {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 0.70s (research only)
+--- pl stdin of 64 MiB  limits={}
+  exit_code=0 trapped=None truncated=() fuel_used=225478176
+  stdout 9 bytes, ends b'67108864\n'
+  stderr 0 bytes, ends b''
+  provider calls: sent 0, counted by wasiverse {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 0.53s (research only)
+--- py every limit None, print  limits={'deadline_s': None, 'memory_bytes': None, 'output_bytes': None, 'max_file_calls': None, 'max_open_files': None}
+  exit_code=0 trapped=None truncated=() fuel_used=37908436
+  stdout 3 bytes, ends b'ok\n'
+  stderr 0 bytes, ends b''
+  provider calls: sent 0, counted by wasiverse {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0}; wall 0.08s (research only)
