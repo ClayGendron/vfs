@@ -378,6 +378,8 @@ class TestWorkThatCanBeToldToStop:
 
         async def alone() -> None:
             with ended_with_the_caller(lambda: told.append("ended")):
+                told.append("inside")
+            with ended_with_the_caller(lambda: told.append("ended")):
                 waiting.set()
                 await asyncio.Event().wait()
 
@@ -386,7 +388,7 @@ class TestWorkThatCanBeToldToStop:
         caller.cancel()
         with pytest.raises(asyncio.CancelledError):
             await caller
-        assert told == []
+        assert told == ["inside"]
 
 
 class TestAnAttemptNobodyCancelled:

@@ -741,7 +741,8 @@ def test_an_interrupted_wait_stops_the_pool_and_joins_its_threads(make_pool, mon
 # A host that dies, forks, or is sent a signal
 # ---------------------------------------------------------------------------
 
-# The worker shares the host's stderr, so the pipe the test reads ends only when both are gone.
+# The worker shares the host's stderr, so the pipe the test reads ends only when both are gone. A word is one write,
+# since a print can be two and the words of two processes then mix.
 _HOST: Final = """
 import os, sys, threading
 from vfs import grammar
@@ -752,7 +753,7 @@ wait = pool._wait
 def flying(seconds):
     if pool.counts.round_trips:
         {then}
-        print("flying", flush=True)
+        os.write(1, b"flying\\n")
     wait(None)
 pool._wait = flying
 stall = b"It's not the ledger. " * 100_000
@@ -765,9 +766,10 @@ def _killed_in_flight(then: str) -> subprocess.Popen[bytes]:
     command = [sys.executable, "-W", "ignore", "-c", _HOST.format(then=then)]
     host = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     assert host.stdout is not None
-    assert host.stdout.readline().strip() == b"flying"
+    said = host.stdout.readline().strip()
     host.kill()
     host.wait()
+    assert said == b"flying"
     return host
 
 
@@ -781,13 +783,13 @@ def test_a_worker_ends_with_its_host() -> None:
 @posix_only
 def test_a_forked_child_does_not_keep_a_worker() -> None:
     """The forked child lives on until the test closes its stdin, and it holds no copy of the worker's pipes."""
-    forks = "if os.fork() == 0: os.close(2); print('forked', flush=True); os.read(0, 1); os._exit(0)"
+    forks = "if os.fork() == 0: os.close(2); os.write(1, b'forked\\n'); os.read(0, 1); os._exit(0)"
     command = [sys.executable, "-W", "ignore", "-c", _HOST.format(then=forks)]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as host:
         assert host.stdout is not None and host.stderr is not None
-        assert {host.stdout.readline().strip(), host.stdout.readline().strip()} == {b"flying", b"forked"}
+        said = [host.stdout.readline().strip() for _line in range(2)]
         host.kill()
-        assert host.stderr.read() == b""
+        assert (sorted(said), host.stderr.read()) == ([b"flying", b"forked"], b"")
 
 
 @posix_only

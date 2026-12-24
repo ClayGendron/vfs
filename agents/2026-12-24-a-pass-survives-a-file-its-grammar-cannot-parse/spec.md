@@ -1,6 +1,6 @@
 # A pass survives a file its grammar cannot parse
 
-A draft, written on 2026-12-24, reviewed once and amended the same day. Nothing is built. It replaces the design that stood in this file until `612a80a7`: limits inside the host process, a patched copy of tree-sitter, a pinned Ruby commit, and YAML split as plain text. That design is superseded because it could only stop the faults already known. While it was under review a 66 KB `.js` file was found that ended the process through every limit, and then five grammars whose scanners overflow the stack inside one call, where no limit is read ([`spikes/03/`](spikes/03/README.md)). The ruling is now a worker process on Linux, macOS and Windows. [The review beside this file](reviews/2026-12-24-spec-review-of-the-superseded-in-process-design.md) reviewed the superseded design and says nothing of this one. [The review of this design](reviews/2026-12-24-spec-review.md) said "Not yet", and its dispositions say where each finding is closed here. Its re-read said "Fit to build" with seven Lows, whose fix texts are applied here.
+A draft, written on 2026-12-24, reviewed once and amended the same day. It was built the same day, in five commits after the one that applied the last Lows, and [what was built](#as-built) states each departure and each check. It replaces the design that stood in this file until `612a80a7`: limits inside the host process, a patched copy of tree-sitter, a pinned Ruby commit, and YAML split as plain text. That design is superseded because it could only stop the faults already known. While it was under review a 66 KB `.js` file was found that ended the process through every limit, and then five grammars whose scanners overflow the stack inside one call, where no limit is read ([`spikes/03/`](spikes/03/README.md)). The ruling is now a worker process on Linux, macOS and Windows. [The review beside this file](reviews/2026-12-24-spec-review-of-the-superseded-in-process-design.md) reviewed the superseded design and says nothing of this one. [The review of this design](reviews/2026-12-24-spec-review.md) said "Not yet", and its dispositions say where each finding is closed here. Its re-read said "Fit to build" with seven Lows, whose fix texts are applied here.
 
 The draft was checked against `612a80a7`, which holds all of `dev` at `58652417`. It serves no roadmap story. It rests on [study 01](studies/01-what-bounds-a-parse-and-what-contains-an-abort.md), what bounds a parse, and on [study 02](studies/02-a-worker-process-contains-every-fault-found-with-no-patch-and-costs-ten-milliseconds-a-death.md), the worker as a spike. A figure marked **follow-up** was measured for this draft, with a script of [`spikes/04/`](spikes/04/README.md). One marked **second follow-up** was measured for the amendment, with [`spikes/05/`](spikes/05/README.md). Every figure was measured on Linux; no part of the spike ran on macOS or Windows. Times are indicative, from a shared four-core machine, and counts are exact.
 
@@ -624,6 +624,68 @@ It is one landing: without step 3 the outcome is not true, and without step 4 a 
 - The time to delete and write 100,000,000 chunk rows in the one rebuild after the raise.
 - Which other grammars end a tree early. In the corpus YAML alone did. The check mends the result whatever the cause.
 - Bodies beyond those tried. The point of a worker is that this no longer decides whether the host lives.
+
+## As built
+
+Built on Linux, on a shared four-core machine with Python 3.13. The outcome holds there: every parse of supplied text runs in a worker. macOS and Windows have not run it yet.
+
+### Departures
+
+- **`cut_spans` takes a list of bodies and the chunk size.** A notebook is one request of several parts, so its answer is checked against all of them at once. The chunk size decides which span is marked as over one chunk.
+- **The extension offers one constant more, `GRAMMAR_HEAP_STATUS`,** so the status that means a full heap is written once.
+- **The bounds are three plain arguments of `serve`, and the heap's status stands in `cuts.rs`.** The binding then names `GRAMMAR_NAMES` and `serve` alone of the parsers' files, which is what the lint holds.
+- **A worker that cannot read its request, or that panics, exits 70,** and the fault is `died`. A body that is not UTF-8 is a caller's mistake that the answer's check finds, and it is `garbled`.
+- **The first worker of a pool is started alone,** and the other lanes begin once it has said hello. So a host with no worker tries once and not four times.
+- **The host asks no parse for a grammar the extension does not know, nor for the references of a blank body.** Neither can have an answer worth a round trip, and a pass with nothing to parse starts no worker.
+- **`ended_with_the_caller` was added in `attempts.py`.** On SQLite an attempt runs in a task that a cancellation does not reach until it ends, so the `finally` of decision 6 would have waited for the worker's deadline. The attempt now registers `GrammarPool.stop`, and the cancellation calls it at once. The first run of the cancellation test hung without it.
+- **`slow` is measured from before the ask,** so it includes the start of the first worker. The clock of the ask itself starts at the first body, as decided.
+- **`extract_link_work` became `needs_links` and `plan_links`,** since the parse now happens between the two.
+- **`SplitPlan` and `ReferencePlan` are new names** for what a body asks and how its answer becomes pieces or references.
+- **Where a row bears a plain stamp, the slice itself decides what is current.** It asks `able()`, whatever the cursor holds, so a refresh and a rebuild read such a row the same way. The cursor's accepted stamps serve the statement alone.
+- **An entry keeps its plain stamps while anything it keeps bears one.** The spec said what a request answered `NoWorker` gives. A skipped entry asks nothing, and the ordinary stamps would have hidden it from the repair for good.
+- **The two records of the grammar never meet in one pass.** A pool finds out that it can start no worker before any worker has read a body, so the record of decision 11 that would carry both sets of keys cannot arise and is not built.
+- **The parameter that shortens a request's deadline is `request_seconds`,** since the tree's lint keeps `deadline` for a `Deadline`.
+- **The hostile pass runs with a bound of 2,000 reads and an OCaml body of 1 MB.** At the shipped bound its Lua file takes 2.9 seconds, and a body of 2 MB with a word after it is past what is indexed.
+- **The test on the synchronous face runs the storage's own `rebuild` on the face's loop,** because the face has no `rebuild`.
+
+### Checks
+
+| Check | Result |
+|---|---|
+| `tests/test_grammar.py`, `tests/test_native.py`, `tests/storage/database/test_grammar_pass.py` | 213 passed |
+| The test files the change touches, `tests/models` whole, and eighteen storage files that run a pass or a read of its index, on SQLite | 2,472 passed |
+| The storage files the change touches, on Postgres 19 | 190 passed |
+| `tests/lint` and `tests/documentation` | 100 passed |
+| `cargo test -p vfs-core` | 193 and 2 passed |
+| `ruff check`, `ruff format --check`, `ty check` over `src/` and `tests/` | clean |
+| The API export of the docs, written to a scratch file | 179 names, no error |
+
+The three files that hold the pool, the pass and the attempts were run 38 times more on four pytest workers, and passed each time. Two hangs before that were a fault of one test, which read two words from two processes whose prints could mix; each word is now one write.
+
+Line coverage by the touched tests is 100% for `grammar.py`, `chunking.py`, `chunk.py`, both `links.py` and `attempts.py`. In `indexing.py`, `maintenance.py`, `engine.py`, `native.py` and `offload.py` each line this work added is covered; what those tests leave uncovered there is older code that other test files cover. No pragma was added but two on functions that run only in a forked child, in the tree's own form for that shape, pinned by a test in a child process.
+
+### Measurements
+
+Each was run on the built code.
+
+- **Ordinary files are cut as stated.** 40,677 files, 969 MB, went through the shipped pool and through an extension that still parses in the host: the list of the study, less the 652 files that stand in another checkout of this repository. No parse failed. Two files are cut differently, the two `.yml` files named in decision 9. The references of 1,448 Markdown files and the imports of 1,217 Python files are equal row for row. The splits took 61.6 seconds on four lanes, 43,342 round trips and 4 starts.
+- **The endings.** Each body stood between two ordinary ones on one lane, and both were answered. A death, by abort or overflow, took 0.02 to 0.05 seconds; a full heap 0.06, and 0.18 at the shipped cap; reads 0.03, and 2.85 at the shipped count. Starts were 2 where the worker ended and 1 for the reads. A worker that never answers ended at its deadline.
+- **Round trips and starts.** Forty bodies with none and with three hostile ones, over one, two and four lanes: round trips were 40 every time, and starts were 1, 2 and 4, and 4, 5 and 7, which is `min(w, n) + h`.
+- **The writer on SQLite.** Ten slices that each held the writer for 1.05 seconds: a write begun during one waited 0.8 seconds, for that slice alone. With no turn it waited 5.1 and 6.2. With 11 seconds a slice it waited 7.5 and succeeded.
+- **A steady rebuild** sent 39 statements before the plain stamps existed and sends 40, and starts no process.
+- **What the suite gains.** The files of the second row closed 867 pools, of which 211 had a body, with 12,514 round trips and 403 starts. The three files of this work send 1,287 bodies and start 159 workers, those of hosts in child processes left out.
+
+### Not run here, and what runs it
+
+| Not run | The check that runs it |
+|---|---|
+| macOS and Windows | `engines (macos-latest)` and `engines (windows-latest)`, in their step "The grammar workers" |
+| Python 3.11, 3.12, 3.14 and 3.15, the whole suite, and its 100% coverage | `test`, whose 3.13 leg holds the coverage |
+| Postgres 15 to 18 | the dialects workflow |
+| The docs site's build, its links and its terms | the `Docs site` workflow |
+| The crate's own tests | no workflow; they were run here |
+
+The number of the protocol, 26, is also taken by work on another branch that is not on `dev`. Whichever lands second takes the next free one.
 
 ## One line
 
