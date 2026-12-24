@@ -1156,9 +1156,10 @@ class TestGlobProgram:
 async def test_a_backtracking_shape_globs_through_the_verb() -> None:
     fs = AsyncVirtualFileSystem()
     await fs.write(path="/d/" + "a" * 200, content="x", parents=True)
-    miss = await fs.glob("*a" * 12 + "*b")
+    # Scoped to /d: an unscoped pattern also matches the tools' entries the root storage keeps at /bin.
+    miss = await fs.glob("*a" * 12 + "*b", paths=("/d",))
     assert miss.success is True and miss.paths == ()
-    hit = await fs.glob("*a*")
+    hit = await fs.glob("*a*", paths=("/d",))
     assert hit.paths == ("/d/" + "a" * 200,)
 
 

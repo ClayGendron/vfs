@@ -162,8 +162,9 @@ def test_tool_description_cites_only_declared_properties(op: Op) -> None:
     desc = tool_description(op)
     assert isinstance(desc, str) and len(desc.strip()) > 0
     props = set(input_schema(op)["properties"])
+    sibling_verbs = {"read"} if op == "exec" else set()
     cited = set(re.findall(r"`([a-z][a-z0-9_]*)`", desc))
-    assert cited <= props, (op, cited - props)
+    assert cited <= (props | sibling_verbs), (op, cited - (props | sibling_verbs))
 
 
 def test_tool_description_refuses_developer_op() -> None:
@@ -737,7 +738,7 @@ async def test_call_args_dispatches_exec(seeded_router_fs: AsyncVirtualFileSyste
     kw = call_args("exec", {"path": "/dir/run.sh", "arguments": {"a": 1}, "env": {"K": "V"}, "stdin": "AA=="})
     assert isinstance(kw, dict) and kw["stdin"] == b"\x00"
     ans = await seeded_router_fs.exec(**kw)
-    assert isinstance(ans, Run) and ans.exit_code == 126
+    assert isinstance(ans, Run) and ans.exit_code == 2 and ans.errors[0].kind == ErrorKind.invalid
 
 
 # ---------------------------------------------------------------------------
@@ -845,3 +846,42 @@ def test_call_args_enforces_wire_batch_item_cap(monkeypatch: pytest.MonkeyPatch)
     assert input_schema("mkedge")["properties"]["edges"]["maxItems"] == schemas_mod.WIRE_MAX_BATCH_ITEMS
     assert input_schema("delete")["properties"]["if_vids"]["maxProperties"] == schemas_mod.WIRE_MAX_BATCH_ITEMS
     assert input_schema("exec")["properties"]["env"]["maxProperties"] == schemas_mod.WIRE_MAX_BATCH_ITEMS
+
+
+# ---------------------------------------------------------------------------
+# Part 10: exec listing and manual-discoverable description
+# ---------------------------------------------------------------------------
+
+
+async def test_exec_is_listed_where_the_capabilities_hold_it() -> None:
+    """``exec`` is listed wherever capabilities hold it, drops under masks/allowlists, and stays on unmasked mounts."""
+    system = Authority.system()
+    fs = AsyncVirtualFileSystem(storage=DatabaseStorage(url="sqlite+aiosqlite:///:memory:"))
+    try:
+        listed = [item.name for item in verb_tools(fs.capabilities(), revision=MODERN)]
+        assert "exec" in listed
+
+        without_exec = [item.name for item in verb_tools(fs.capabilities(), revision=MODERN, allowlist={"read", "ls"})]
+        assert "exec" not in without_exec
+
+        await fs.update_mount("/", deny_ops=["exec"], authority=system)
+        masked_listed = [item.name for item in verb_tools(fs.capabilities(), revision=MODERN)]
+        assert "exec" not in masked_listed
+
+        await fs.add_mount(DatabaseStorage(url="sqlite+aiosqlite:///:memory:"), "/data", authority=system)
+        two_mount_listed = [item.name for item in verb_tools(fs.capabilities(), revision=MODERN)]
+        assert "exec" in two_mount_listed
+    finally:
+        await fs.close()
+
+
+def test_the_description_of_exec_names_the_tools_directory() -> None:
+    """The ``exec`` description names ``/bin``, a server's tools, manuals, ``args`` vs ``arguments``, and cut output."""
+    expected = (
+        "Run the thing at `path`: a tool listed under `/bin`, a connected server's tool under `/mcp/<server>/tools`, "
+        "or a stored file that carries the executable bit. `ls /bin` lists the tools and `ls /mcp` the servers, and "
+        "`read` of a tool's path is its manual. `args` are the words handed to it; "
+        "`arguments` is one object for a tool, in place of words. Output past the reply is cut and not saved: "
+        "narrow it with head, tail or sed -n, or redirect it to a file."
+    )
+    assert tool_description("exec") == expected

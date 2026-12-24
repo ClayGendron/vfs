@@ -294,6 +294,9 @@ async def test_a_mount_change_makes_its_directory_as_the_caller_and_does_its_own
     # point and the delete of its directory are the kernel's own work, whoever the caller is.
     storage = RecordingMemory()
     fs = AsyncVirtualFileSystem(storage=storage, default_authority=ALICE)
+    # Warm the one-time root shadowed-row probe before measuring mount-change calls.
+    await fs.stat("/", authority=SYSTEM)
+    storage.seen.clear()
     await fs.add_mount(RecorderStorage(name="child"), "/m", parents=True)
     await fs.remove_mount("/m")
     assert set(storage.seen) == {("mkdir", ALICE), ("stat", SYSTEM), ("ls", SYSTEM), ("delete", SYSTEM)}
@@ -305,6 +308,9 @@ async def test_locate_probes_existence_as_the_caller_not_the_system() -> None:
     # exists: the probe runs as the caller, else the default, else anonymous.
     storage = RecordingMemory()
     fs = AsyncVirtualFileSystem(storage=storage, default_authority=ALICE)
+    # Warm the one-time root shadowed-row probe before measuring locate calls.
+    await fs.stat("/", authority=SYSTEM)
+    storage.seen.clear()
     bob = Authority.of(Principal("bob"))
     await fs.locate("/x", exists=True, authority=bob)
     await fs.locate_edge("/x", "/y", exists=True)

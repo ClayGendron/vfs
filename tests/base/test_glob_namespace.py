@@ -19,12 +19,12 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import pytest_asyncio
 
-from tests.support.base_doubles import BindableStorage, RecorderStorage
+from tests.support.base_doubles import NO_TOOLS, BindableStorage, RecorderStorage
 from tests.support.loop_ticks import LoopTicker
 from tests.support.oracles.grants import GrantWorld, everyone_rank
 from tests.support.scope_worlds import (
     DIRECTORIES,
-    META_DIRECTORY,
+    META_LOOKALIKE,
     METACHAR_DIRECTORIES,
     NESTED_HOST,
     POSTURE_DIRECTORIES,
@@ -44,7 +44,7 @@ from vfs.authority import EVERYONE_NAME, Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import Deadline
 from vfs.models import Entry, EntryRow, GrepHit
-from vfs.paths import Path, address_of
+from vfs.paths import Path, strip_face_trash_head
 from vfs.pattern_matching import composed_pattern
 from vfs.pattern_matching import glob as glob_module
 from vfs.results import ErrorKind, Ranking, Rows
@@ -325,7 +325,7 @@ async def test_grep_glob_channels_expand_braces() -> None:
     fs = await _mounted_world()
     result = await fs.grep("a|b|root", globs=("*.{txt,md}",), allow_scan=True)
     assert sorted(result.paths) == ["/data/a.txt", "/data/deep/b.txt", "/notes.txt"]
-    excluded = await fs.grep("a|b|root", globs_not=("{notes,b}.*",), allow_scan=True)
+    excluded = await fs.grep("a|b|root", globs_not=("{notes,b}.*", *NO_TOOLS), allow_scan=True)
     assert excluded.paths == ("/data/a.txt",)
 
 
@@ -362,7 +362,7 @@ async def test_ext_not_drops_extensions_normalized() -> None:
 async def test_kind_filters_files_and_directories() -> None:
     fs = await _mounted_world()
     directories = await fs.glob("**", kind="directory")
-    assert sorted(directories.paths) == ["/data", "/data/deep"]
+    assert sorted(directories.paths) == ["/bin", "/data", "/data/deep"]
     files = await fs.glob("/data/**", kind="file")
     assert sorted(files.paths) == ["/data/a.txt", "/data/deep/b.txt"]
 
@@ -706,10 +706,10 @@ SCOPED_GLOB_CALLS = (
     ShapeCall("ext", "glob", "**", DIRECTORIES, options=(("ext", ("md",)),)),
     ShapeCall("whole-side-root", "glob", "*.py", ("/m", *DIRECTORIES)),
     ShapeCall("nested-mount", "glob", "*.py", (NESTED_HOST, *DIRECTORIES[1:])),
-    ShapeCall("trash-view", "glob", "*", ("/.vfs/trash", *TRASH_ROOTS)),
+    ShapeCall("trash-view", "glob", "*", ("/trash", *TRASH_ROOTS)),
     ShapeCall("nested-roots", "glob", "*.py", tuple(p for d in DIRECTORIES[:125] for p in (d, f"{d}/src"))),
     ShapeCall("metachar-roots", "glob", "[ab]*", METACHAR_DIRECTORIES),
-    ShapeCall("meta-root", "glob", ".vf?/**", ("/", META_DIRECTORY)),
+    ShapeCall("meta-root", "glob", ".vf?/**", ("/", META_LOOKALIKE)),
     ShapeCall("anonymous-private-roots", "glob", "src/**", POSTURE_DIRECTORIES, world="private_roots"),
     ShapeCall("anonymous-private-src", "glob", "src/**", POSTURE_DIRECTORIES, world="private_src"),
 )
@@ -764,11 +764,11 @@ async def test_both_prefilters_answer_alike(
 
 
 # ----------------------------------------------------------------------
-# A view-ancestor root — a live root above the trash head reads as its joined text
+# The trash view head — posture checks and meta-root hiding at every size
 # ----------------------------------------------------------------------
 
-_VIEW_ROOT = "/.vfs"
-_VIEW_ARM = "trash/t/src/**"
+_VIEW_ROOT = "/trash"
+_VIEW_ARM = "t/src/**"
 
 # What everyone holds at each postured path of the trashed tree, in both orders.
 _VIEW_POSTURES: dict[str, dict[str, Posture]] = {
@@ -782,10 +782,16 @@ def _private(world: GrantWorld, path: str) -> bool:
     return everyone_rank(world, path) == LEVEL_RANK["none"]
 
 
+def _stored_of(face_path: str) -> str:
+    """Strip the face ``/trash`` head when present, returning the stored path text."""
+    stripped = strip_face_trash_head(Path(face_path))
+    return str(stripped) if stripped is not None else face_path
+
+
 async def _ask_the_view(
     fs: AsyncVirtualFileSystem, verb: str, authority: Authority
 ) -> Rows[EntryRow] | Rows[GrepHit] | Ranking:
-    """The one scoped call of *verb* whose root is the view ancestor and whose arm enters the trash view."""
+    """The one scoped call of *verb* whose root is the trash head and whose arm descends into the deleted tree."""
     if verb == "glob":
         return await fs.glob(_VIEW_ARM, paths=(_VIEW_ROOT,), authority=authority)
     return await getattr(fs, verb)("needle", paths=(_VIEW_ROOT,), globs=(_VIEW_ARM,), authority=authority)
@@ -794,9 +800,8 @@ async def _ask_the_view(
 @pytest.mark.parametrize("order", sorted(_VIEW_POSTURES))
 @pytest.mark.parametrize("verb", ["glob", "grep", "search"])
 async def test_a_view_ancestor_root_leaks_nothing_under_either_posture_order(verb: str, order: str) -> None:
-    """Guards: a live root above the trash head read apart from its arm, so the
-    anonymous gate judges beneath the head, where no posture stands, and the
-    trash view's rows are lost or served past a private directory."""
+    """Guards: the anonymous gate judging beneath the trash head under either posture order,
+    and refusing the old ``/.vfs`` ancestor outright."""
     postures = _VIEW_POSTURES[order]
     world = GrantWorld(grants=[GrantRow(EVERYONE_NAME, path, level) for path, level in postures.items()])
     system = Authority.system()
@@ -806,28 +811,37 @@ async def test_a_view_ancestor_root_leaks_nothing_under_either_posture_order(ver
     for path, level in postures.items():
         assert (await fs.set_posture(path, level, authority=system)).success is True
     assert (await fs.delete(paths=["/t"], authority=system)).success is True
-    composed = [composed_pattern(Path(_VIEW_ROOT), _VIEW_ARM)]
-    judged = {address_of(path).stored for path in addressed_by(composed)}
+    composed = [composed_pattern(Path("/"), _VIEW_ARM)]
+    judged = set(addressed_by(composed))
     refusals = {path for path in judged if _private(world, path)}
     result = await _ask_the_view(fs, verb, Authority.anonymous())
-    # The router's own probe of the root answers for /.vfs itself; the gate's records are the rest.
-    refused = {str(error.path) for error in result.errors if error.kind is ErrorKind.unauthenticated} - {_VIEW_ROOT}
-    assert refused == refusals
+    # The router's own probe of /trash answers unauthenticated at its head; the gate's records are the rest.
+    named = {str(error.path) for error in result.errors if error.kind is ErrorKind.unauthenticated}
+    assert all(path.startswith(_VIEW_ROOT) for path in named), named
+    assert {_stored_of(path) for path in named} - {"/"} == refusals
     reference = await _ask_the_view(fs, verb, system)
-    stored = [address_of(str(o.path)).stored for o in reference.rows]
+    stored = [_stored_of(str(o.path)) for o in reference.rows]
     readable = [str(o.path) for o, path in zip(reference.rows, stored, strict=True) if not _private(world, path)]
     served = [str(o.path) for o in result.rows]
     assert served == ([] if refusals else readable)
-    assert not any(_private(world, address_of(path).stored) for path in served)
-    shown = ["/.vfs/trash/t/src/c.py"] if order == "private-roots" else []
+    assert not any(_private(world, _stored_of(path)) for path in served)
+    shown = ["/trash/t/src/c.py"] if order == "private-roots" else []
     assert (judged, served) == ({"/t/src"}, shown)
+    # The old /.vfs meta root is refused outright with zero rows.
+    old = (
+        await fs.glob("trash/t/src/**", paths=("/.vfs",), authority=Authority.anonymous())
+        if verb == "glob"
+        else await getattr(fs, verb)(
+            "needle", paths=("/.vfs",), globs=("trash/t/src/**",), authority=Authority.anonymous()
+        )
+    )
+    assert [error.kind for error in old.errors] == [ErrorKind.invalid] and old.rows == ()
     await fs.close()
 
 
 async def test_a_wildcard_headed_pattern_hides_the_meta_root_at_every_size() -> None:
     """Guards: a row beneath ``/.vfs`` served to a wildcard-headed pattern once the
-    call names enough roots to change storage's prefilter, where the same call
-    with two roots hides it; a root that names the meta subtree still serves it."""
+    call names enough roots to change storage's prefilter, and refusal of ``/.vfs`` at the face."""
     system = Authority.system()
     storage = InMemoryStorage()
     fs = AsyncVirtualFileSystem(storage=storage)
@@ -837,17 +851,16 @@ async def test_a_wildcard_headed_pattern_hides_the_meta_root_at_every_size() -> 
     rows = [Entry(path=Path("/.vfx/k.txt"), content="x")]
     rows += [Entry(path=Path(f"{other}/k.txt"), content="x") for other in others]
     assert (await fs.write(entries=rows, parents=True, authority=system)).success is True
-    for paths in (("/", "/.vfs/state"), ("/", "/.vfs/state", *others)):
+    for paths in (("/",), ("/", *others)):
         result = await fs.glob(".vf?/**", paths=paths, authority=system)
         assert (sorted(result.paths), result.errors) == (["/.vfx/k.txt"], [])
     named = await fs.glob("*.txt", paths=("/.vfs/state", *others[:1]), authority=system)
-    assert sorted(named.paths) == ["/.vfs/state/s.txt", "/o000/k.txt"]
+    assert [error.kind for error in named.errors] == [ErrorKind.invalid] and named.rows == ()
     await fs.close()
 
 
 async def test_a_view_ancestor_root_reads_its_joined_text_at_every_size() -> None:
-    """Guards: a live root above the trash head riding the scope beside many roots,
-    where its arm no longer enters the trash view and the bare head is no longer refused."""
+    """Guards: the trash head riding the scope beside many roots still serves the same trash rows."""
     system = Authority.system()
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     others = tuple(f"/o{index:03}" for index in range(201))
@@ -855,17 +868,13 @@ async def test_a_view_ancestor_root_reads_its_joined_text_at_every_size() -> Non
     rows += [Entry(path=Path(f"{other}/k.txt"), content="x") for other in others]
     assert (await fs.write(entries=rows, parents=True, authority=system)).success is True
     assert (await fs.delete(paths=["/x"], authority=system)).success is True
-    alone = await fs.glob("trash/x/**", paths=(_VIEW_ROOT,), authority=system)
-    crowded = await fs.glob("trash/x/**", paths=(_VIEW_ROOT, *others), authority=system)
-    assert sorted(alone.paths) == ["/.vfs/trash/x/a.py", "/.vfs/trash/x/b.py"]
-    assert sorted(crowded.paths) == ["/.vfs/trash/x/a.py", "/.vfs/trash/x/b.py"]
-    # No row is stored at /.vfs, and the root's own probe says so at every size.
-    probe = [(ErrorKind.not_found, _VIEW_ROOT)]
-    assert [(error.kind, error.path) for error in alone.errors] == probe
-    assert crowded.errors == alone.errors
-    head = await fs.glob("/trash", paths=(_VIEW_ROOT, *others), authority=system)
-    assert head.rows == ()
-    assert [(error.kind, error.path) for error in head.errors] == [*probe, (ErrorKind.invalid, None)]
+    alone = await fs.glob("x/**", paths=(_VIEW_ROOT,), authority=system)
+    crowded = await fs.glob("x/**", paths=(_VIEW_ROOT, *others), authority=system)
+    assert sorted(alone.paths) == ["/trash/x/a.py", "/trash/x/b.py"]
+    assert sorted(crowded.paths) == ["/trash/x/a.py", "/trash/x/b.py"]
+    assert alone.errors == [] and crowded.errors == []
+    old = await fs.glob("trash/x/**", paths=("/.vfs", *others), authority=system)
+    assert [error.kind for error in old.errors] == [ErrorKind.invalid] and old.rows == ()
     await fs.close()
 
 

@@ -74,7 +74,9 @@ outcomes = {}
 for name, argv in json.loads(sys.argv[1]).items():
     out, err = io.StringIO(), io.StringIO()
     code = _run(argv, stdout=out, stderr=err)
-    loaded = sorted(m for m in sys.modules if m.startswith("vfs.mcp") and sys.modules[m] is not None)
+    # The serving edge is the package vfs.mcp; vfs.mcp_servers, which connects to servers, is core.
+    edge = [m for m in sys.modules if m == "vfs.mcp" or m.startswith("vfs.mcp.")]
+    loaded = sorted(m for m in edge if sys.modules[m] is not None)
     outcomes[name] = [code, out.getvalue(), err.getvalue(), len(opened), loaded]
 print(json.dumps(outcomes))
 """

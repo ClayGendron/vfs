@@ -36,6 +36,7 @@ async def _world() -> AsyncVirtualFileSystem:
     read_only = InMemoryStorage()
     assert (await read_only.write(entries=[Entry(path=Path("/f"), content="x\n")], authority=SYSTEM)).success
     await fs.add_mount(read_only, "/ro", permissions="read", authority=SYSTEM)
+    assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
     return fs
 
 

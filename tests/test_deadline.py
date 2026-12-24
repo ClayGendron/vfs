@@ -19,9 +19,12 @@ from vfs.deadline import (
     WALL_TIME_CAUSE,
     Deadline,
     VerbCeilings,
+    current_row_ceiling,
     current_verb_ceilings,
     internal_read,
     is_internal_read,
+    no_reply_ceilings,
+    row_ceiling,
     verb_ceilings,
 )
 
@@ -188,3 +191,14 @@ def test_verb_ceilings_only_tighten_and_restore_on_exit() -> None:
             assert is_internal_read() is True
         assert is_internal_read() is False
     assert current_verb_ceilings() == VerbCeilings()
+
+
+def test_no_reply_ceilings_lifts_every_ceiling_and_restores_them_on_exit() -> None:
+    """Mutant: lift the verb ceilings alone, or leave a ceiling lifted once the block has ended."""
+    with row_ceiling(5), verb_ceilings(read_bytes=4096, search_limit=100):
+        with no_reply_ceilings():
+            assert (current_row_ceiling(), current_verb_ceilings()) == (None, VerbCeilings())
+            with row_ceiling(9), verb_ceilings(read_bytes=8192):
+                assert (current_row_ceiling(), current_verb_ceilings()) == (9, VerbCeilings(read_bytes=8192))
+        assert (current_row_ceiling(), current_verb_ceilings()) == (5, VerbCeilings(read_bytes=4096, search_limit=100))
+    assert (current_row_ceiling(), current_verb_ceilings()) == (None, VerbCeilings())

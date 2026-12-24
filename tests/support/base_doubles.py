@@ -27,6 +27,7 @@ from vfs.results import (
     ResultError,
     Rows,
     Run,
+    Rungs,
     refused,
 )
 from vfs.storage import TransportError, storage_ops
@@ -40,6 +41,9 @@ if TYPE_CHECKING:
 
 # The rights verbs that answer memberships, which name no path; the other four answer grants.
 _MEMBER_OPS = frozenset({"add_member", "remove_member"})
+
+# The globs a search passes to rank a storage's own rows alone, leaving the tools' manuals out.
+NO_TOOLS = ("/bin/**", "/mcp/**")
 
 
 def _failed(op: str, kind: ErrorKind, message: str, path: Path | None = None) -> Any:
@@ -242,6 +246,11 @@ class RecorderStorage:
 
     async def holds(self, *, authority: Authority | None = None, **kwargs: Any) -> Outcome:
         return self._answer("holds", kwargs, authority)
+
+    async def rungs_at(self, *, paths: Sequence[Path], authority: Authority | None = None, **kwargs: Any) -> Rungs:
+        self.calls.append(("rungs_at", {"paths": list(paths), **kwargs}))
+        self.authorities.append(authority)
+        return Rungs(ops=("rungs_at",), rungs={Path(p): "read_write" for p in dict.fromkeys(paths)})
 
     async def admits(self, call: ChangingCall, *, authority: Authority | None = None) -> Outcome:
         self._answer("admits", {"op": call.op, "call": call}, authority)
@@ -604,7 +613,7 @@ def _mutate(fs: AsyncVirtualFileSystem, op: str, base: str):
         "edit": lambda: fs.edit(path=f"{base}/f.txt", old="a", new="b"),
         "delete": lambda: fs.delete(path=f"{base}/f.txt"),
         "restore": lambda: fs.restore(path=f"{base}/f.txt"),
-        "destroy": lambda: fs.destroy(f"{base}/.vfs/trash"),
+        "destroy": lambda: fs.destroy(f"/trash{base}/f.txt"),
         "accept_body": lambda: fs.accept_body(f"{base}/f.txt", authority=Authority.system()),
         "mkdir": lambda: fs.mkdir(f"{base}/d"),
         "mkedge": lambda: fs.mkedge(source=f"{base}/a.py", target=f"{base}/b.py", edge_type="imports"),

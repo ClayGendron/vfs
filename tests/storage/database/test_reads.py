@@ -529,7 +529,7 @@ class TestPatternFan:
         budget = 1_000  # tight enough that the chunk stays under the arm ceiling
         monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda self: budget))
         storage = DatabaseStorage(url=_url(tmp_path), glob_wall_seconds=math.inf)
-        await _seed(storage, [("/part00042/a.parquet", "file", "x")])
+        await _seed(storage, [("/part00042/a.parquet", "file", "x"), ("/part00042/b/SKILL.md", "file", "x")])
         statements = _recorded(storage)
         patterns = tuple(f"/part{i:05}/**/*.parquet" for i in range(2_000))
         result = await storage.glob(patterns=patterns, kind="file")
@@ -539,7 +539,15 @@ class TestPatternFan:
         chunk = arm_budget(host.profile, budget, ARM_FIXED_BINDS + ride.binds)
         fan = [(s, p) for s, p in statements if s.startswith("SELECT") and "vfs_entries.path LIKE" in s]
         assert len(fan) == math.ceil(len(patterns) / chunk)
-        assert max(len(parameters) for _statement, parameters in fan) == chunk * (ARM_FIXED_BINDS + ride.binds)
+        assert max(len(parameters) for _statement, parameters in fan) == chunk * (8 + ride.binds)
+        # A whole literal leaf rides a ninth bind, its name's equality, beside the path's LIKE.
+        statements.clear()
+        named = tuple(f"/part{i:05}/**/SKILL.md" for i in range(2_000))
+        result = await storage.glob(patterns=named, kind="file")
+        assert [str(o.path) for o in result.rows] == ["/part00042/b/SKILL.md"]
+        fan = [(s, p) for s, p in statements if s.startswith("SELECT") and "vfs_entries.path LIKE" in s]
+        assert len(fan) == math.ceil(len(named) / chunk)
+        assert max(len(parameters) for _statement, parameters in fan) == chunk * (9 + ride.binds)
         await storage.close()
 
     async def test_a_contradicted_arm_is_dead_before_sql(self, tmp_path) -> None:
@@ -558,6 +566,63 @@ class TestPatternFan:
             assert [str(o.path) for o in result.rows] == ["/a/x.py"]
             [fan] = [s for s in statements if "LIKE" in s]
             assert ".txt" not in fan
+        finally:
+            await storage.close()
+
+    async def test_a_literal_path_arm_is_an_equality_and_stays_case_exact(self, tmp_path) -> None:
+        """Guards: a literal path pattern kept as a LIKE, which SQLite cannot key on its bytewise
+        path index and so walks every live row; or the equality widened past the exact bytes."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        try:
+            seeded: list[tuple[str, str, str | None]] = [("/bin", "directory", None), ("/docs/a.md", "file", "x")]
+            seeded.append(("/docs/b.md", "file", "x"))
+            await _seed(storage, seeded)
+            recorded = _recorded(storage)
+            result = await storage.glob(patterns=("/bin", "/BIN", "/docs/a.md", "/docs/*.md"))
+            assert [str(o.path) for o in result.rows] == ["/bin", "/docs/a.md", "/docs/b.md"]
+            [(fan, params)] = [(s, p) for s, p in recorded if s.startswith("SELECT") and "vfs_entries.path" in s]
+            assert fan.count("vfs_entries.path = ?") == 3 and fan.count("vfs_entries.path LIKE ?") == 1, fan
+            assert {"/bin", "/BIN", "/docs/a.md"} <= set(params)
+        finally:
+            await storage.close()
+
+    async def test_a_whole_literal_leaf_is_compared_by_equality(self, tmp_path) -> None:
+        """Guards: a name arm kept as a LIKE, which no engine seeks an index by, so a glob for one
+        name reads every file row; or the equality laid on a leaf that is no whole literal."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        try:
+            seeded: list[tuple[str, str, str | None]] = [("/a/SKILL.md", "file", "x"), ("/a/skill.md", "file", "x")]
+            seeded += [("/b/c/SKILL.md", "file", "x"), ("/b/SKILL.txt", "file", "x")]
+            await _seed(storage, seeded)
+            recorded = _recorded(storage)
+
+            async def fan(pattern: str, case_mode: Any = "sensitive") -> tuple[list[str], str, list[Any]]:
+                recorded.clear()
+                result = await storage.glob(patterns=(pattern,), kind="file", case_mode=case_mode)
+                [(statement, params)] = [(s, p) for s, p in recorded if s.startswith("SELECT") and "vfs_entries" in s]
+                return [str(o.path) for o in result.rows], statement, list(params)
+
+            rows, statement, params = await fan("SKILL.md")
+            assert rows == ["/a/SKILL.md", "/b/c/SKILL.md"]
+            assert "vfs_entries.name LIKE" not in statement and "SKILL.md" in params, statement
+            rows, statement, params = await fan("/b/**/SKILL.md")
+            assert rows == ["/b/c/SKILL.md"]
+            assert "vfs_entries.path LIKE" in statement and "SKILL.md" in params, statement
+            for pattern, case_mode in (("SKILL.*", "sensitive"), ("*.md", "sensitive"), ("skill.md", "insensitive")):
+                rows, statement, params = await fan(pattern, case_mode)
+                assert not {"SKILL.md", "skill.md"} & set(params), (pattern, params)
+            assert rows == ["/a/SKILL.md", "/a/skill.md", "/b/c/SKILL.md"]
+        finally:
+            await storage.close()
+
+    async def test_a_literal_name_with_like_characters_answers_as_before(self, tmp_path) -> None:
+        """Guards: the equality bound with the LIKE's escapes, or a LIKE metacharacter read as one."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        try:
+            await _seed(storage, [("/d/a_b.md", "file", "x"), ("/d/axb.md", "file", "x"), ("/d/a%b.md", "file", "x")])
+            assert [str(o.path) for o in (await storage.glob(patterns=("a_b.md",))).rows] == ["/d/a_b.md"]
+            assert [str(o.path) for o in (await storage.glob(patterns=("a%b.md",))).rows] == ["/d/a%b.md"]
+            assert [str(o.path) for o in (await storage.glob(patterns=("/d/**/a_b.md",))).rows] == ["/d/a_b.md"]
         finally:
             await storage.close()
 
@@ -1392,8 +1457,6 @@ class TestVidCost:
         assert (await storage.write(entries=entries, parents=True)).success is True
         edge = Edge(source=Path("/d/f0.txt"), target=Path("/d/f1.txt"), edge_type="cites")
         assert (await storage.mkedge(edges=[edge])).success is True
-        assert (await storage.rebuild()).success is True
-        await storage._host.settle_statistics()
         system = Authority.system()
         calls = {
             "stat": lambda: fs.stat(path="/d/f0.txt", authority=system),
@@ -1405,6 +1468,18 @@ class TestVidCost:
             "search": lambda: fs.search(query="alpha", authority=system),
             "traverse": lambda: fs.traverse(method="outbound", path="/d/f0.txt", authority=system),
         }
+        # A kernel's first call also asks once whether the root storage holds a row at a root view's name.
+        statements = _statements_of(storage)
+        assert (await calls["stat"]()).success is True
+        first_stat = len(_own(statements))
+        event.remove(storage._host.engine.sync_engine, "before_cursor_execute", statements.recorder)
+        # The start writes the tools' entries, so the rebuild indexes them as it indexes the files.
+        await fs._tools_ready()
+        if fs._tools_start is not None:
+            await fs._tools_start[1]
+        assert (await fs.stat(path="/bin", authority=system)).success is True
+        assert (await storage.rebuild()).success is True
+        await storage._host.settle_statistics()
         counts: dict[str, int] = {}
         for verb, call in calls.items():
             statements = _statements_of(storage)
@@ -1417,7 +1492,8 @@ class TestVidCost:
         # A root keeps session folders, so its grep reads the files beneath /tmp, which no index holds, in one more.
         expected = {"stat": 1, "read": 1, "ls": 2, "tree": 2, "glob": 1, "grep": 8, "search": 8, "traverse": 3}
         assert counts == expected
-        await storage.close()
+        assert first_stat == expected["stat"] + 1
+        await fs.close()
 
     @pytest.mark.slow
     async def test_a_listing_mints_once_for_each_row(self, tmp_path, monkeypatch) -> None:

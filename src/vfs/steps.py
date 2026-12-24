@@ -46,7 +46,7 @@ from vfs.ops import (
     Op,
     TwoPathOperation,
 )
-from vfs.paths import ROOT, ObjectKind, Path, address_of, resolve_path, strip_trash_head
+from vfs.paths import ROOT, ObjectKind, Path, resolve_path, strip_face_trash_head
 from vfs.storage.grants import GRANTABLE_LEVELS, GrantLevel, Posture
 from vfs.storage.replace import EditOperation  # noqa: TC001 — get_type_hints resolves step annotations at runtime
 from vfs.vid import Vid  # noqa: TC001 — get_type_hints resolves step annotations at runtime
@@ -234,22 +234,19 @@ class Step:
     step class whose verb takes no such argument, and the original path
     of a trash address and a destination are in ``reach`` only.
 
-    A trash address on any mount, ``<mount>/.vfs/trash/<rest>``, adds the
-    original path ``<mount>/<rest>`` beside itself, so ``touches`` matches
-    both names.
-    The bare trash root of a mount, ``<mount>/.vfs/trash``, adds the
-    mount's root path, so a listing there is judged as the same listing
-    of the mount's root is, and a step that reaches nothing beneath its
-    reach touches the root alone. A ``destroy`` there is the retention
-    pass and adds nothing.
+    A trash address beneath ``/trash``, ``/trash/<path>``, adds the
+    original path ``/<path>`` beside itself, so ``touches`` matches
+    both names on every mount. The head ``/trash`` and a mount's head
+    ``/trash/<mount>`` add the mount's root path (``/`` or ``/<mount>``),
+    so a listing there is judged as the same listing of the mount's root
+    is, and a step that reaches nothing beneath its reach touches the
+    root alone. A ``destroy`` there is the retention pass and adds nothing.
 
     Which mount holds a path is asked of ``mount_of``, a
     construction-only argument that returns the path of the deepest
     mount at or above a path; the kernel fills it from its mount table.
-    A step made by hand without it is read as one root mount, where only
-    ``/.vfs/trash`` is a trash head; the text ``/.vfs/trash/`` deeper in
-    a path is a trash address only where ``mount_of`` names a mount that
-    ends just before it.
+    A step made by hand without it is read as one root mount, where
+    ``/trash`` is the one trash head.
     """
 
     verb: ClassVar[Op]
@@ -469,7 +466,7 @@ class DestroyStep(Mutation):
     path: Path = param(
         "path",
         nullable=False,
-        default="/.vfs/trash",
+        default="/trash",
         doc="the trash view's head runs retention; a trash path beneath it destroys the newest deleted root there",
     )
 
@@ -712,11 +709,20 @@ class ExecStep(Step):
         "dict",
         doc="an object for a thing with a schema; the same call as the words --json and the object as JSON",
     )
-    stdin: bytes | None = param("bytes", doc="the input; None leaves it unconnected and b'' connects it empty")
+    stdin: bytes | None = param(
+        "bytes",
+        doc="the input; None leaves it unconnected (no input for a stored file) and b'' connects it empty",
+    )
     cwd: Path = param(
         "path", nullable=False, default="/", doc="the directory it runs in, a path of the whole file system"
     )
-    env: Mapping[str, str] | None = param("str_map", doc="its environment, names to values; None hands none")
+    env: Mapping[str, str] | None = param(
+        "str_map",
+        doc=(
+            "its environment, names to values; None hands none to a storage and a line's default environment "
+            "to a stored file"
+        ),
+    )
 
     @property
     def tool(self) -> str:
@@ -908,22 +914,20 @@ def _root_mount(path: Path) -> Path:
 
 
 def _trash_original(path: Path, mount_of: Callable[[Path], Path], *, head_names_root: bool) -> Path | None:
-    """The original path a trash address names, or ``None`` for any other path.
+    """The original path a face trash address names, or ``None`` for any other path.
 
-    The trash head is read in the coordinates of the mount *mount_of*
-    names, so the text of a head inside a path no mount ends before is
-    an ordinary name. A mount's bare trash root (or an ancestor holding
-    the trash head, such as ``/.vfs``) names the mount's root path while
-    *head_names_root* holds, and nothing otherwise.
+    ``/trash/<rest>`` names ``/<rest>``, and a mount's trash head
+    (``/trash`` for the root mount, ``/trash/<mount>`` for ``/<mount>``)
+    names the mount's root while *head_names_root* holds and nothing
+    otherwise.
     """
-    mount = mount_of(path)
-    local = path.without_mount(mount)
-    stored = strip_trash_head(local)
-    if stored is None:
-        return mount if head_names_root and address_of(str(local)).holds_trash_head else None
-    if stored == ROOT and not head_names_root:
+    live = strip_face_trash_head(path)
+    if live is None:
         return None
-    return Path(stored).with_mount(mount)
+    mount = mount_of(live)
+    if live == mount:
+        return mount if head_names_root else None
+    return live
 
 
 def _with_trash_originals(

@@ -205,11 +205,12 @@ def visible_entries_through(
     branches = [
         select(entry.c.entry_id).where(labelled, *within),
         select(entry.c.entry_id).where(entry.c.owner_id == read.subject, *rest),
-        _granted(entry, read, scope, others),
     ]
     if read.widened.points or read.widened.opens:
-        ungranted = not_(_in_grants(path, read, scope))
-        branches += _branches(entry, path, read.widened, profile, [ungranted, *others])
+        branches += _branches(entry, path, read.widened, profile, others)
+        # The grant leg leaves the few widened pieces out: the other way round reads the grants once more a leg.
+        others = [not_(in_pieces(path, read.widened, profile)), *others]
+    branches.append(_granted(entry, read, scope, others))
     branches += _branches(entry, path, read.joined, profile, within)
     return union_all(*branches).subquery(VISIBLE_ALIAS)
 
@@ -551,6 +552,17 @@ def pinned_join(left: FromClause, right: FromClause, on: ColumnElement[bool], pr
     that need one add it to the statement.
     """
     return _RangeJoin(left, right, on, profile.range_join)
+
+
+def pinned(stmt: Select[Any], entry: Table, profile: DialectProfile, index: str) -> Select[Any]:
+    """*stmt* held to *index*, a partial index over its side of the tombstone, where the profile declares a hint.
+
+    The statement reads *entry* itself: SQLite's compiler renders the
+    hint of a table and drops that of an alias.
+    """
+    if profile.live_index_hint is None:
+        return stmt
+    return stmt.with_hint(entry, profile.live_index_hint.format(index=index), profile.name)
 
 
 def _range_select(

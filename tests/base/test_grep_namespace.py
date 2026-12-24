@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import pytest_asyncio
 
-from tests.support.base_doubles import RecorderStorage
+from tests.support.base_doubles import NO_TOOLS, RecorderStorage
 from tests.support.scope_worlds import (
     DIRECTORIES,
     NESTED_HOST,
@@ -271,7 +271,13 @@ async def test_the_ceiling_itself_is_served_on_the_live_engine() -> None:
     # The declared maximum is a lawful value: it must cross the engine
     # seam and answer, not refuse at one and overflow at the other.
     fs = await _plain_world()
-    result = await fs.grep("needle", before_context=INT_CEILING, after_context=INT_CEILING, max_count=INT_CEILING)
+    result = await fs.grep(
+        "needle",
+        before_context=INT_CEILING,
+        after_context=INT_CEILING,
+        max_count=INT_CEILING,
+        globs_not=NO_TOOLS,
+    )
     assert result.success is True
     assert sorted(result.paths) == ["/data/a.txt", "/data/deep/b.py", "/notes.txt"]
 
@@ -280,7 +286,7 @@ async def test_wide_context_returns_each_line_once() -> None:
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     body = "x\n" * 2_000
     await fs.write(path="/w.txt", content=body)
-    result = await fs.grep("x", before_context=2_000, after_context=2_000, allow_scan=True)
+    result = await fs.grep("x", paths=("/w.txt",), before_context=2_000, after_context=2_000, allow_scan=True)
     [row] = result.rows
     assert row.lines is not None and len(row.lines) == 2_000
     assert sum(len(line.content) for line in row.lines) <= len(body)

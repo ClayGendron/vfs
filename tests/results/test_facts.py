@@ -210,7 +210,7 @@ def test_trash_path_key_rebases_and_records_overflow_once() -> None:
     )
     mounted = err.with_mount("/m")
     assert mounted.path == Path("/m/d")
-    assert (mounted.data or {})[TRASH_PATH_KEY] == "/m/.vfs/trash/d"
+    assert (mounted.data or {})[TRASH_PATH_KEY] == "/trash/m/d"
     assert mounted.without_mount("/m") == err
 
     full, rem = divmod(MAX_PATH_LENGTH - len("/.vfs/trash") - 5, 201)
@@ -272,7 +272,7 @@ def test_overlong_trash_path_and_root_mount_rows_classify_without_raising() -> N
     result = Rows[EntryRow](ops=("ls",), rows=[bad_row, good_row], next_after=bad_path)
     rebased_rows = result.with_mount("/")
     assert rebased_rows.success is True
-    assert rebased_rows.paths == ("/.vfs/trash/ok.txt",)
+    assert rebased_rows.paths == ("/trash/ok.txt",)
     assert rebased_rows.next_after is None
     assert len(rebased_rows.errors) == 1
     assert rebased_rows.errors[0].kind is ErrorKind.unaddressable

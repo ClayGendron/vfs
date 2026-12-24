@@ -36,10 +36,14 @@ from vfs.paths import (
     Path,
     address_of,
     byte_length,
+    is_face_trash_path,
     is_trash_path,
     local_after,
-    rebase_overflows,
+    local_after_trash,
+    rebase_face_overflows,
+    rebase_face_path,
     resolve_path,
+    trash_path_of,
 )
 from vfs.results import ErrorKind, Rows, as_answer, classified, refused
 from vfs.results.paging import FOREIGN_KEY, paged, resumes
@@ -101,8 +105,15 @@ class Cursor:
             return self.invalid
         if self.after is None or mount is None or rel is None:
             return None
-        local = local_after(self.after, mount)
-        if self.op == "glob" or (local.key is not None and resumes(self.op, str(rel), local.key)):
+        if self.op == "glob":
+            return None
+        if is_trash_path(str(rel)):
+            if not is_face_trash_path(self.after):
+                return FOREIGN_KEY
+            local = local_after_trash(self.after, mount)
+        else:
+            local = local_after(self.after, mount)
+        if local.key is not None and resumes(self.op, str(rel), local.key):
             return None
         return FOREIGN_KEY
 
@@ -135,20 +146,21 @@ class Cursor:
         covering: Covering | None = None,
     ) -> Rows[EntryRow]:
         """Ask the storage of ``mount`` for its page of this listing, and record the key it gave back."""
-        local = local_after(self.after, mount.path)
+        touches_trash = _touches_trash(kwargs)
+        local = local_after_trash(self.after, mount.path) if touches_trash else local_after(self.after, mount.path)
         if local.state == "past":
             self.keys.append(None)
             return Rows[EntryRow](ops=(self.op,))
         if pages_itself(mount):
             start_key = local.key
-            may_jump = not _touches_trash(kwargs)
+            may_jump = self.op != "ls" or touches_trash
             if (
                 may_jump
                 and covering is not None
                 and start_key is not None
                 and (start_cover := covering(start_key, mount)) is not None
             ):
-                start_key = _past_mount(start_cover.without_mount(mount.path), start_key)
+                start_key = _jump_covered(start_cover, mount.path, start_key)
             answer = await ask(
                 mount, self.op, Rows[EntryRow], authority=authority, after=start_key, limit=self.limit, **kwargs
             )
@@ -163,7 +175,9 @@ class Cursor:
             answer = paged(whole, (), after=local.key, limit=self.limit)
         key = answer.next_after if answer.success else None
         # A key too long to rebase ends that mount's listing; the rebase of the answer records why.
-        self.keys.append(None if key is None or rebase_overflows(mount.path, key) else key.with_mount(mount.path))
+        self.keys.append(
+            None if key is None or rebase_face_overflows(mount.path, key) else rebase_face_path(key, mount.path)
+        )
         return answer
 
     async def _skip_covered(
@@ -191,7 +205,7 @@ class Cursor:
                     errors.append(wall_truncation("listing reached the wall-time budget while skipping covered mounts"))
                 key = None
                 break
-            jump = _past_mount(cover.without_mount(mount.path), key) if may_jump else key
+            jump = _jump_covered(cover, mount.path, key) if may_jump else key
             remaining = None if self.limit is None else max(1, self.limit - len(kept))
             step = await ask(mount, self.op, Rows[EntryRow], authority=authority, after=jump, limit=remaining, **kwargs)
             if not step.success:
@@ -246,9 +260,18 @@ def _touches_trash(kwargs: Mapping[str, Any]) -> bool:
     return path is not None and is_trash_path(str(path))
 
 
+def _jump_covered(cover: Path, mount_path: Path, key: Path) -> Path:
+    """Return a key jumping past *cover*'s subtree in *mount_path*'s coordinates, leaving exact-head siblings intact."""
+    local_cover = cover.without_mount(mount_path)
+    cover_key = Path(trash_path_of(local_cover)) if is_trash_path(key) else local_cover
+    return _past_mount(cover_key, key) if key != cover_key else key
+
+
 def _past_mount(local_cover: Path, key: Path) -> Path:
     """Return a canonical key past paths under *local_cover* and strictly before ``local_cover + '0'``."""
     remaining = min(MAX_SEGMENT_LENGTH, MAX_PATH_LENGTH - byte_length(local_cover) - 1)
+    if remaining <= 0:
+        return key
     whole, rem = divmod(remaining, 4)
     tail = "" if rem == 0 else ("~", "\u07ff", "\uffff")[rem - 1]
     segment = ("\U0010ffff" * whole) + tail

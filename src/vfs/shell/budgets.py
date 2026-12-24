@@ -37,7 +37,8 @@ HOST_BUDGETS: Final[frozenset[str]] = BUDGETS | {"lines", "deadline_ms"}
 """The budgets a host sets on its router by name: :data:`BUDGETS`, ``lines`` (how many lines the router
 runs at once, :data:`RUNNING_LINES` by default and a count from 1), and ``deadline_ms`` (the wall-time
 ceiling in milliseconds, :data:`DEFAULT_DEADLINE_MS` by default and a count from 1). A line past ``lines``
-waits for its turn, in arrival order, under its own deadline. No ``cli`` call names ``lines``: one caller's
+waits for its turn, in arrival order, under its own deadline. A plain tool and a line each have one turn more for
+the lines of the tools beneath them (:mod:`vfs.shell.line_turns`). No ``cli`` call names ``lines``: one caller's
 line does not choose how many others run."""
 
 LOWERABLE: Final[frozenset[str]] = (BUDGETS - {"module_memory_bytes"}) | {"deadline_ms"}
@@ -120,10 +121,14 @@ class ShellBudgets(NamedTuple):
 
 
 class RouterLines:
-    """A router's shell side: typed budgets and a lazily created concurrency semaphore."""
+    """A router's shell side: typed budgets and a lazily created concurrency semaphore.
 
-    def __init__(self, budgets: ShellBudgets) -> None:
+    ``bounded=False`` gives budgets that share no bound: their lines take no place of ``lines``.
+    """
+
+    def __init__(self, budgets: ShellBudgets, *, bounded: bool = True) -> None:
         self.budgets = budgets
+        self.bounded = bounded
         self._turns: asyncio.Semaphore | None = None
 
     @property
@@ -161,9 +166,10 @@ def host_budgets(given: Mapping[str, int] | None = None) -> dict[str, int]:
     return ShellBudgets.from_mapping(given)._asdict()
 
 
-def router_lines(given: Mapping[str, int] | None = None) -> RouterLines:
-    """The budgets :class:`ShellBudgets` gives for ``given``, and a lazy turn semaphore for its ``lines``."""
-    return RouterLines(ShellBudgets.from_mapping(given))
+def router_lines(given: Mapping[str, int] | None = None, *, bounded: bool = True) -> RouterLines:
+    """The budgets :class:`ShellBudgets` gives for ``given``, and a lazy turn semaphore for its ``lines``,
+    or none when not ``bounded``."""
+    return RouterLines(ShellBudgets.from_mapping(given), bounded=bounded)
 
 
 def _budget_parts(ended: Mapping[str, Any] | None) -> tuple[str, int | None] | None:

@@ -98,7 +98,7 @@ if TYPE_CHECKING:
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung
     from vfs.paths import ObjectKind, Path
     from vfs.pattern_matching import ScopeChannel
-    from vfs.results import Grants, Graph, Maintenance, Outcome, Ranking, ResultError, Rows, Run, Versions
+    from vfs.results import Grants, Graph, Maintenance, Outcome, Ranking, ResultError, Rows, Run, Rungs, Versions
     from vfs.storage.calls import ChangingCall, KeyedStorageCall
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
@@ -558,6 +558,14 @@ class SupportsTraversal(Protocol):
     A walk answers a :class:`~vfs.results.Graph`: the nodes it reached,
     each with its depth from the nearest start, and the edges among
     them, apart. A walk that reached nothing answers an empty graph.
+
+    Two rules keep a storage's meta root ``/.vfs`` out of every walk that
+    does not name it, and let a walk reach the anchor row the kernel keeps
+    there for a tool. A seed may be a live stored row beneath ``/.vfs``,
+    but never ``/.vfs`` itself or a path of the trash view beneath it,
+    which is refused as ``invalid``. A far end beneath ``/.vfs`` is reached
+    by an authored edge and never by an ``fs`` edge, so a walk from ``/``
+    by ``fs`` lists nothing beneath ``/.vfs``.
     """
 
     async def traverse(
@@ -696,7 +704,9 @@ class SupportsHolds(Protocol):
     :class:`~vfs.results.Outcome`, which says only whether it failed. A
     successful answer means the caller holds ``level`` at ``path``. A failed
     answer says why it does not, in the same words a verb would use. The path
-    need not hold a row, because a grant or a posture above it decides.
+    need not hold a row, because a grant or a posture above it decides. For
+    many paths at once, see :class:`SupportsRungsAt` and its ``rungs_at``
+    method.
 
     This is not a routed verb. The :term:`kernel` asks it before it changes
     a :term:`mount`, so that a mount change needs ``read_write`` at the
@@ -710,6 +720,40 @@ class SupportsHolds(Protocol):
         level: Rung,
         authority: Authority | None = None,
     ) -> Outcome: ...
+
+
+RUNGS_AT: Final = "rungs_at"
+"""The name the many-path rights question carries on its answer. It is not a routed verb."""
+
+
+@runtime_checkable
+class SupportsRungsAt(Protocol):
+    """The many-path rights question: for one caller and many paths, the highest rung held at each.
+
+    ``rungs_at`` reads the rights and writes nothing. Each path is in the
+    storage's own coordinates and need not hold a row, because a grant or a
+    posture above it decides. On success, ``rungs`` maps every distinct path
+    asked to the highest rung the caller holds there, in first-input order,
+    with ``none`` present for any path the caller holds nothing at; an empty
+    sequence answers an empty mapping. Success means only that the question
+    was answered and authorizes nothing — callers must compare each rung by
+    rank against what they need. A failure carries ``rungs=None`` and never
+    publishes a partial mapping.
+
+    For example, asking of three tools at ``/bin/a``, ``/bin/b`` and
+    ``/bin/c`` is one ``rungs_at`` call that gets back ``none``, ``list``
+    and ``read``: a line may run the third and neither of the others.
+
+    This is not a routed verb. The :term:`kernel` asks it in process to
+    filter catalogues whose names hold no stored row.
+    """
+
+    async def rungs_at(
+        self,
+        *,
+        paths: Sequence[Path],
+        authority: Authority | None = None,
+    ) -> Rungs: ...
 
 
 ADMITS: Final = "admits"
@@ -780,6 +824,75 @@ FolderLeft = Literal["empty", "deleted_rows", "live_folder"]
 
 NO_LIFE: Final = ""
 """The life answered for a live directory at a folder's path that no session's make wrote a life on."""
+
+
+@runtime_checkable
+class SupportsHomes(Protocol):
+    """Optional: a root storage that keeps a home beneath ``/home`` for each caller that has one.
+
+    The kernel calls ``keep_homes`` once, when it is built with homes on, and no caller's verb
+    reaches it. From then on the storage gives each named subject ``read_write`` at its own
+    home, ``/home/<owner's segment>``, by a rule its rights compile applies and that stores no
+    row. It makes a caller's home the first time that caller writes beneath it, sealing ``/home``
+    to everyone the first time a home is made, and a named caller's retention pass takes nothing
+    beneath ``/home``. The home is committed before that write is judged, so it stays, empty, where
+    the write is refused. A storage may keep homes and keep no session folders.
+    """
+
+    def keep_homes(self) -> None:
+        """Give each named subject its home from now on; called once, with no I/O."""
+        ...
+
+
+TOOL_HEADS: Final[tuple[str, str]] = ("/bin", "/mcp")
+"""The two directories of a root storage beneath which a tool's entry stands."""
+
+
+class ToolText(NamedTuple):
+    """A tool's entry to write: its path strictly beneath one of :data:`TOOL_HEADS`, and its manual's text."""
+
+    path: str
+    text: str
+
+
+class StoredTool(NamedTuple):
+    """What is stored at a tool's path: the row's kind, the sha256 of its text, its executable bit and its mark.
+
+    ``content_hash`` is the hash :class:`~vfs.models.Entry` measures, so a process compares the hash
+    of its own manual with it and reads no manual; a directory holds ``None``. ``tool`` is true only
+    on a row the system's write of tools wrote and nothing has moved since.
+    """
+
+    kind: ObjectKind
+    content_hash: str | None
+    executable: bool
+    tool: bool
+
+
+@runtime_checkable
+class SupportsToolEntries(Protocol):
+    """Optional: a root storage that keeps the entries of tools beneath ``/bin`` and ``/mcp``.
+
+    The kernel calls ``keep_tools`` once, on its root storage, and no caller's verb reaches it.
+    From then on no authority but the system holds a rung above ``read`` at or beneath ``/bin``,
+    whatever the posture or a grant there or above gives; below ``read`` the posture and the
+    grants decide as they do everywhere. The storage holds its own ``/mcp`` in the same way, which
+    holds no connected server: the kernel keeps the rights of ``/mcp`` at ``/.vfs/mcp``, by the
+    ordinary rules. A storage mounted anywhere else is never told, and a ``bin`` directory in it
+    is an ordinary directory.
+    """
+
+    def keep_tools(self) -> None:
+        """Hold every caller but the system at ``read`` or below beneath the heads from now on; no I/O."""
+        ...
+
+    async def stored_tools(self, paths: Sequence[str]) -> dict[str, StoredTool] | ResultError:
+        """What the live row at each of *paths* holds, as the system, reading no body; a path with none is absent."""
+        ...
+
+    async def write_tools(self, texts: Sequence[ToolText]) -> Rows[Change]:
+        """Write each text as the system, executable, and mark each row a tool's; whole or not at all."""
+        ...
 
 
 @runtime_checkable
@@ -1051,6 +1164,9 @@ class SupportsClose(Protocol):
     contract: ``close`` is idempotent — a second call is a no-op, not an
     error — and dead-peer-tolerant — a wire backend whose peer is already
     gone swallows the transport failure and completes its own teardown.
+    A closed backend stays closed: a verb called after ``close``, or
+    overtaken by it, is answered ``backend_unavailable`` or finishes, and
+    opens nothing again. How its host starts it again is its own to say.
     """
 
     async def close(self) -> None: ...

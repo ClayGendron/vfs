@@ -31,18 +31,26 @@ system = Authority.system()
 await fs.grant(
     "/docs", "alice", "read_write", authority=system
 )
+
+# Give back the shell's words, which are files of /bin.
+await fs.set_posture("/bin", "read", authority=system)
 ```
+
+A closed root closes the shell too: without the posture at `/bin`, `ls` and `cat` answer `command not found` even to Alice, who may read `/docs`. The posture is stored in the database, so the later steps keep it.
 
 Even when `/` is set to `"read"`, a nested anonymous write posture still blocks startup:
 
 ```python
 # Root is read-only, but /inbox allows anonymous writes —
 # serve() refuses to start.
-await fs.set_posture("/", "read", authority=system)
-await fs.set_posture("/inbox", "add", authority=system)
+demo = AsyncVirtualFileSystem()
+await demo.set_posture("/", "read", authority=system)
+await demo.set_posture("/inbox", "add", authority=system)
 ```
 
 To expose an intentionally open mount (for a local demo or a public dropbox), pass `allow_open=True`. VFS logs one warning per open binding under `vfs.mcp` and still refuses to start if the router's default authority is `Authority.system()`.
+
+A posture of `read` or above also opens every tool it covers — both registered tools under `/bin` and connected servers' tools under `/mcp/<server>/tools`: running either requires `read`, so any posture of `read` or above covering a tool lets a caller with no name call it. Where `serve()` finds a tool a caller with no name can read, it refuses to start even where no mount is open to writes, and names up to the first 20 tool paths (and the count of the rest); where it also finds an open or unverified mount, the refusal names both. Under `allow_open=True` every callable tool path is logged after the mount warnings in records of 20 names. To publish a tree to read without its tools, set the posture of each registered tool's own path, `/bin/<tool>`, and of `/mcp` to `"list"` with `set_posture(..., "list", authority=Authority.system())`. Leave `/bin` itself open: the shell's words are files there, and `"list"` at `/bin` closes `ls` and `cat` too. The check is made once, at the start. A posture opened, a tool registered, or a tool added by a connected server afterwards takes effect at the next call and is not reported; restart the server to have it checked.
 
 ## Step 2: Serve Over Streamable HTTP
 
@@ -59,20 +67,23 @@ verifier = PyJWTVerifier(
 )
 
 store = SQLiteStorage(path="vfs.db", posture="none")
-async with AsyncVirtualFileSystem(storage=store) as fs:
+fs = AsyncVirtualFileSystem(storage=store)
+try:
     await serve(
         fs, transport="http", token_verifier=verifier
     )
+finally:
+    await fs.close()
 ```
 
-**Your application owns `fs`.** `serve()` never closes the router when the server stops or is cancelled; manage its lifetime with `async with fs:` or an explicit `await fs.close()`.
+**Your application owns `fs`.** `serve()` never closes the router when the server stops or is cancelled; close it yourself with `await fs.close()`.
 
 ### Two HTTP Endpoints
 
 Streamable HTTP always mounts two exact paths (with no trailing-slash redirects):
 
 - **`/mcp`** exposes the single `cli` tool, which runs one virtual shell line per call.
-- **`/mcp/verbs`** exposes the structured verb tools supported by the router's current capabilities (`read`, `ls`, `stat`, `glob`, `grep`, `search`, `write`, `edit`, `mkdir`, `delete`, `copy`, `move`, `restore`, `tree`, `mkedge`, `edges`, `rmedge`, `traverse`, `info`, `mount`, `grants`, and `exec` when a mounted storage declares it). Developer operations such as `destroy`, `grant`, `revoke`, `set_posture`, and `rebuild` are never exposed over MCP.
+- **`/mcp/verbs`** exposes the structured verb tools supported by the router's current capabilities (`read`, `ls`, `stat`, `glob`, `grep`, `search`, `versions`, `write`, `edit`, `mkdir`, `delete`, `copy`, `move`, `restore`, `chmod`, `tree`, `mkedge`, `rmedge`, `traverse`, `grants`, `grant`, `revoke`, and `exec`). `exec` runs a registered tool under `/bin`, a connected server's tool under `/mcp/<server>/tools`, or a stored file that carries the executable bit, as its caller; the verbs endpoint can therefore run a stored script in the shell as its caller, and while a script runs it holds one turn of `lines` for up to its deadline, whoever started it. `exec` is listed at `/mcp/verbs` under `tools=None` and `tools="verbs"`, and over stdio only under `tools="verbs"` or a collection that names it. A collection that leaves `exec` out keeps it off the verbs; a line at `/mcp` still runs a tool or a script, so a host that wants nothing run over the wire leaves out `cli` as well, or masks `exec` on every mount. There is no spelling for every verb but `exec`; the mask is the short way. A mount that masks `exec` runs nothing beneath it, a root that masks it runs no tool, and a file system lists no `exec` only when every mount that serves `read` masks it and either the root masks `exec` or no registered tool or connected MCP server is present. `grant` and `revoke` change who may reach a path, where their caller holds `read_write`. A collection that leaves them out keeps them off the verbs; a line at `/mcp` still runs both. Developer operations such as `destroy`, `set_posture`, and `rebuild` are never exposed over MCP.
 
 Both endpoints serve tools only (never MCP resources) and mark discovery responses with private zero-TTL cache hints (`ttlMs=0`, `cacheScope="private"`) so proxies and clients never reuse one caller's tool view for another.
 
@@ -105,6 +116,8 @@ To run the endpoints under an ASGI server you already operate, build the applica
 ```python
 from vfs.mcp import HttpTransport, http_app
 
+store = SQLiteStorage(path="vfs.db", posture="none")
+fs = AsyncVirtualFileSystem(storage=store)
 app = await http_app(fs, HttpTransport(token_verifier=verifier))
 async with app.lifespan():
     ...  # hand `app` to your ASGI server here
@@ -128,13 +141,16 @@ from vfs.mcp import serve
 alice = Authority.of(Principal("alice"))
 store = SQLiteStorage(path="vfs.db", posture="none")
 
-async with AsyncVirtualFileSystem(storage=store) as fs:
+fs = AsyncVirtualFileSystem(storage=store)
+try:
     await serve(
         fs,
         transport="stdio",
         authority=alice,
         tools="cli",
     )
+finally:
+    await fs.close()
 ```
 
 When `authority` names a person directly (`Authority.of(Principal("alice"))`), `serve()` wraps it with the `service:mcp` actor automatically. To name a custom service actor on stdio, pass `Authority.on_behalf_of({Principal("alice")}, actor=Principal("my-client", kind="service"))`.
@@ -147,7 +163,7 @@ The `cli` tool at `/mcp` accepts a closed JSON object with three properties (unk
 - `cwd` (`string`, optional, default `"/"`): starting working directory for this call.
 - `timeout_ms` (`integer`, optional, minimum `1`): wall-clock deadline in milliseconds for this call. The wire ceiling is `10_000` ms (10 seconds); a larger value is clipped to `min(timeout_ms, 10_000, host_deadline_ms)`, and omitting it uses `min(10_000, host_deadline_ms)`.
 
-Every `cli` call starts with a fresh shell state (`cwd` defaults to `"/"`, no shell variables or functions persist between calls) and creates no server-side session.
+Every `cli` call starts with a fresh shell state (`cwd` defaults to `"/"`, no shell variables or functions persist between calls) and creates no server-side session. Because calls over MCP run with no session, an image, audio, or binary resource block returned by a connected MCP server's tool is named by one line (`[<media_type>, <N> bytes, not kept: this call has no session folder]`) and its bytes are not kept.
 
 ### Non-Zero Exit vs Timeout
 
@@ -201,7 +217,7 @@ python -m vfs.mcp \
 - Set `--embedder openai:text-embedding-3-small@1024` alongside `OPENAI_API_KEY` in the environment (never in the spec string).
 - `--as system` exits `64` (`EX_USAGE`) on `stderr` before touching storage or any transport.
 - `vfs serve`, `vfs sh` and `vfs rebuild` open the database once as they start. A database that is down, or a URL whose options the driver refuses, exits `78` (`EX_CONFIG`) with one line on `stderr` naming the reason.
-- Serving an anonymously writable mount without `--allow-open` exits `78` (`EX_CONFIG`) on `stderr`, listing every open mount and prefix and writing zero bytes to `stdout`. Use `--posture read` (or `none`) for new databases, or pass `--allow-open` explicitly for a local demo.
+- Serving an anonymously writable mount without `--allow-open` exits `78` (`EX_CONFIG`) on `stderr`, listing every open mount and prefix (and any tools — registered or on a connected MCP server — a caller with no name could call, up to 20 names and the count of the rest) and writing zero bytes to `stdout`. Use `--posture read` for new databases, or `--posture none`, which leaves every caller without the shell's words until `/bin` is set to `"read"`. Pass `--allow-open` explicitly for a local demo. A posture of `"read"` at a tool's path lets a caller with no name run the tool; `"list"` shows its name and runs nothing.
 
 ### Claude Desktop Configuration
 

@@ -11,6 +11,8 @@ from vfs.authority import (
     authority_from_token,
 )
 from vfs.base import AsyncVirtualFileSystem
+from vfs.call_ids import SessionLabel
+from vfs.credentials import Credential, CredentialRequest, CredentialStore
 from vfs.decisions import Decision, Policy, policy
 from vfs.exceptions import (
     MountError,
@@ -61,6 +63,8 @@ from vfs.results import (
     RetryClass,
     Rows,
     Run,
+    Rungs,
+    SavedBlock,
     SavedStream,
     Severity,
     Versions,
@@ -76,6 +80,7 @@ from vfs.session_records import (
     SessionParent,
     SessionRef,
 )
+from vfs.skills import ManifestFault, ManifestHead, manifest_faults, manifest_head
 from vfs.steps import (
     AcceptBodyStep,
     AddMemberStep,
@@ -140,6 +145,8 @@ from vfs.storage import (
     SessionChange,
     SetPostureCall,
     StorageBackend,
+    StoredTool,
+    ToolText,
     VersionReadTarget,
     WriteCall,
     ranking,
@@ -152,6 +159,8 @@ from vfs.storage.grants import GrantLevel, Posture
 from vfs.storage.replace import EditOperation
 from vfs.sync import Session, VirtualFileSystem
 from vfs.sync_session import SessionAudience
+from vfs.tool_context import AsyncToolContext, ToolContext
+from vfs.tools import Tool, ToolError, tool
 from vfs.turns import Turn, TurnPage
 from vfs.vid import ABSENT, Vid, VidMint
 
@@ -166,6 +175,7 @@ __all__ = [
     "AddMemberStep",
     "AsyncSession",
     "AsyncSessionAudience",
+    "AsyncToolContext",
     "AsyncVirtualFileSystem",
     "AudienceChange",
     "AuthoredProvenance",
@@ -184,6 +194,9 @@ __all__ = [
     "ContentHash",
     "CopyCall",
     "CopyStep",
+    "Credential",
+    "CredentialRequest",
+    "CredentialStore",
     "DatabaseStorage",
     "Decision",
     "DeleteCall",
@@ -223,6 +236,8 @@ __all__ = [
     "Location",
     "LsStep",
     "Maintenance",
+    "ManifestFault",
+    "ManifestHead",
     "Membership",
     "MkdirCall",
     "MkdirStep",
@@ -274,7 +289,9 @@ __all__ = [
     "Rows",
     "Run",
     "Rung",
+    "Rungs",
     "SQLiteStorage",
+    "SavedBlock",
     "SavedStream",
     "ScopeChannel",
     "SearchHit",
@@ -284,6 +301,7 @@ __all__ = [
     "SessionAudience",
     "SessionChange",
     "SessionInfo",
+    "SessionLabel",
     "SessionPage",
     "SessionParent",
     "SessionRef",
@@ -294,6 +312,11 @@ __all__ = [
     "StatStep",
     "Step",
     "StorageBackend",
+    "StoredTool",
+    "Tool",
+    "ToolContext",
+    "ToolError",
+    "ToolText",
     "TraverseStep",
     "TreeStep",
     "Turn",
@@ -315,10 +338,13 @@ __all__ = [
     "authority_from_attestation",
     "authority_from_token",
     "embedding",
+    "manifest_faults",
+    "manifest_head",
     "permissions",
     "policy",
     "ranking",
     "rendering",
     "rerank",
     "session_temp_path",
+    "tool",
 ]

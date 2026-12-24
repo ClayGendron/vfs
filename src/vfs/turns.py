@@ -7,10 +7,8 @@ outside every turn. A session's shell keeps its working directory and
 its exported variables between two lines, as one text:
 
 ```python
-state = ShellState("/notes", (("HOME", "/"), ("PATH", "/usr/bin:/bin")))
-encode_shell_state(
-    state
-)  # '{"cwd":"/notes","env":{"HOME":"/","PATH":"/usr/bin:/bin"}}'
+state = ShellState("/notes", (("HOME", "/"), ("PATH", "/bin")))
+encode_shell_state(state)  # '{"cwd":"/notes","env":{"HOME":"/","PATH":"/bin"}}'
 decode_shell_state(encode_shell_state(state)) == state  # True
 ```
 """

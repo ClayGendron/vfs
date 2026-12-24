@@ -27,7 +27,7 @@ from tests.support.base_doubles import BindableStorage, CannedStorage, RecorderS
 from tests.support.kernel_store import PROBE_TABLE, file_rows, files_in, probe_kind, probe_rows, probe_table
 from tests.support.server_schemas import server_schema
 from tests.support.statements import is_statistics_statement
-from vfs import Authority, Decision, Principal, Step, WriteStep, policy
+from vfs import AsyncToolContext, Authority, Decision, Principal, Step, ToolContext, ToolError, WriteStep, policy, tool
 from vfs.base import AsyncVirtualFileSystem
 from vfs.embedding import HashEmbeddingProvider
 from vfs.exceptions import ValidationError, WriteConflictError
@@ -180,6 +180,9 @@ MANAGEMENT_CALLS: dict[str, Callable[[VirtualFileSystem], Any]] = {
     "session": lambda fs: fs.session("c", authority=ALICE),
     "sessions": lambda fs: fs.sessions(authority=Authority.system()),
     "remove_session": lambda fs: fs.remove_session("alice", "c", authority=Authority.system()),
+    "add_mcp": lambda fs: fs.add_mcp("maps", "https://maps.example/mcp"),
+    "remove_mcp": lambda fs: fs.remove_mcp("maps"),
+    "remove_tool": lambda fs: fs.remove_tool("shout"),
 }
 
 
@@ -366,6 +369,7 @@ def test_the_constructors_and_the_context_managers_are_twins() -> None:
     _assert_twins(AsyncVirtualFileSystem.session, VirtualFileSystem.session)
     _assert_twins(AsyncVirtualFileSystem.mounts, VirtualFileSystem.mounts)
     _assert_twins(AsyncVirtualFileSystem.capabilities, VirtualFileSystem.capabilities)
+    _assert_twins(AsyncVirtualFileSystem.mcp_servers, VirtualFileSystem.mcp_servers)
     # The router has no async context manager; the facade's exists because it owns a thread.
     assert not hasattr(AsyncVirtualFileSystem, "__aenter__")
     assert callable(VirtualFileSystem.__enter__) and callable(VirtualFileSystem.__exit__)
@@ -970,7 +974,7 @@ def test_the_sync_face_and_a_session_search_the_paths_handed_on() -> None:
         for path in ("/a.md", "/b.txt"):
             assert fs.write(path=path, content="a lantern").success is True
         found = fs.glob("/*").paths
-        assert found == ("/a.md", "/b.txt")
+        assert found == ("/a.md", "/b.txt", "/bin")
         assert fs.search("lantern", paths=found, ext=("md",)).paths == ("/a.md",)
         s = fs.session(authority=ALICE)
         assert s.search("lantern", paths=found, ext=("md",)).paths == ("/a.md",)
@@ -994,6 +998,9 @@ def test_the_management_allowlist_is_owned_by_ops() -> None:
         "session",
         "sessions",
         "remove_session",
+        "add_mcp",
+        "remove_mcp",
+        "remove_tool",
     }
     assert frozenset(expected) == MANAGEMENT_METHODS
     assert frozenset({"cli"}) == FRONT_METHODS
@@ -1001,12 +1008,18 @@ def test_the_management_allowlist_is_owned_by_ops() -> None:
 
 
 def test_the_facade_is_the_only_thread_hop_in_the_package() -> None:
-    hits = sorted(
+    hops = sorted(
         str(path.relative_to(REPO))
         for path in (REPO / "src" / "vfs").rglob("*.py")
-        if "run_coroutine_threadsafe" in path.read_text() or "threading.Thread(" in path.read_text()
+        if "run_coroutine_threadsafe" in path.read_text()
     )
-    assert hits == ["src/vfs/sync.py"]
+    threads = sorted(
+        str(path.relative_to(REPO))
+        for path in (REPO / "src" / "vfs").rglob("*.py")
+        if "threading.Thread(" in path.read_text()
+    )
+    assert hops == ["src/vfs/sync.py"]
+    assert threads == ["src/vfs/offload.py", "src/vfs/sync.py"]
 
 
 def test_the_reference_page_is_in_the_nav() -> None:
@@ -1229,3 +1242,126 @@ def test_session_lifetime_is_passed_to_the_kernel() -> None:
         assert fs.sessions(authority=Authority.system()).rows[0].expires_at is None
     with pytest.raises(ValueError, match="session_lifetime must be None or a timedelta greater than zero"):
         VirtualFileSystem(storage=InMemoryStorage(), session_lifetime=timedelta(0))
+
+
+def test_sync_exec_tools_system_exit_keyboard_interrupt_and_close() -> None:
+    """Mutant: diverge sync exec from async, kill loop on SystemExit/KeyboardInterrupt, or hang close()."""
+    release = threading.Event()
+    entered = threading.Event()
+
+    @tool
+    def word_count(text: str) -> int:
+        """Count whitespace-delimited words."""
+        return len(text.split())
+
+    @tool
+    def sync_fail(msg: str) -> str:
+        raise ToolError(msg)
+
+    @tool
+    def sync_exit() -> str:
+        raise SystemExit(2)
+
+    @tool
+    async def async_exit() -> str:
+        raise SystemExit(2)
+
+    @tool
+    def sync_kb() -> str:
+        raise KeyboardInterrupt
+
+    @tool
+    async def async_kb() -> str:
+        raise KeyboardInterrupt
+
+    @tool(deadline=0.05)
+    def sync_hang() -> str:
+        entered.set()
+        release.wait(timeout=5.0)
+        return "late"
+
+    sys_auth = Authority.system()
+    ann = Authority.of(Principal("ann"))
+    fs = VirtualFileSystem(storage=InMemoryStorage())
+    for t in (word_count, sync_fail, sync_exit, async_exit, sync_kb, async_kb, sync_hang):
+        fs.add_tool(t)
+    assert fs.set_posture("/bin", "none", authority=sys_auth).success
+    assert fs.grant("/bin/word_count", "ann", "contribute", authority=sys_auth).success
+
+    # Admitted call matches async face.
+    ok = fs.exec("/bin/word_count", arguments={"text": "two words"}, authority=ann)
+    assert ok.success and ok.exit_code == 0 and ok.stdout == "2\n"
+
+    # Refusal matches async face.
+    refused = fs.exec("/bin/sync_fail", arguments={"msg": "x"}, authority=ann)
+    assert not refused.success and refused.exit_code == 127
+
+    # ToolError, SystemExit, and KeyboardInterrupt from both sync & async bodies return status 1 and keep loop alive.
+    err_run = fs.exec("/bin/sync_fail", arguments={"msg": "no target"}, authority=sys_auth)
+    assert err_run.success and err_run.exit_code == 1 and err_run.stderr == "no target\n"
+    for name in ("sync_exit", "async_exit", "sync_kb", "async_kb"):
+        failed = fs.exec(f"/bin/{name}", authority=sys_auth)
+        assert failed.success and failed.exit_code == 1 and failed.stderr == f"{name}: tool failed\n"
+        assert fs.ls("/", authority=sys_auth).success
+
+    # Timeout returns 124 while plain body is held, and close() returns without waiting for the held thread.
+    timed = fs.exec("/bin/sync_hang", authority=sys_auth)
+    assert not timed.success and timed.exit_code == 124
+    assert entered.is_set()
+    fs.close()
+    release.set()
+
+
+def test_sync_exec_with_plain_and_async_tool_contexts() -> None:
+    """Mutant: deadlock or fail when running plain ToolContext or AsyncToolContext tools via VirtualFileSystem."""
+
+    @tool
+    def plain_copy(src: str, dest: str, ctx: ToolContext) -> str:
+        body = ctx.read(src).one().content or ""
+        res = ctx.write(path=dest, content=body.upper())
+        return f"plain:{res.success}"
+
+    @tool
+    async def async_copy(src: str, dest: str, ctx: AsyncToolContext) -> str:
+        body = (await ctx.read(src)).one().content or ""
+        res = await ctx.write(path=dest, content=body.lower())
+        return f"async:{res.success}"
+
+    sys_auth = Authority.system()
+    ann = Authority.of(Principal("ann"))
+    with VirtualFileSystem(storage=InMemoryStorage()) as fs:
+        fs.add_tool(plain_copy)
+        fs.add_tool(async_copy)
+        assert fs.mkdir("/work", authority=sys_auth).success
+        assert fs.write(path="/work/in.txt", content="MiXeD", authority=sys_auth).success
+
+        r1 = fs.exec("/bin/plain_copy", ["in.txt", "upper.txt"], cwd="/work", authority=ann)
+        assert r1.success and r1.stdout == "plain:True"
+        assert fs.read("/work/upper.txt", authority=ann).one().content == "MIXED"
+
+        r2 = fs.exec("/bin/async_copy", ["upper.txt", "lower.txt"], cwd="/work", authority=ann)
+        assert r2.success and r2.stdout == "async:True"
+        assert fs.read("/work/lower.txt", authority=ann).one().content == "mixed"
+
+
+def test_the_blocking_add_mcp_takes_credentials_and_caller_connections(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The blocking twin hands both keywords on: a plain http endpoint and a lone pool size are each refused."""
+    seen: list[dict[str, Any]] = []
+    real_add = AsyncVirtualFileSystem.add_mcp
+
+    async def _spy(self: AsyncVirtualFileSystem, *args: Any, **kwargs: Any) -> None:
+        seen.append(kwargs)
+        await real_add(self, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncVirtualFileSystem, "add_mcp", _spy)
+    token = vfs.Credential.bearer("blocking-token")
+    fs = vfs.VirtualFileSystem()
+    try:
+        with pytest.raises(ValueError, match="https"):
+            fs.add_mcp("maps", "http://maps.example/mcp", credentials=token)
+        with pytest.raises(ValueError, match="store alone"):
+            fs.add_mcp("maps", "https://maps.example/mcp", caller_connections=4)
+    finally:
+        fs.close()
+    assert [kwargs["credentials"] for kwargs in seen] == [token, None]
+    assert [kwargs["caller_connections"] for kwargs in seen] == [None, 4]

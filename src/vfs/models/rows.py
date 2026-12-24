@@ -96,9 +96,9 @@ if TYPE_CHECKING:
 # Entries-table columns with no counterpart field on the domain model: the id
 # backbone, the tombstone's root (the row a delete named, which restore and
 # destroy act on as a set) and its generation, and the per-entry version — minted and guarded
-# storage-side, reported on observations, never authored on an Entry.
+# storage-side, reported on observations, never authored on an Entry; and the tool mark, shown to no caller.
 ENTRY_ROW_ONLY_COLUMNS: Final[frozenset[str]] = frozenset(
-    {"id", "entry_id", "parent_id", "trash_root_id", "name_generation", "version", "body_version"}
+    {"id", "entry_id", "parent_id", "trash_root_id", "name_generation", "version", "body_version", "tool"}
     | {"chunked", "encoded", "indexable", "indexed_epoch", "chunk_source_hash", "chunk_generation"}
     | {"link_source_hash", "link_generation", "everyone_level"}
     | {"render_source_hash", "render_generation", "render_detail", "render_units", "media_width", "media_height"},
@@ -154,11 +154,15 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 42
+SCHEMA_FORMAT_VERSION: Final = 43
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
 LIVE_PATH_INDEX: Final = "ix_vfs_entries_live_path"
+# The live rows by name, then path: a glob for a name, or for the names a text begins, seeks it; no listing does.
+LIVE_NAME_INDEX: Final = "ix_vfs_entries_live_name"
+# The deleted rows alone, by path and then newest last: the children of a trash directory are read from it.
+TRASHED_PATH_INDEX: Final = "ix_vfs_entries_trashed_path"
 LEX_DOCS_ENTRY_INDEX: Final = "ix_vfs_lex_docs_entry"
 
 PATH_RANGE_TYPE: Final = "vfs_path_range"
@@ -511,6 +515,8 @@ def build_vfs_tables(
         Column("size_bytes", Integer, nullable=False, default=0),
         # The one mode bit a file stores: set, it is meant to be run by naming it. A directory holds false.
         Column("executable", Boolean, nullable=False, default=False, server_default=false()),
+        # The tool mark: set, the row is a tool's entry the system's write of tools wrote; no caller sees it.
+        Column("tool", Boolean, nullable=False, server_default=false()),
         # Overlay flags: `chunked`, derived state reflects this content; `encoded`,
         # nothing of the row awaits the gram index, so a directory is always true.
         Column("chunked", Boolean, nullable=False, default=False),
@@ -581,9 +587,18 @@ def build_vfs_tables(
         # A listing page seeks the live rows alone, so a tombstone in its range costs no read.
         Index(LIVE_CHILDREN_INDEX, "parent_id", "name", **_on_side(trashed=False)),
         Index(LIVE_PATH_INDEX, "path", **_on_side(trashed=False)),
+        # Postgres's pattern operators serve = and a prefix LIKE and no ORDER BY name, so a listing page, whose
+        # cost tied with this index's, never reads it.
+        Index(
+            LIVE_NAME_INDEX,
+            "name",
+            "path",
+            postgresql_ops={"name": "varchar_pattern_ops"},
+            **_on_side(trashed=False),
+        ),
         # The newest deleted row at a path is the last entry for it here, the generation breaking a tie,
         # and the second index leads to the newest one caller owns there.
-        Index("ix_vfs_entries_trashed_path", "path", "deleted_at", "name_generation", **_on_side(trashed=True)),
+        Index(TRASHED_PATH_INDEX, "path", "deleted_at", "name_generation", **_on_side(trashed=True)),
         Index(
             "ix_vfs_entries_trashed_owner_path",
             "path",

@@ -119,7 +119,13 @@ TOOL_DESCRIPTIONS: Final[dict[Op, str]] = {
         "Apply ordered search-and-replace `edits` to a text file at `path`, optionally guarded by `if_vid` and "
         "keyed with `request_key`."
     ),
-    "exec": "Execute a registered capability or executable at `path` with optional `arguments`, `stdin`, and `env`.",
+    "exec": (
+        "Run the thing at `path`: a tool listed under `/bin`, a connected server's tool under `/mcp/<server>/tools`, "
+        "or a stored file that carries the executable bit. `ls /bin` lists the tools and `ls /mcp` the servers, and "
+        "`read` of a tool's path is its manual. `args` are the words handed to it; "
+        "`arguments` is one object for a tool, in place of words. Output past the reply is cut and not saved: "
+        "narrow it with head, tail or sed -n, or redirect it to a file."
+    ),
     "glob": "List entries matching a glob `pattern` with optional `kind`, `limit`, `after` cursor, and `columns`.",
     "grant": "Grant a permission `level` to `principal` on `path`, optionally keyed with `request_key`.",
     "grants": "List active permission grants at `path`.",

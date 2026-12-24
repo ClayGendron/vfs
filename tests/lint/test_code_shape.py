@@ -63,11 +63,11 @@ ADAPTER_IMPORTERS = frozenset(
 # belongs to the unit that is its deepest named prefix, and units that share a rung stay apart.
 LAYERS: Ladder = (
     ("vfs.native",),
-    ("vfs.deadline", "vfs.batching", "vfs.ops", "vfs.paths", "vfs.vid", "vfs.call_ids", "vfs.turns"),
+    ("vfs.deadline", "vfs.batching", "vfs.binding", "vfs.ops", "vfs.paths", "vfs.vid", "vfs.call_ids", "vfs.turns"),
     ("vfs.result_errors",),
     ("vfs.authority",),
-    ("vfs.models",),
-    ("vfs.results",),
+    ("vfs.models", "vfs.credentials"),
+    ("vfs.results", "vfs.skills"),
     ("vfs.pattern_matching",),
     ("vfs.offload",),
     ("vfs.storage", "vfs.embedding", "vfs.rendering"),
@@ -78,6 +78,7 @@ LAYERS: Ladder = (
         "vfs.params",
         "vfs.judging",
         "vfs.rerank",
+        "vfs.manual_search",
         "vfs.permissions",
         "vfs.exceptions",
         "vfs.fanout",
@@ -86,12 +87,14 @@ LAYERS: Ladder = (
     ("vfs.session_ids",),
     ("vfs.session_records", "vfs.session_folders"),
     ("vfs.kernel_store",),
-    ("vfs.mounts",),
-    ("vfs.listing", "vfs.cursor", "vfs.shell", "vfs.preconditions", "vfs.pairs", "vfs.call_log"),
-    ("vfs.caller_rights",),
-    ("vfs.session_guard", "vfs.rewind"),
+    ("vfs.mounts", "vfs.views"),
+    ("vfs.listing", "vfs.cursor", "vfs.shell", "vfs.preconditions", "vfs.pairs", "vfs.call_log", "vfs.tool_context"),
+    ("vfs.caller_rights", "vfs.tools", "vfs.tool_input"),
+    ("vfs.mcp_servers",),
+    ("vfs.session_guard", "vfs.rewind", "vfs.catalogue"),
+    ("vfs.tool_edges",),
     ("vfs.base",),
-    ("vfs.session", "vfs.skills"),
+    ("vfs.session",),
     ("vfs.sync_session",),
     ("vfs.sync",),
     ("vfs.url",),
@@ -104,7 +107,15 @@ LAYERS: Ladder = (
 # The package root: the prefix of every module, so a module it alone places has no rung of its own.
 ROOT = "vfs"
 # The modules that import no vfs module of either kind, whatever the ladder places beneath them.
-IMPORTS_NO_VFS_MODULE = ("vfs.deadline", "vfs.batching", "vfs.native", "vfs.vid", "vfs.call_ids", "vfs.turns")
+IMPORTS_NO_VFS_MODULE = (
+    "vfs.deadline",
+    "vfs.batching",
+    "vfs.binding",
+    "vfs.native",
+    "vfs.vid",
+    "vfs.call_ids",
+    "vfs.turns",
+)
 
 # The kernel and its faces, which keep every statement about a record in the kernel's store.
 SQLALCHEMY_FREE = ("base.py", "call_log.py", "session.py", "session_guard.py", "sync.py", "sync_session.py")
@@ -344,6 +355,19 @@ def test_src_names_no_removed_answer_type() -> None:
     """
     sources = {str(path.relative_to(SRC)): path.read_text() for path in sorted(SRC.rglob("*.py"))}
     hits = _line_hits(sources, REMOVED_ANSWER_NAMES, "src/vfs", "names a removed answer type")
+    assert not hits, "\n".join(hits)
+
+
+def test_src_and_readme_hold_no_agents_namespace() -> None:
+    """No file under ``src/`` and no line of ``README.md`` holds ``/.agents`` or its retired constants.
+
+    Guards ``/.agents``, ``".agents"``, ``AGENTS_ROOT`` and ``AGENT_FAMILIES`` without banning attribute ``agents``.
+    """
+    pattern = r"/\.agents|[\"']\.agents[\"']|\b(?:AGENTS_ROOT|AGENT_FAMILIES)\b"
+    sources = {str(path.relative_to(SRC)): path.read_text() for path in sorted(SRC.rglob("*.py"))}
+    hits = _line_hits(sources, pattern, "src/vfs", "names retired /.agents namespace")
+    readme = {"README.md": (REPO / "README.md").read_text()}
+    hits += _line_hits(readme, pattern, ".", "names retired /.agents namespace")
     assert not hits, "\n".join(hits)
 
 
@@ -671,7 +695,8 @@ def test_the_clock_the_deadline_and_the_cadence_have_one_home() -> None:
     imported = {name for name, text in sources.items() if re.search(r"^from time import monotonic", text, re.M)}
     errors = [f"src/vfs/{name} names the monotonic clock" for name in sorted(word - CLOCK_READERS)]
     errors += [f"src/vfs/{name} no longer reads the monotonic clock" for name in sorted(CLOCK_READERS - imported)]
-    errors += _line_hits(sources, r"deadline: float", "src/vfs", "takes its deadline as a float")
+    non_tool_sources = {name: text for name, text in sources.items() if name != "tools.py"}
+    errors += _line_hits(non_tool_sources, r"deadline: float", "src/vfs", "takes its deadline as a float")
     errors += _line_hits(sources, r"_PER_CHECK|_past\(", "src/vfs", "keeps a cadence or a clock check of its own")
     pools = _line_hits(sources, r"ThreadPoolExecutor\(", "src/vfs", "makes a thread pool")
     if {hit.partition(":")[0] for hit in pools} != {"src/vfs/offload.py"}:

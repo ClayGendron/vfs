@@ -25,7 +25,16 @@ from vfs.authority import EVERYONE_NAME, Authority
 from vfs.exceptions import MountError
 from vfs.models import Change, EntryRow
 from vfs.ops import FRONT_METHODS, GRANT_OPS, GRANT_WRITE_OPS, READ_OPS, RUNGS
-from vfs.paths import METADATA_ROOT, ROOT, TRASH_ROOT, TRASH_TARGET_VERBS, Path, address_of, resolve_path
+from vfs.paths import (
+    METADATA_ROOT,
+    ROOT,
+    TRASH_ROOT,
+    TRASH_TARGET_VERBS,
+    Path,
+    address_of,
+    rebase_face_path,
+    resolve_path,
+)
 from vfs.permissions import check_writable_composed
 from vfs.results import ErrorKind, Grants, ResultError, Rows, classified, refused
 from vfs.results.kinds import kind_family
@@ -711,7 +720,7 @@ async def open_mount_of(mount: Mount) -> OpenMount | None:
     except Exception as exc:
         msg = f"failed to inspect open postures on mount {label}: {exc}"
         raise RuntimeError(msg) from exc
-    postures = tuple(sorted((str(prefix.with_mount(mount.path)), level) for prefix, level in rows))
+    postures = tuple(sorted((str(rebase_face_path(prefix, mount.path)), level) for prefix, level in rows))
     return OpenMount(mount=label, postures=postures, unverified=None) if postures else None
 
 

@@ -14,7 +14,8 @@ from vfs import AsyncVirtualFileSystem, Entry, InMemoryStorage, Path
 from vfs import pairs as pairs_mod
 from vfs.authority import Authority, Principal
 from vfs.models import Change, EntryRow
-from vfs.results import ErrorKind, Rows, Severity, classified
+from vfs.models.entry import BodyMetrics
+from vfs.results import ErrorKind, ResultError, Rows, Severity, classified
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
@@ -264,10 +265,10 @@ async def test_cross_mount_copy_source_and_dest_gates() -> None:
     assert r_nc.errors[0].kind is ErrorKind.unsupported and r_nc.errors[0].path == Path("/nocopy")
     r_nr = await fs.copy("/noread/a.txt", "/src/a.txt", authority=ALICE)
     assert r_nr.errors[0].kind is ErrorKind.unsupported and r_nr.errors[0].path == Path("/noread")
-    r_trash = await fs.copy("/src/.vfs/trash/a.txt", "/ro/a.txt", authority=ALICE)
-    assert r_trash.errors[0].kind is ErrorKind.invalid and r_trash.errors[0].path == Path("/src/.vfs/trash/a.txt")
-    r_dst_vfs = await fs.copy("/src/a.txt", "/ro/.vfs/trash/a.txt", authority=ALICE)
-    assert r_dst_vfs.errors[0].kind is ErrorKind.invalid and r_dst_vfs.errors[0].path == Path("/ro/.vfs/trash/a.txt")
+    r_trash = await fs.copy("/trash/src/a.txt", "/ro/a.txt", authority=ALICE)
+    assert r_trash.errors[0].kind is ErrorKind.invalid and r_trash.errors[0].path == Path("/trash/src/a.txt")
+    r_dst_vfs = await fs.copy("/src/a.txt", "/trash/ro/a.txt", authority=ALICE)
+    assert r_dst_vfs.errors[0].kind is ErrorKind.invalid and r_dst_vfs.errors[0].path == Path("/trash/ro/a.txt")
     assert src_rec.calls == [] and dst_rec.calls == []
     await fs.close()
 
@@ -359,7 +360,7 @@ async def test_occupied_tombstoned_and_replace_across_mounts() -> None:
     over_tomb = await fs.copy("/src/a.txt", "/dst/gone.txt", authority=ALICE)
     assert over_tomb.success is True
     assert (await fs.read("/dst/gone.txt", authority=ALICE)).rows[0].content == "new-body"
-    assert (await fs.read("/dst/.vfs/trash/gone.txt", authority=SYSTEM)).rows[0].content == "trashed-body"
+    assert (await fs.read("/trash/dst/gone.txt", authority=SYSTEM)).rows[0].content == "trashed-body"
 
     # replace=True updates occupant in place keeping entry_id/owner, archiving old body as version,
     # even without transfer_replace trait on dst.
@@ -491,10 +492,69 @@ async def test_directory_source_duplicate_source_and_reserved_agents() -> None:
     assert len([c for c in src.log if c[0] == "read"]) == 2  # 1 sizing + 1 body read
     assert all(c[1]["paths"] == [Path("/f.txt")] for c in src.log if c[0] == "read")
 
-    # Reserved /.agents destination returns invalid cleanly (no raw ValidationError).
+    # /.agents is an ordinary path: copying onto /dst/.agents succeeds and reads back.
     ag = await fs.copy("/src/f.txt", "/dst/.agents", authority=ALICE)
-    assert ag.success is False and ag.errors[0].kind is ErrorKind.invalid
-    assert ag.errors[0].path == Path("/dst/.agents")
+    assert ag.success is True
+    assert (await fs.read("/dst/.agents", authority=ALICE)).one().content == "hi"
+    await fs.close()
+
+
+def test_dest_entry_converts_validation_error_into_invalid_at_global_dest() -> None:
+    """Mutant: drop the except arm of _dest_entry, and a raw ValidationError escapes on a bad dest entry."""
+    pair = pairs_mod.CrossPair(
+        src_full=Path("/src/f.txt"), src_rel=Path("/f.txt"), dest_full=Path("/dst"), dest_rel=Path("/")
+    )
+    err = pairs_mod._dest_entry(pair, {"content": "hi"}, BodyMetrics(size_bytes=2, lines=1, content_hash="0" * 64))
+    assert isinstance(err, ResultError)
+    assert (err.kind, err.path) == (ErrorKind.invalid, Path("/dst"))
+
+
+async def test_gate_cross_copy_refuses_a_destination_its_mount_reserves_in_the_face_words() -> None:
+    """Mutant: drop the destination check, and a pair a direct caller built under ``/.vfs`` reaches the write gate.
+
+    It calls the module function directly: a direct caller can reach this guard, while the router's own
+    mutation grammar and meta guard refuse such a destination before it.
+    """
+    fs, _src, _dst = await _two_mounts()
+    src_mount = fs._resolve_terminal(Path("/src/f.txt")).mount
+    dest_mount = fs._resolve_terminal(Path("/dst/x")).mount
+    for dest_rel, words in (
+        ("/.vfs/x", "Cannot mutate beneath the reserved tree '/.vfs'"),
+        ("/.vfs/trash/x", "Cannot write beneath '/trash': vfs serves what is there"),
+    ):
+        pair = pairs_mod.CrossPair(Path("/src/f.txt"), Path("/f.txt"), Path(f"/dst{dest_rel}"), Path(dest_rel))
+        err = pairs_mod.gate_cross_copy(src_mount, dest_mount, pair, [])
+        assert err is not None
+        assert (err.kind, err.path) == (ErrorKind.invalid, Path(f"/dst{dest_rel}"))
+        assert words in str(err.message)
+    await fs.close()
+
+
+async def test_cross_copy_refusal_answers_invalid_for_a_first_page_destination_no_file_can_take() -> None:
+    """Mutant: drop the blank entry's refusal arm, and a destination at a mount's root reaches the write judgement.
+
+    It calls the module function directly with a pair it builds: a direct caller can reach this guard, while
+    the router never sends such a pair, refusing a copy onto a mount's root as busy before any proof runs.
+    """
+    fs, _src, _dst = await _two_mounts()
+    assert (await fs.write(path="/src/f.txt", content="hi", authority=SYSTEM)).success
+    src_mount = fs._resolve_terminal(Path("/src/f.txt")).mount
+    dest_mount = fs._resolve_terminal(Path("/dst/x")).mount
+    pair = pairs_mod.CrossPair(Path("/src/f.txt"), Path("/f.txt"), Path("/dst"), Path("/"))
+    noted: list[str] = []
+    answer = await pairs_mod.cross_copy_refusal(
+        pairs_mod.CrossMountGroup(src_mount, dest_mount, [pair]),
+        fs._dispatch_entry,
+        SYSTEM,
+        replace=False,
+        src_vids={},
+        dest_vids={},
+        authority=SYSTEM,
+        note_mount=noted.append,
+    )
+    assert answer is not None and answer.success is False
+    assert [(e.kind, e.path) for e in answer.errors] == [(ErrorKind.invalid, Path("/dst"))]
+    assert noted == []
     await fs.close()
 
 

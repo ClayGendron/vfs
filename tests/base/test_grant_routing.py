@@ -188,8 +188,7 @@ def _granted(result: Grants) -> tuple[Grant, ...]:
     return rows
 
 
-async def test_a_posture_beneath_the_meta_root_lands_in_the_mount_that_holds_it(fs: AsyncVirtualFileSystem) -> None:
-    # The grant verbs are no mutation of a row, so the grammar that refuses writes beneath /.vfs never asks.
+async def test_a_posture_beneath_the_meta_root_is_refused_at_the_face(fs: AsyncVirtualFileSystem) -> None:
     root, child = fs._mounts[Path("/")].storage, fs._mounts[Path("/m")].storage
     assert isinstance(root, InMemoryStorage) and isinstance(child, InMemoryStorage)
     storages = {"root": root, "child": child}
@@ -200,7 +199,7 @@ async def test_a_posture_beneath_the_meta_root_lands_in_the_mount_that_holds_it(
         }
         return {name: {row.path_prefix for row in _granted(result)} - {"/"} for name, result in listed.items()}
 
-    assert (await fs.set_posture("/.vfs/bin", "list")).success is True
-    assert await stored() == {"root": {"/.vfs/bin"}, "child": set()}
-    assert (await fs.set_posture("/m/.vfs/bin", "list")).success is True
-    assert await stored() == {"root": {"/.vfs/bin"}, "child": {"/.vfs/bin"}}
+    for target in ("/.vfs/bin", "/m/.vfs/bin"):
+        refused = await fs.set_posture(target, "list")
+        assert refused.success is False and [e.kind for e in refused.errors] == [ErrorKind.invalid], target
+    assert await stored() == {"root": set(), "child": set()}

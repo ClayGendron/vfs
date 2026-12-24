@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import ast
+import asyncio
+import contextlib
+import io
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 from uuid import UUID
@@ -9,9 +13,12 @@ from uuid import UUID
 from sqlalchemy import BigInteger, Boolean, Column, DateTime, Integer, String, Table, Text, bindparam, text
 from ulid import ULID
 
+from vfs import AsyncVirtualFileSystem, VirtualFileSystem
 from vfs.models.rows import BytewiseString, ULIDKey
 
 if TYPE_CHECKING:
+    from types import CodeType
+
     from sqlalchemy.ext.asyncio import AsyncConnection
     from sqlalchemy.types import TypeEngine
 
@@ -417,20 +424,45 @@ async def run_page(
     return said
 
 
-def run_python_fences(page: str) -> list[str]:
-    """Execute every non-skipped ``python`` fence on *page* in one shared namespace."""
+def run_python_fences(page: str, given: Mapping[str, Any] | None = None) -> list[str]:
+    """Execute every non-skipped ``python`` fence on *page* in one namespace, as the cells of one notebook.
+
+    A fence may await at its top level. What a fence prints is held to the ``text`` fence
+    that comes next. *given* holds the names the page leaves to its reader. Every file
+    system the fences made is closed at the end.
+    """
     said: list[str] = []
-    namespace: dict[str, Any] = {}
-    for fence in fences(page):
-        if fence.language != "python" or fence.skipped:
-            continue
-        wide = [line for line in fence.body.splitlines() if len(line) > CODE_WIDTH]
-        if wide:
-            said.append(f"{fence.heading}: python line of {len(wide[0])} characters exceeds {CODE_WIDTH}")
-        try:
-            exec(compile(fence.body, f"<{fence.heading}>", "exec"), namespace)
-        except Exception as failure:
-            said.append(f"{fence.heading}: python fence raised {type(failure).__name__}: {failure}")
+    namespace: dict[str, Any] = dict(given or {})
+    opened: dict[int, AsyncVirtualFileSystem | VirtualFileSystem] = {}
+    blocks = fences(page)
+    with asyncio.Runner() as runner:
+        for index, fence in enumerate(blocks):
+            if fence.language != "python" or fence.skipped:
+                continue
+            wide = [line for line in fence.body.splitlines() if len(line) > CODE_WIDTH]
+            if wide:
+                said.append(f"{fence.heading}: python line of {len(wide[0])} characters exceeds {CODE_WIDTH}")
+            printed = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(printed):
+                    awaited = eval(_compiled(fence), namespace)
+                    if asyncio.iscoroutine(awaited):
+                        runner.run(awaited)
+            except Exception as failure:
+                said.append(f"{fence.heading}: python fence raised {type(failure).__name__}: {failure}")
+            after = blocks[index + 1] if index + 1 < len(blocks) else None
+            stated = "print(" in fence.body and after is not None and after.language == "text"
+            if after is not None and stated and printed.getvalue().rstrip("\n") != after.body:
+                said.append(f"{fence.heading}: printed {printed.getvalue()!r} where the page states {after.body!r}")
+            made = (
+                value for value in namespace.values() if isinstance(value, AsyncVirtualFileSystem | VirtualFileSystem)
+            )
+            opened.update((id(value), value) for value in made)
+        for made in opened.values():
+            if isinstance(made, AsyncVirtualFileSystem):
+                runner.run(made.close())
+            else:
+                made.close()
     return said
 
 
@@ -458,6 +490,12 @@ def _fence_close(line: str, marker: str, width: int) -> bool:
     """Return True when *line* closes a fence opened with *marker* of length *width*."""
     stripped = line.strip()
     return len(stripped) >= width and set(stripped) == {marker}
+
+
+def _compiled(fence: Fence) -> CodeType:
+    """The code of a ``python`` *fence*, which may await at its top level and inherits no import of this module."""
+    flags = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
+    return compile(fence.body, f"<{fence.heading}>", "exec", flags=flags, dont_inherit=True)
 
 
 def _cell(value: object) -> str:

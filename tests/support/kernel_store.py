@@ -34,7 +34,7 @@ from vfs.kernel_store import BehindKind
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 
-    from vfs import RecordPlace
+    from vfs import DatabaseStorage, RecordPlace
     from vfs.kernel_store import KernelStore, Transaction
 
 PROBE_TABLE: Final = "vfs_kernel_probe"
@@ -221,9 +221,9 @@ def begins(sent: list[Sent]) -> list[str]:
 
 
 class Connections:
-    """The connections a store's engine opens from now on, and how many of them are still open."""
+    """The connections a store's engine opens from now on, a storage's too, and how many of them are still open."""
 
-    def __init__(self, store: KernelStore) -> None:
+    def __init__(self, store: KernelStore | DatabaseStorage) -> None:
         self.opened: list[object] = []
         self.closed = 0
         engine = store.engine.sync_engine

@@ -463,8 +463,8 @@ async def test_replace_flag_changes_replay_fingerprint_and_refuses_mismatch(op: 
 
 # The methods whose path and paths are one argument to the fingerprint, and what no fingerprint names.
 _TARGETED = {"edit", "delete", "restore"}
-# ``filing`` says whose record the change joins, not what the call asks for.
-_NOT_FINGERPRINTED = {"self", "authority", "request_key", "filing"}
+# ``filing`` says whose record the change joins and ``held`` what its caller may name, not what the call asks for.
+_NOT_FINGERPRINTED = {"self", "authority", "request_key", "filing", "held"}
 
 _KEYED_CALLS: dict[str, Callable[[DatabaseStorage], Awaitable[KeyedAnswer]]] = {
     "write": lambda s: s.write(entries=[_file("/n.txt", "n")], request_key="w", authority=ALICE),
@@ -514,6 +514,28 @@ async def test_every_keyed_method_fingerprints_every_argument(monkeypatch: pytes
         if op in _TARGETED:
             parameters = (parameters - {"path", "paths"}) | {"targets"}
         assert seen[op] == parameters, op
+
+
+async def test_a_keyed_edge_call_replays_whatever_ends_its_caller_holds_now() -> None:
+    """Breaks if the ends a caller was proven to hold, a fact of its rights, joined a keyed call's fingerprint."""
+    storage = InMemoryStorage()
+    seam = Path("/.vfs/bin/wc")
+    edge = Edge(source=Path("/a.txt"), target=seam, edge_type="x")
+    try:
+        anchored = await storage.write(entries=[_file("/a.txt", "a"), _file(seam, "")], parents=True)
+        assert anchored.success, anchored.errors
+        assert (await storage.set_posture(path=Path("/.vfs"), posture="none")).success
+        unheld = await storage.mkedge(edges=[edge], request_key="n", authority=ALICE)
+        assert [error.kind for error in unheld.errors] == [ErrorKind.not_found]
+        assert (await storage.grant(path=seam, principal="alice", level="read")).success
+        first = await storage.mkedge(edges=[edge], request_key="k", authority=ALICE)
+        assert first.success, first.errors
+        assert (await storage.revoke(path=seam, principal="alice")).success
+        again = await storage.mkedge(edges=[edge], request_key="k", authority=ALICE)
+        assert again.success, again.errors
+        assert [(row.path, row.status) for row in again.rows] == [(row.path, row.status) for row in first.rows]
+    finally:
+        await storage.close()
 
 
 def test_a_fingerprint_spells_an_int_apart_and_refuses_an_argument_it_cannot_spell() -> None:
@@ -939,11 +961,15 @@ _RULES = {
     ("Run", "exit_code"): "integer",
     ("Run", "statuses"): "integer list list",
     ("Run", "fuel_used"): "integer",
-    ("Run", "saved"): "SavedStream list",
+    ("Run", "saved"): "SavedStream | SavedBlock list",
     ("SavedStream", "stream"): "text",
     ("SavedStream", "path"): "text",
     ("SavedStream", "characters_removed"): "integer",
     ("SavedStream", "rows_remaining"): "integer",
+    ("SavedBlock", "index"): "integer",
+    ("SavedBlock", "media_type"): "text",
+    ("SavedBlock", "bytes"): "integer",
+    ("SavedBlock", "path"): "text",
     ("Run", "(extras)"): "free-form",
     ("ResultError", "kind"): "text",
     ("ResultError", "message"): "text",

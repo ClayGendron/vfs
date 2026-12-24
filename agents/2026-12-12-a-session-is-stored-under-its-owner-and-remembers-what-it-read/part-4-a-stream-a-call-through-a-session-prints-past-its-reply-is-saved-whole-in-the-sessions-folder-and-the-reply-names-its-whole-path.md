@@ -70,6 +70,7 @@ At the reference deployment that is at most 600 to 1,200 lines a day, each of wh
 - **The kernel cuts and saves only at the outermost call.** A `cli` or an `exec` made while a line runs, which `decisions.current_context().via` shows, is part of that line's output and is neither cut nor saved by itself; the line's own reply is. `vfs.shell.run_line`, called directly, cuts and saves nothing.
 - **A call with no session is not cut by the kernel.** Its reply holds everything, as today, and it is cut only where a caller draws it with a budget (decision 10).
 - **A root storage that keeps no folders** gives a handle no folder (part 3, decision 5), so its calls are calls with no session here.
+- **Amended 2026-12-15 (MCP part 12, decision 22):** a binary block returned by a connected MCP server's tool is saved in the session's folder as a file of its own kind even when the reply was not cut and at an inner call inside a shell line.
 
 Reason: the rulings. A file is written only for a reply that was cut, and a reply through a session is cut by the kernel because only the kernel can write the file before the reply names it.
 
@@ -234,11 +235,17 @@ class SavedStream(BaseModel, frozen=True):      # vfs.results.execution, exporte
     characters_removed: int                      # N of the stream's marker
     rows_remaining: int                          # R of the stream's marker
 
+class SavedBlock(BaseModel, frozen=True):       # added 2026-12-15 (MCP part 12, decision 22)
+    index: int
+    media_type: str
+    bytes: int
+    path: str                                    # the whole path, unquoted
+
 class Run(Outcome):
-    saved: tuple[SavedStream, ...] = ()
+    saved: tuple[SavedStream | SavedBlock, ...] = ()
 ```
 
-- **Empty** for every reply but one the kernel cut and saved; in the order standard output, standard error.
+- **Empty** for every reply but one the kernel cut and saved or one with saved binary blocks from a connected server's tool; cut streams come first (standard output, standard error), followed by saved blocks in order.
 - **A storage cannot set it.** The kernel's `exec` sets `saved` to `()` on the `Run` that `run_of` returns, before `_with_saved_output`, and `"saved"` does not join `_OWN_FIELDS` (`src/vfs/results/execution.py:47`). So a mounted storage cannot name a path in the caller's folder as a file the kernel wrote.
 - **`stdout` and `stderr`** keep their meaning for every call with no session. Their docstrings gain: through a session, when the stream passed its share of the reply, its head and one marker line, and the whole is the file `saved` names.
 - **The payload** carries `saved` as a list of objects, and `from_payload` reads it back. The served projection rebuilds the `Run` it shows from its fitted streams (`src/vfs/mcp/reply.py:310-317`) and carries no `saved` until the served-request spec gives a served call a session.
@@ -259,9 +266,9 @@ Reason: a saved file is named in a reply the host keeps in its transcript, and a
 **Decided 2026-12-06** (the `exec` spec's ruling 14): the blocks a tool call returns follow the rule for a line's clipped output.
 
 - A tool call is an `exec`, and its answer reaches the caller as a `Run` (`src/vfs/base.py:2395`). What its storage puts in that `Run`'s streams is cut and saved by decisions 2 to 12, with no rule of its own.
-- No block is saved as a file of its own kind. How a block that is no text reaches a `Run`, as a line of a stream or not at all, is the spec of the MCP directory's, which is not built.
+- **Amended 2026-12-15 (MCP part 12, decision 22, ruling 1 of Choices to confirm):** a binary block returned by a connected MCP server's tool (image, audio, or binary embedded resource) is saved as a file of its own kind under `<folder>/output/<stem>.<index>.<ext>` by one ordinary `write` with `if_absent=True` and `parents=True`, even when no reply stream was cut and at an inner call inside a shell line, and named in `Run.saved` as a `SavedBlock`. Without a session folder, nothing is written and one line names the unkept block.
 
-Reason: the ruling asks for one rule and no second place. A `Run` is the one shape every program's answer takes here, and the save reads nothing else.
+Reason: the ruling asks for one rule and no second place. A `Run` is the one shape every program's answer takes here, and the save reads nothing else; binary blocks from connected servers share the same session folder and `Run.saved` channel.
 
 ### 15. What a saved file could leak, to whom, and the test that shows it cannot
 

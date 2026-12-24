@@ -29,6 +29,7 @@ PATH_STATEMENT_SIDES: dict[str, dict[str, tuple[str, ...]]] = {
     "acceptance.py": {"_fetch_entry": ("live",), "_lock_entry": ("live",)},
     "authorized.py": {"_least_inside": ("live",)},
     "edges.py": {"_endpoint_rows": ("live", "live")},
+    "homes.py": {"_home_stands": ("live",)},
     "labels.py": {"relabel_spans": ("both",)},
     "links.py": {"_resolve_candidates": ("live",)},
     "modes.py": {"_lock": ("live",)},
@@ -38,6 +39,7 @@ PATH_STATEMENT_SIDES: dict[str, dict[str, tuple[str, ...]]] = {
     "serialized.py": {"point_row": ("live",)},
     "session_changes.py": {"_in_front": ("deleted",), "_live_at": ("live",)},
     "session_folders.py": {"claim_folder": ("live",)},
+    "tool_entries.py": {"mark_tools": ("live",)},
     "writes.py": {
         "_lock_live_path": ("live",),
         "_occupant_query": ("live",),

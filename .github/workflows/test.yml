@@ -51,9 +51,9 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    # A backstop for a hang outside any test: a run takes 20 to 24 minutes, and about 30 on the
-    # leg that measures coverage, so a limit of 30 cut a healthy run.
-    timeout-minutes: 45
+    # A backstop for a hang outside any test: a run takes 29 to 37 minutes, and about 48 on the
+    # leg that measures coverage across 15,696 tests, so a limit of 45 cut a healthy run at 97%.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

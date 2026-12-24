@@ -36,11 +36,11 @@ def test_a_turn_and_a_page_are_frozen_values() -> None:
 
 
 def test_a_shell_state_is_encoded_with_sorted_keys_and_decodes_to_itself() -> None:
-    state = ShellState("/notes", (("HOME", "/"), ("LC_ALL", "C.UTF-8"), ("PATH", "/usr/bin:/bin"), ("TZ", "UTC")))
+    state = ShellState("/notes", (("HOME", "/"), ("LC_ALL", "C.UTF-8"), ("PATH", "/bin"), ("TZ", "UTC")))
 
     text = encode_shell_state(state)
 
-    assert text == '{"cwd":"/notes","env":{"HOME":"/","LC_ALL":"C.UTF-8","PATH":"/usr/bin:/bin","TZ":"UTC"}}'
+    assert text == '{"cwd":"/notes","env":{"HOME":"/","LC_ALL":"C.UTF-8","PATH":"/bin","TZ":"UTC"}}'
     assert decode_shell_state(text) == state
     wide = ShellState("/café/会話", (("K", "naïve \U0001f600"),))
     assert encode_shell_state(wide) == '{"cwd":"/café/会話","env":{"K":"naïve \U0001f600"}}'

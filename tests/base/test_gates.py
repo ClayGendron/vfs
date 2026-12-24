@@ -143,21 +143,21 @@ def test_raise_if_failed_passes_warnings_and_info_through() -> None:
 
 async def test_default_capabilities_derive_from_the_backend() -> None:
     # The default set is computed from what the backend implements — it
-    # cannot drift from reality.
+    # cannot drift from reality. Serving read also enables kernel exec of stored scripts.
     read_only = AsyncVirtualFileSystem(storage=ReadFamilyStorage())
-    assert read_only.capabilities() == frozenset({"read", "stat", "ls", "tree"})
+    assert read_only.capabilities() == frozenset({"read", "stat", "ls", "tree", "exec"})
     full = AsyncVirtualFileSystem(storage=RecorderStorage())
     assert full.capabilities() == ALL_OPS
 
 
 async def test_capabilities_union_across_mounts() -> None:
     # The router's capabilities() is the union of every entry's declared
-    # snapshot, self included.
+    # snapshot, self included, plus exec whenever any mount serves read without masking exec.
     # The root declares mkdir: a mount is a write at its mount point.
     root = AsyncVirtualFileSystem(storage=BindableStorage(caps=frozenset({"read", "stat", "ls", "tree", "mkdir"})))
-    assert root.capabilities() == frozenset({"read", "stat", "ls", "tree", "mkdir"})
+    assert root.capabilities() == frozenset({"read", "stat", "ls", "tree", "mkdir", "exec"})
     await root.add_mount(BindableStorage(caps=frozenset({"search"})), "/m")
-    assert root.capabilities() == frozenset({"read", "stat", "ls", "tree", "mkdir", "search"})
+    assert root.capabilities() == frozenset({"read", "stat", "ls", "tree", "mkdir", "search", "exec"})
 
 
 async def test_capability_snapshot_is_pinned_at_mount_time_not_live() -> None:
@@ -165,9 +165,9 @@ async def test_capability_snapshot_is_pinned_at_mount_time_not_live() -> None:
     # backend that later "declares" more never widens what the table sees.
     backend = BindableStorage(caps=frozenset({"read"}))
     root = AsyncVirtualFileSystem(storage=backend)
-    assert root.capabilities() == frozenset({"read"})
+    assert root.capabilities() == frozenset({"read", "exec"})
     backend._caps = frozenset({"read", "write"})  # the live backend's own set changes
-    assert root.capabilities() == frozenset({"read"})  # the router's snapshot does not
+    assert root.capabilities() == frozenset({"read", "exec"})  # the router's snapshot does not
 
 
 # ----------------------------------------------------------------------
@@ -176,13 +176,19 @@ async def test_capability_snapshot_is_pinned_at_mount_time_not_live() -> None:
 
 
 async def test_exec_on_default_root_is_unsupported() -> None:
-    # The default backend (InMemoryStorage) never declares exec — every path
-    # answers unsupported at the gate, not not_found: the root entry always
-    # resolves, it just cannot execute anything.
+    # A root that serves read runs stored scripts (so a missing path answers not_found, 127),
+    # while masking exec answers unsupported (126) at the gate.
     root = AsyncVirtualFileSystem()
     r = await root.exec("/nope/tool")
     assert r.success is False
-    assert r.errors[0].kind is ErrorKind.unsupported
+    assert r.errors[0].kind is ErrorKind.not_found
+    assert r.exit_code == 127
+
+    masked = AsyncVirtualFileSystem(deny_ops={"exec"})
+    rm = await masked.exec("/nope/tool")
+    assert rm.success is False
+    assert rm.errors[0].kind is ErrorKind.unsupported
+    assert rm.exit_code == 126
 
 
 async def test_exec_routes_to_child_and_rebases() -> None:
@@ -200,7 +206,7 @@ async def test_exec_routes_to_child_and_rebases() -> None:
 
 async def test_capabilities_gate_blocks_unsupported_op() -> None:
     root = AsyncVirtualFileSystem()
-    catalog = RunnerStorage(caps=frozenset({"read"}))
+    catalog = RunnerStorage(caps=frozenset({"stat"}))
     await root.add_mount(catalog, "/nonvfs")
     blocked = await root.exec("/nonvfs/clone-repo")
     assert blocked.success is False
@@ -264,7 +270,8 @@ async def test_a_dot_dot_mutation_into_a_read_only_sibling_is_refused_at_the_sib
     fs, mine, course = await _mine_and_read_only_course()
     result = await _mutate(fs, op, "/mine/../course")
     assert result.success is False
-    assert [(e.kind, e.path.startswith("/course/")) for e in result.errors] == [(ErrorKind.read_only, True)]
+    sibling = "/trash/course/" if op == "destroy" else "/course/"
+    assert [(e.kind, e.path.startswith(sibling)) for e in result.errors] == [(ErrorKind.read_only, True)]
     assert (mine.calls, course.calls) == ([], [])
 
 
@@ -403,7 +410,7 @@ async def test_root_and_reserved_targets_rejected(op: str, target: str) -> None:
 
 
 META_TARGETS = ("/.vfs/bin/x", "/.vfs/sessions/x", "/.vfs/other", "/m/.vfs/bin/x")
-BENEATH = "Cannot mutate beneath the reserved tree '/.vfs'"
+META_INTERNAL = "the meta root '/.vfs' is internal to each storage and is not addressed at a face"
 
 
 def _attempts(fs: AsyncVirtualFileSystem, target: str) -> dict[str, Any]:
@@ -475,12 +482,12 @@ async def test_a_trash_path_whose_row_lies_beneath_the_meta_root_is_not_restored
     seeded = await store.write(entries=[Entry(path=stored, content="legacy")], parents=True, authority=system)
     assert seeded.success is True
     assert (await store.delete(path=stored, authority=system)).success is True
-    sent = f"{prefix}/.vfs/trash/.vfs/bin/x"
+    sent = f"/trash{prefix}/.vfs/bin/x"
     statements = recorded(store)
     for authority in (system, BOB):
         result = await fs.restore(sent, authority=authority)
         assert [(e.kind, e.path) for e in result.errors] == [(ErrorKind.invalid, Path(sent))]
-        assert BENEATH in result.errors[0].message
+        assert META_INTERNAL in result.errors[0].message
     assert statements == []
     assert [e.kind for e in (await store.stat(path=stored, authority=system)).errors] == [ErrorKind.not_found]
 
@@ -489,13 +496,24 @@ async def test_a_grammar_refusal_names_the_path_it_refused() -> None:
     fs = RecorderFS()
     for sent, reason in (
         ("/", "Cannot mutate root path"),
-        ("/.vfs", "Cannot mutate reserved metadata root '/.vfs'"),
-        ("/.vfs/trash/x", "Cannot mutate the trash view beneath '/.vfs/trash'"),
-        ("/.vfs/bin/x", BENEATH),
-        ("/.vfs/bin/../bin/x", BENEATH),
+        ("/trash/x", "Cannot write beneath '/trash': vfs serves what is there"),
     ):
         error = (await fs.write(path=sent, content="x")).errors[0]
         assert (error.kind, error.path, error.data) == (ErrorKind.invalid, Path(sent), {"raw": sent}), sent
+        assert reason in error.message
+    # /bin is no view: a root that keeps no tool entries refuses a write there by the kernel, at the resolved path.
+    for sent in ("/bin/x", "/bin/../bin/x"):
+        error = (await fs.write(path=sent, content="x")).errors[0]
+        assert (error.kind, error.path) == (ErrorKind.invalid, Path("/bin/x")), sent
+        assert "no tool is kept by this file system's root storage" in error.message
+    for sent, reason in (
+        ("/.vfs", META_INTERNAL),
+        ("/.vfs/trash/x", "the trash of every mount is at /trash; `/.vfs/trash/x` is `/trash/x`"),
+        ("/.vfs/bin/x", META_INTERNAL),
+        ("/.vfs/bin/../bin/x", META_INTERNAL),
+    ):
+        error = (await fs.write(path=sent, content="x")).errors[0]
+        assert (error.kind, error.path) == (ErrorKind.invalid, Path(sent)), sent
         assert reason in error.message
     unresolved = (await fs.write(path="/a\x00b", content="x")).errors[0]
     assert (unresolved.kind, unresolved.path, unresolved.data) == (ErrorKind.invalid, None, {"raw": "/a\x00b"})
@@ -511,20 +529,23 @@ async def test_the_meta_root_refusal_is_the_same_for_every_caller() -> None:
     for authority in (Authority.system(), BOB, Authority.anonymous()):
         error = (await fs.write(path="/.vfs/q.txt", content="x", authority=authority)).errors[0]
         answers.add((error.kind, error.path, error.message))
-    assert answers == {(ErrorKind.invalid, Path("/.vfs/q.txt"), f"Invalid: {BENEATH}")}
+    assert answers == {(ErrorKind.invalid, Path("/.vfs/q.txt"), f"Invalid: {META_INTERNAL}")}
     assert statements == []
 
 
-async def test_exec_beneath_the_meta_root_is_not_judged_by_the_grammar() -> None:
+async def test_exec_beneath_the_meta_root_is_refused_at_the_face() -> None:
     root = AsyncVirtualFileSystem()
     for path in ("/.vfs/bin/paint", "/.vfs", "/.vfs/trash/x"):
         result = await root.exec(path)
-        assert [e.kind for e in result.errors] == [ErrorKind.unsupported], path
+        assert [e.kind for e in result.errors] == [ErrorKind.invalid], path
     catalog = RunnerStorage()
     await root.add_mount(catalog, "/legacy")
-    assert (await root.exec("/legacy/.vfs/bin/paint")).success is True
+    refused = await root.exec("/legacy/.vfs/bin/paint")
+    assert [e.kind for e in refused.errors] == [ErrorKind.invalid]
+    assert catalog.calls == []
+    assert (await root.exec("/legacy/bin/paint")).success is True
     handed = {"args": (), "arguments": None, "stdin": None, "cwd": "/", "env": None}
-    assert catalog.calls == [("exec", {"path": "/.vfs/bin/paint", **handed})]
+    assert catalog.calls == [("exec", {"path": "/bin/paint", **handed})]
 
 
 # ----------------------------------------------------------------------
@@ -729,11 +750,11 @@ async def test_a_batch_delete_honours_a_read_rule_beneath() -> None:
 async def test_a_trash_view_destroy_keeps_the_point_gate() -> None:
     for rule in ("/trash", "/trash/x", "/proj/locked"):
         fs, _ = await _ruled_faces(rule)
-        destroyed = await fs.destroy("/.vfs/trash", authority=BOB)
+        destroyed = await fs.destroy("/trash", authority=BOB)
         assert destroyed.success is True, rule
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     await fs.add_mount(InMemoryStorage(), "/m", permissions=read_write(read=["/trash/x"]))
-    assert (await fs.destroy("/m/.vfs/trash", authority=BOB)).success is True
+    assert (await fs.destroy("/trash/m", authority=BOB)).success is True
 
 
 class _CountedRestores(InMemoryStorage):
@@ -763,13 +784,13 @@ async def test_a_trash_path_is_gated_as_the_stored_path() -> None:
             fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
             await fs.add_mount(store, "/m", permissions=read_write(read=["/ro"]))
         prefix = "" if mount == "/" else mount
-        for target in (f"{prefix}/ro/f.txt", f"{prefix}/.vfs/trash/ro/f.txt"):
+        for target in (f"{prefix}/ro/f.txt", f"/trash{prefix}/ro/f.txt"):
             refused = await fs.restore(target, authority=BOB)
             assert refused.errors[0].kind == ErrorKind.read_only, (mount, target, refused)
-        destroyed = await fs.destroy(f"{prefix}/.vfs/trash/ro/f.txt", authority=BOB)
+        destroyed = await fs.destroy(f"/trash{prefix}/ro/f.txt", authority=BOB)
         assert destroyed.errors[0].kind == ErrorKind.read_only, (mount, destroyed)
         assert _CountedRestores.restores == 0, mount
-        read = await fs.read(f"{prefix}/.vfs/trash/ro/f.txt", authority=BOB)
+        read = await fs.read(f"/trash{prefix}/ro/f.txt", authority=BOB)
         assert read.one().content == "body", mount
 
 
@@ -925,7 +946,7 @@ async def test_accept_body_gates_and_mount_rebasing_across_faces() -> None:
         assert r_res.success is False and r_res.errors[0].kind is ErrorKind.read_only
 
         # Root, reserved, and trash paths -> invalid.
-        for bad_path in ("/", "/.vfs", "/.vfs/trash", "/.vfs/trash/f.txt"):
+        for bad_path in ("/", "/.vfs", "/trash", "/trash/f.txt", "/.vfs/trash", "/.vfs/trash/f.txt"):
             b_res = await fs.accept_body(bad_path, authority=system)
             assert b_res.success is False and b_res.errors[0].kind is ErrorKind.invalid, bad_path
 
@@ -1069,9 +1090,9 @@ async def test_deny_ops_mkdir_blocks_write_restore_and_directory_copy() -> None:
         await fs.write(path="/newdir/f.txt", content="x", parents=True),
         await fs.write(entries=[Entry(path=Path("/newdir"), kind="directory")]),
         await fs.write(entries=[Entry(path=Path("/newdir/f.txt"), content="x")], parents=True),
-        await fs.restore("/.vfs/trash/gone/f.txt", parents=True),
-        await fs.restore(paths=["/.vfs/trash/gone/f.txt"], parents=True),
-        await fs.restore("/.vfs/trash/existing.txt", to="/newdir/restored.txt", parents=True),
+        await fs.restore("/trash/gone/f.txt", parents=True),
+        await fs.restore(paths=["/trash/gone/f.txt"], parents=True),
+        await fs.restore("/trash/existing.txt", to="/newdir/restored.txt", parents=True),
         await fs.copy("/dir", "/dir_copy"),
         await fs.copy(copies=[TwoPathOperation(src="/dir/item.txt", dest="/item_copy.txt"), ("/dir", "/dir_copy")]),
     ]
@@ -1083,7 +1104,7 @@ async def test_deny_ops_mkdir_blocks_write_restore_and_directory_copy() -> None:
     # Plain file writes, file copies, and non-parent restores remain allowed without mkdir.
     assert (await fs.write(path="/plain.txt", content="ok", parents=False)).success is True
     assert (await fs.copy("/plain.txt", "/plain_copy.txt")).success is True
-    assert (await fs.restore("/.vfs/trash/existing.txt", parents=False)).success is True
+    assert (await fs.restore("/trash/existing.txt", parents=False)).success is True
 
     # Fail closed on copy when mkdir is absent and stat either fails or is undeclared: copy is never dispatched.
     class _BrokenStatCopy(RecorderStorage):

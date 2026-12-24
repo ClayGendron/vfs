@@ -12,7 +12,7 @@ import pytest
 
 from tests.support.server_schemas import server_storage
 from tests.support.statements import recorded
-from vfs import AsyncVirtualFileSystem, SQLiteStorage
+from vfs import AsyncVirtualFileSystem, Decision, ReadStep, SQLiteStorage, policy
 from vfs.authority import Authority, Principal
 from vfs.models.entry import Entry
 from vfs.shell import host as host_module
@@ -83,6 +83,7 @@ async def test_chmod_lands_on_each_engine(engine: str, tmp_path: Path) -> None:
     async with _engine(engine, tmp_path) as fs:
         assert (await fs.mkdir("/w", authority=SYSTEM)).success
         assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
         assert (await fs.grant("/w", "ada", "read_write", authority=SYSTEM)).success
         result = await fs.cli("cd /w; printf 'echo hi\\n' > s.sh; chmod +x s.sh; test -x s.sh && ls -F", authority=ADA)
         assert (result.stdout, result.stderr) == ("s.sh*\n", "")
@@ -96,6 +97,7 @@ async def test_each_effect_lands_on_the_engine(engine: str, tmp_path: Path) -> N
         assert (await fs.mkdir("/ro", authority=SYSTEM)).success
         assert (await fs.mkdir("/w", authority=SYSTEM)).success
         assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
         assert (await fs.grant("/w", "ada", "read_write", authority=SYSTEM)).success
         assert (await fs.grant("/ro", "ada", "read", authority=SYSTEM)).success
         line = (
@@ -193,3 +195,58 @@ async def test_a_listing_pages_in_the_order_ls_prints(
         result = await fs.cli("ls /d | head -3", authority=ADA)
         assert result.stdout == "".join(f"{name}\n" for name in [n for n in want if not n.startswith(".")][:3])
         assert len(calls) == 1
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+async def test_install_and_lookup_obey_the_callers_rights(engine: str, tmp_path: Path) -> None:
+    """Write refused below add, script blocked until chmod +x by owner, and revoke mid-line takes effect immediately."""
+    async with _engine(engine, tmp_path) as fs:
+        assert (await fs.mkdir("/ro", authority=SYSTEM)).success
+        assert (await fs.mkdir("/w", authority=SYSTEM)).success
+        assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
+        assert (await fs.grant("/ro", "ada", "read", authority=SYSTEM)).success
+        assert (await fs.grant("/w", "ada", "add", authority=SYSTEM)).success
+
+        # Write refused below add.
+        r_ro = await fs.cli("printf 'echo hi\\n' > /ro/s.sh", authority=ADA)
+        assert r_ro.exit_code != 0
+
+        # Owner creates script in /w (at add), cannot run without bit (126), sets bit as owner, then runs it.
+        r_install = await fs.cli("printf 'echo ran-ok\\n' > /w/s.sh; PATH=/w s.sh", authority=ADA)
+        assert r_install.exit_code == 126
+        assert "Permission denied" in r_install.stderr
+
+        r_run = await fs.cli("chmod +x /w/s.sh && PATH=/w s.sh", authority=ADA)
+        assert (r_run.success, r_run.exit_code, r_run.stdout) == (True, 0, "ran-ok\n")
+
+        # Revoke between two commands of one line: first ping succeeds, revokes bob's grant, second ping fails 127.
+        bob = Authority.of(Principal("bob"))
+        assert (await fs.mkdir("/shared", authority=SYSTEM)).success
+        assert (await fs.write(path="/shared/marker", content="go\n", authority=SYSTEM)).success
+        assert (await fs.write(path="/shared/after", content="", authority=SYSTEM)).success
+        assert (
+            await fs.write(
+                path="/shared/ping",
+                content="#!/bin/bash\ncat /shared/marker\ncat /shared/after 2>/dev/null || true\n",
+                executable=True,
+                authority=SYSTEM,
+            )
+        ).success
+        assert (await fs.grant("/shared", "bob", "read", authority=SYSTEM)).success
+
+        revoked = False
+
+        @policy
+        async def revoke_during_first(step: ReadStep) -> Decision:
+            nonlocal revoked
+            if not revoked and any(str(p) == "/shared/after" for p in (step.paths or (step.path,))):
+                revoked = True
+                assert (await fs.revoke("/shared", "bob", authority=SYSTEM)).success
+            return Decision.allow()
+
+        fs.add_policy(revoke_during_first)
+        r_two = await fs.cli("PATH=/shared; ping; echo first=$?; ping; echo second=$?", authority=bob)
+        assert revoked is True
+        assert r_two.stdout == "go\nfirst=0\nsecond=127\n"
+        assert "command not found" in r_two.stderr

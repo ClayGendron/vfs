@@ -58,7 +58,8 @@ def test_what_joins_rankings_carries_neither_field() -> None:
 async def test_a_merge_of_two_mounts_reads_legs_and_statistics_from_fields() -> None:
     """Breaks if the router's merge reads or writes how a ranking was made anywhere but the two fields."""
     root, mounted = InMemoryStorage(), InMemoryStorage()
-    fs = AsyncVirtualFileSystem(storage=root)
+    # The merge's answerers are pinned; a manual's vector would add /bin to them at a later search.
+    fs = AsyncVirtualFileSystem(storage=root, tool_vectors=False)
     await fs.add_mount(mounted, "/m", parents=True)
     assert (await fs.write(path="/a.md", content="alpha beta\n")).success
     assert (await fs.write(path="/m/b.md", content="alpha gamma\n")).success

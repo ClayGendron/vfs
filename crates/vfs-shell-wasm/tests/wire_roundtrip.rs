@@ -104,6 +104,7 @@ fn every_request_reads_back_as_itself() {
             data: b"chunk\n".to_vec(),
             eof: true,
         },
+        Request::Drop { program: key(4) },
     ];
     for (ordinal, request) in requests.into_iter().enumerate() {
         let key = key(u32::try_from(ordinal).unwrap());
@@ -553,4 +554,117 @@ fn a_done_steps_end_state_reads_back_as_itself_and_no_other_status_carries_one()
     assert_eq!(wire::decode_step(&running).unwrap().end, None);
     let plain = wire::encode_step(&step_with(Status::Done(0), None), 0);
     assert_eq!(wire::decode_step(&plain).unwrap().end, None);
+}
+
+#[test]
+fn lookup_and_execute_round_trip() {
+    use shell::machine::LookupEntry;
+
+    let requests = vec![
+        Request::Lookup {
+            candidates: vec!["/work/s.sh".to_owned(), "/bin/s.sh".to_owned()],
+            command: Some("s.sh".to_owned()),
+        },
+        Request::Lookup {
+            candidates: vec!["/work/a \"b\"".to_owned()],
+            command: None,
+        },
+        Request::Execute {
+            path: "/work/s.sh".to_owned(),
+            args: vec!["one two".to_owned(), String::new()],
+            cwd: "/work".to_owned(),
+            piped: true,
+            env: vec![
+                ("PATH".to_owned(), "/bin".to_owned()),
+                ("A".to_owned(), "1\"2".to_owned()),
+            ],
+            interpreter: false,
+            arg0: None,
+            timeout_ms: None,
+        },
+        Request::Execute {
+            path: "/work/s.sh".to_owned(),
+            args: vec!["arg1".to_owned()],
+            cwd: "/work".to_owned(),
+            piped: false,
+            env: vec![],
+            interpreter: true,
+            arg0: Some("./s.sh".to_owned()),
+            timeout_ms: Some(5_000),
+        },
+        Request::Feed {
+            program: key(2),
+            data: b"hello\x00world".to_vec(),
+            eof: false,
+        },
+    ];
+    for (ordinal, request) in requests.into_iter().enumerate() {
+        let k = key(u32::try_from(ordinal).unwrap());
+        let text = wire::encode_request(&k, &request);
+        let parsed = wire::parse(&text).unwrap();
+        assert_eq!(wire::decode_request(&parsed), Some((k, request)), "{text}");
+    }
+
+    let replies = vec![
+        (
+            key(0),
+            Reply::Found {
+                entries: vec![
+                    LookupEntry {
+                        index: 0,
+                        kind: EntryKind::Directory,
+                        executable: false,
+                        readable: true,
+                    },
+                    LookupEntry {
+                        index: 1,
+                        kind: EntryKind::File,
+                        executable: true,
+                        readable: true,
+                    },
+                ],
+            },
+        ),
+        (
+            key(1),
+            Reply::Refused {
+                status: 126,
+                message: "Permission denied".to_owned(),
+            },
+        ),
+        (key(2), Reply::Error(HostError::Io)),
+        (key(3), Reply::Started { input: true }),
+        (key(4), Reply::Started { input: false }),
+        (
+            key(5),
+            Reply::Output {
+                stdout: b"\xff\x00\xfe".to_vec(),
+                stderr: b"err\n".to_vec(),
+                status: Some(0),
+            },
+        ),
+        (
+            key(6),
+            Reply::Refused {
+                status: 127,
+                message: "No such file or directory".to_owned(),
+            },
+        ),
+        (key(7), Reply::TimedOut),
+    ];
+    let text = wire::encode_replies(&replies);
+    assert_eq!(wire::decode_replies(&text).unwrap(), replies, "{text}");
+
+    let cfg = shell::machine::Config {
+        default_path: "/custom/bin".to_owned(),
+        refused_programs: vec!["curl".to_owned(), "wget".to_owned()],
+        ..Default::default()
+    };
+    let encoded_start = wire::encode_start("command -p foo", &cfg);
+    let (_, decoded_cfg) = wire::decode_start(&encoded_start).unwrap();
+    assert_eq!(decoded_cfg.default_path, "/custom/bin");
+    assert_eq!(
+        decoded_cfg.refused_programs,
+        vec!["curl".to_owned(), "wget".to_owned()]
+    );
 }

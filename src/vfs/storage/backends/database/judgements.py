@@ -26,6 +26,7 @@ from vfs.ops import ACCEPT_BODY_SYSTEM_ONLY, ADDITIVE_WRITE, VERB_RUNGS, Needs
 from vfs.paths import DESTROY_ADDRESS, ROOT, TRASH_ROOT, Path, address_of, check_target_path, is_trash_path
 from vfs.results import ErrorKind, Outcome, ResultError, classified
 from vfs.storage.backends.database.authorized import gate_transfer
+from vfs.storage.backends.database.homes import assume_home, home_wanted
 from vfs.storage.backends.database.rights import (
     WriteGate,
     denied,
@@ -274,7 +275,7 @@ async def judge_rmedge(
     *,
     edges: list[Edge],
 ) -> Judged[None]:
-    """Judge ``rmedge`` sources as modify; unnamed targets become per-row warnings in the verb."""
+    """Judge ``rmedge`` sources as modify; unnamed targets become per-row warnings."""
     del host
 
     async def check(gate: WriteGate) -> Judged[None]:
@@ -405,7 +406,7 @@ async def judge_destroy(
             authority=who,
             shows=lambda row: gate.whole or gate.view.shows(row),
             trash_days=host.trash_days,
-            keeps_folders=host.keeps_folders,
+            kept=host.kept_apart,
         )
         return Judged(gate, plan.refusals, plan)
 
@@ -527,7 +528,12 @@ async def admit_op(
     if isinstance(call, DestroyCall) and (refusals := destroy_prelude(path=call.path)):
         return Outcome(ops=(call.op,), errors=list(refusals))
 
+    wanted = home_wanted(host.keeps_homes, who, _destinations(call), itself=isinstance(call, MkdirCall))
+
     async def run(session: AsyncSession) -> Outcome:
+        # A call the verb begins by making its caller's home is judged as though the home stood.
+        if (assumed := await assume_home(session, host, wanted)) is not None and assumed.itself:
+            return Outcome(ops=(call.op,), errors=[])
         judged = await _judge_in_session(session, call, host, gate_for, who)
         return Outcome(ops=(call.op,), errors=list(judged.refusals))
 
@@ -546,11 +552,24 @@ async def _with_gate(
     needs: Needs,
     body: Callable[[WriteGate], Awaitable[Judged[P]]],
 ) -> Judged[P]:
-    """Resolve the caller's write gate at *needs* and run *body*, or return the gate's refusal."""
+    """Resolve the caller's write gate at *needs* and run *body*, or return its refusal."""
     gate = await gate_for(session, who, needs)
     if isinstance(gate, ResultError):
         return Judged(None, (gate,))
     return await body(gate)
+
+
+def _destinations(call: ChangingCall) -> list[Path]:
+    """The paths *call* would create at, where a verb that makes its caller's home looks for one."""
+    if isinstance(call, WriteCall):
+        return [entry.path for entry in call.entries]
+    if isinstance(call, MkdirCall):
+        return [call.path]
+    if isinstance(call, (MoveCall, CopyCall)):
+        return [pair.dest for pair in call.operations]
+    if isinstance(call, RestoreCall):
+        return [call.to] if call.to is not None else targets_of(call.path, call.paths)
+    return []
 
 
 def _judge_membership(

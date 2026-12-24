@@ -261,18 +261,16 @@ pub fn eval_cond<'b>(
                 }
                 match Regex::new(&source, sh.options.shopt("nocasematch")) {
                     Err(message) => {
-                        sh.error_text(&format!(
-                            "bash: line {}: [[: invalid regular expression `{}': {}\n",
-                            sh.lineno, source, message
+                        sh.error_line(&format!(
+                            "[[: invalid regular expression `{source}': {message}"
                         ))
                         .await?;
                         2
                     }
                     Ok(regex) => match regex.find(&subject) {
                         Err(_) => {
-                            sh.error_text(&format!(
-                                "bash: line {}: [[: regular expression too complex to match `{}'\n",
-                                sh.lineno, source
+                            sh.error_line(&format!(
+                                "[[: regular expression too complex to match `{source}'"
                             ))
                             .await?;
                             2
@@ -328,11 +326,7 @@ pub async fn test_builtin(sh: &mut Shell, name: &str, args: &[String]) -> Result
     let result = judge.expression(args).await;
     match judge.error.take() {
         Some(message) => {
-            let line = judge.sh.lineno;
-            judge
-                .sh
-                .error_text(&format!("bash: line {line}: {name}: {message}\n"))
-                .await?;
+            judge.sh.error_line(&format!("{name}: {message}")).await?;
             Ok(2)
         }
         None => Ok(i32::from(!result?)),

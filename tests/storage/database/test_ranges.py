@@ -288,13 +288,16 @@ def test_a_scoped_read_asks_the_grants_key_for_each_ancestor_and_never_for_a_lis
 def test_a_reading_statement_restates_the_pieces_the_final_rights_differ_by() -> None:
     """Guards the three differences between the final rights and the rows, each a leg or a term of its own.
 
-    What a relabel in flight widens is two more legs, a point leg and a range leg, each less what the
-    grants already return; a session's folder is two more, with no term but its pieces, because it is
-    returned whoever owns its rows; the sealed region and the holes are a term on every leg they narrow.
+    What a relabel in flight widens is two more legs, a point leg and a range leg, and the leg of the
+    grants leaves those pieces out: no row is returned twice, and the grants are read once. A session's
+    folder is two more, with no term but its pieces, because it is returned whoever owns its rows; the
+    sealed region and the holes are a term on every leg they narrow.
     """
     plain, _, _ = _through(ANN)
     widened, text, _ = _through(ANN._replace(widened=BOTH))
-    assert widened == plain + 2 and text.count("AND NOT coalesce((SELECT range_agg(") == 2
+    assert widened == plain + 2 and text.count("FROM vfs_grants") == 1 and text.count("range_agg(") == 2
+    _, of_grants = text.split("range_agg(", 1)
+    assert text.count("AND NOT (vfs_entries.path = ANY (") == of_grants.count("AND NOT (vfs_entries.path = ANY (") == 1
     joined, text, values = _through(ANN._replace(joined=BOTH))
     assert joined == plain + 2 and text.count("FROM vfs_grants") == 1
     assert re.search(r'vfs_entries\.path < \(anon_\d+\.hi COLLATE "C"\)\) AS visible$', text) and ["/a/"] in values

@@ -12,6 +12,7 @@ import vfs
 import vfs.models
 import vfs.session
 import vfs.session_records
+import vfs.skills
 import vfs.storage.backends
 import vfs.sync_session
 from vfs import (
@@ -218,3 +219,9 @@ def test_a_turn_and_a_page_of_turns_are_exported_from_the_package() -> None:
     assert {"Turn", "TurnPage"} <= set(vfs.__all__)
     assert vfs.Turn is vfs.turns.Turn
     assert vfs.TurnPage is vfs.turns.TurnPage
+
+
+def test_the_reading_of_a_skill_manifest_is_exported_from_the_package() -> None:
+    names = ("ManifestFault", "ManifestHead", "manifest_faults", "manifest_head")
+    assert set(names) <= set(vfs.__all__)
+    assert all(getattr(vfs, name) is getattr(vfs.skills, name) for name in names)

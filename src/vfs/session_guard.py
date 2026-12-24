@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from vfs.ops import ByteRange, TwoPathOperation
     from vfs.result_errors import ResultError
     from vfs.results import Grants, Graph, Ranking, Versions
+    from vfs.results.execution import ExecStreams
     from vfs.session_records import SessionRef
     from vfs.storage.replace import EditOperation
     from vfs.vid import VidOrAbsent
@@ -186,6 +187,19 @@ class GuardedVerbs(Router, Protocol):
     async def add_member(self, *args: Any, **kwargs: Any) -> Grants: ...
 
     async def remove_member(self, *args: Any, **kwargs: Any) -> Grants: ...
+
+    async def _session_exec_streams(
+        self,
+        router: SessionGuard,
+        path: str,
+        args: tuple[str, ...] | list[str] = ...,
+        *,
+        arguments: dict[str, Any] | None = ...,
+        stdin: bytes | None = ...,
+        cwd: str = ...,
+        env: Mapping[str, str] | None = ...,
+        authority: Authority | None = ...,
+    ) -> ExecStreams: ...
 
 
 # ---------------------------------------------------------------------------
@@ -558,6 +572,52 @@ class SessionGuard:
 
     async def grants(self, *args: Any, **kwargs: Any) -> Grants:
         return await self._fs.grants(*args, **kwargs)
+
+    def hop_budget(self) -> int:
+        """The underlying file system's ``hop_budget``: a session's line nests scripts as deep as its file system."""
+        return self._fs.hop_budget()
+
+    async def _shell_words_held(self, *, authority: Authority) -> frozenset[str] | list[ResultError]:
+        """The underlying file system's answer of which words vfs ships *authority* holds at ``read``."""
+        return await self._fs._shell_words_held(authority=authority)
+
+    def keeps_homes(self) -> bool:
+        """The underlying file system's answer: a session's line has the home its caller has."""
+        return self._fs.keeps_homes()
+
+    async def exec_takes_input(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str] = (),
+        /,
+        *,
+        authority: Authority | None = None,
+    ) -> bool:
+        """Delegate the connected-input probe to the underlying file system."""
+        return await self._fs.exec_takes_input(path, args, authority=authority)
+
+    async def exec_streams(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str] = (),
+        *,
+        arguments: dict[str, Any] | None = None,
+        stdin: bytes | None = None,
+        cwd: str = "/",
+        env: Mapping[str, str] | None = None,
+        authority: Authority | None = None,
+    ) -> ExecStreams:
+        """Run ``exec`` from a session's line with this guard as the script's router."""
+        return await self._fs._session_exec_streams(
+            self,
+            path,
+            args,
+            arguments=arguments,
+            stdin=stdin,
+            cwd=cwd,
+            env=env,
+            authority=authority,
+        )
 
     # -------------------------------------------------------------------
     # The steps

@@ -19,9 +19,10 @@ import pytest
 
 from tests.support.floor_dialect import FLOOR_NAME, FLOOR_URL
 from vfs import DatabaseStorage, InMemoryStorage, PostgresStorage, SQLiteStorage
+from vfs.authority import Authority, Principal
 from vfs.models import Entry
 from vfs.paths import Path
-from vfs.storage import backends
+from vfs.storage import RUNGS_AT, backends
 from vfs.storage.backends.database import core as core_module
 
 if TYPE_CHECKING:
@@ -241,3 +242,45 @@ def test_a_named_storage_takes_every_argument_of_database_storage_with_its_defau
 def test_both_names_are_exported_where_the_storages_are() -> None:
     assert {"SQLiteStorage", "PostgresStorage"} <= set(backends.__all__)
     assert (backends.SQLiteStorage, backends.PostgresStorage) == (SQLiteStorage, PostgresStorage)
+
+
+async def test_the_generic_floor_answers_rungs_at(tmp_path: pathlib.Path) -> None:
+    """The generic floor answers rungs_at with a mixed mapping on its fixture dialect."""
+    system = Authority.system()
+    ann = Authority.of(Principal("ann"))
+    db = tmp_path / "floor.db"
+    seed = SQLiteStorage(path=db)
+    try:
+        assert (await seed.set_posture(path=Path("/"), posture="none", authority=system)).success is True
+        assert (await seed.set_posture(path=Path("/.vfs/bin"), posture="list", authority=system)).success is True
+        assert (
+            await seed.grant(path=Path("/.vfs/bin/publish"), principal="ann", level="contribute", authority=system)
+        ).success is True
+        assert (
+            await seed.grant(path=Path("/.vfs/bin/report"), principal="ann", level="read", authority=system)
+        ).success is True
+    finally:
+        await seed.close()
+
+    storage = DatabaseStorage(url=f"{FLOOR_NAME}+aiosqlite:///{db}")
+    try:
+        assert storage._host.profile.name == FLOOR_NAME and not storage._host.tuned
+        assert storage._host.membership_budget == 1_000
+        asked = [
+            Path("/.vfs/bin/publish"),
+            Path("/.vfs/bin/report"),
+            Path("/.vfs/bin/other"),
+            Path("/.vfs/mcp/x/tools/t"),
+        ]
+        result = await storage.rungs_at(paths=asked, authority=ann)
+        assert result.success is True, result.errors
+        assert result.ops == (RUNGS_AT,)
+        assert result.rungs is not None
+        assert list(result.rungs.items()) == [
+            (Path("/.vfs/bin/publish"), "contribute"),
+            (Path("/.vfs/bin/report"), "read"),
+            (Path("/.vfs/bin/other"), "list"),
+            (Path("/.vfs/mcp/x/tools/t"), "none"),
+        ]
+    finally:
+        await storage.close()

@@ -8,4 +8,4 @@ SOURCE TO MIGRATE FROM: docs/index.md "Metadata Namespace"
 
 # Metadata path format
 
-The `/.vfs` directory: vfs keeps it for what it serves itself, the trash view at `/.vfs/trash` today, and nothing is written beneath it.
+The `/.vfs` directory is each storage's internal tree at the storage seam (holding its per-mount trash view at `/.vfs/trash` and internal view addresses). No face accepts paths beneath a mount's `/.vfs`; callers read, restore, and destroy deleted entries across every mount through the unified `/trash` view at `/trash/<path>`.

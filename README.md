@@ -119,7 +119,7 @@ await kernel.traverse("inbound", "/enterprise/policies/mfa.md")   # how it conne
 - **`search`** answers by *meaning*: text in, one ranked list out. The caller never picks a retrieval strategy — the backend fuses whatever signals it has (lexical, vector, graph) and owns the ranking. With no embedding provider configured, the lexical leg answers alone and the result says so.
 - **`traverse`** answers by *connection*: typed edges between files are first-class, and four methods walk them like any other query — `inbound` (what points at this), `outbound` (what this points to), `neighborhood` (both), and `meet` (the subgraph that joins a set of files). A walk is one chunked SQL statement per hop, bounded by the nodes it reaches on every engine; the caller's rights are judged on every hop, so nothing is ever reached through a file the caller may not name. The answer is a `Graph`: its `nodes` are the files the walk reached, each with its `depth` from the nearest start, and its `edges` are every edge among them. It prints as a tree with the edge types on the lines.
 
-Searches scope naturally: pass `paths=` to search a region, or nothing to search the whole namespace — the query fans out to every mount that can answer it, and mounts that can't are skipped rather than failing the sweep.
+Searches scope naturally: pass `paths=` to search a region, or nothing to search the whole namespace — the query fans out to every mount that can answer it, and mounts that can't are skipped rather than failing the sweep. A search with no path also ranks the manuals of the tools the caller may read, under `/bin` and `/mcp`, beside the files; `globs_not=("/bin/**", "/mcp/**")` leaves them out.
 
 ## One envelope, classified errors
 
@@ -127,15 +127,25 @@ Every verb returns an answer on one envelope, `Outcome`: a verb that finds or ch
 
 ## Everything is a file
 
-Files and directories live in one namespace. vfs keeps one directory in it for what it serves itself:
+Files and directories live in one namespace. The root keeps seven Unix names for what vfs serves itself; every other name at the root, and every name inside a mount, is the host's:
 
 ```
-/enterprise/auth.py                      the file
-/.vfs/                                   kept by vfs; nothing is written beneath it
-/.vfs/trash/enterprise/auth.py           the same file after a delete, until it is restored
+/bin/                                    the shell's words, bash's builtins and a host's tools, held by the root storage
+/bin/grep                                a word of the shell: its manual, and what `exec` runs
+/bin/word_count                          a tool the host registered: its manual, and what `exec` runs
+/dev/                                    the four streams of a line (null, stderr, stdin, stdout)
+/home/                                   each caller's own files, held by the root storage
+/mcp/                                    one directory per connected server, served by the router
+/mcp/maps/tools/geocode                  a connected server's tool: its cleaned manual under `/mcp`
+/proc/                                   reserved for the mount table and running work
+/tmp/                                    each session's folder, held by the root storage
+/trash/                                  deleted files across every mount, served by the router
+/enterprise/auth.py                      an ordinary file in the host's tree
 ```
 
-A deleted file is still a path: read it through the trash view, and `restore` brings it back. Chunks, versions and edges belong to their file and are reached through it, never by a path of their own.
+Four of the seven (`dev`, `mcp`, `proc`, `trash`) are views answered by the router and stored in no storage; `bin`, `home` and `tmp` are held by the root storage, and only the system writes beneath `/bin`. A deleted file stays addressable through the trash view, and `restore` brings it back. Chunks, versions and edges belong to their file and are reached through it, never by a path of their own. An edge may also name a tool at `/bin/<name>` or a connected server's tool at `/mcp/<server>/tools/<name>`, so a skill links to the tool it uses and `traverse` finds each from the other; no caller writes beneath `/bin` or `/mcp`.
+
+A skill has no special place either: any directory that holds a well-formed `SKILL.md` is one, wherever it is stored, and `fs.cli("skills /team", authority=agent)` lists each skill beneath `/team` the agent may read, its directory and its description, one a line.
 
 ## Storage is composed, not inherited
 

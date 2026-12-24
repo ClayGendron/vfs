@@ -420,7 +420,7 @@ GARBAGE = [
     ("delete-truthy-cascade", lambda fs: fs.delete("/f.txt", cascade=1)),
     ("restore-both-forms", lambda fs: fs.restore("/f.txt", paths=[])),
     ("destroy-non-str-path", lambda fs: fs.destroy(123)),
-    ("destroy-non-authority", lambda fs: fs.destroy("/.vfs/trash", authority=123)),
+    ("destroy-non-authority", lambda fs: fs.destroy("/trash", authority=123)),
     ("accept_body-missing-path", lambda fs: fs.accept_body(None)),
     ("accept_body-non-authority", lambda fs: fs.accept_body("/f.txt", authority=123)),
     ("mkdir-truthy-parents", lambda fs: fs.mkdir("/d", parents="yes")),

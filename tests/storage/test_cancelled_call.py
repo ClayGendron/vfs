@@ -49,7 +49,7 @@ from tests.support.cancelled_callers import (
 )
 from vfs import AsyncVirtualFileSystem, Authority
 from vfs.models import Entry
-from vfs.paths import Path
+from vfs.paths import LISTED_VIEW_NAMES, Path
 
 if TYPE_CHECKING:
     import pathlib
@@ -61,6 +61,13 @@ SYSTEM = Authority.system()
 
 IN_A_FILE = pytest.mark.parametrize("host", ["in a file"], indirect=True)
 ON_EVERY_HOST = pytest.mark.parametrize("host", HOSTS, indirect=True)
+
+# The root's views, listed by the kernel beside the storage's rows and stored in no storage.
+VIEWS = frozenset(f"/{name}" for name in LISTED_VIEW_NAMES)
+
+# The directory of the tools' entries, which the start writes before the first call that can see it is
+# answered: every ``ls /`` here is such a call, so the storage lists it beside the files the test wrote.
+TOOLS = "/bin"
 
 
 @pytest.fixture
@@ -97,8 +104,16 @@ async def fs(host: Host, round_trip: HeldRoundTrip) -> AsyncIterator[AsyncVirtua
 
 
 async def kernel_holding_a_file(storage: DatabaseStorage) -> AsyncVirtualFileSystem:
-    """A kernel that holds ``/a.txt``, with the statistics pass of that write over, so a call runs alone."""
-    kernel = AsyncVirtualFileSystem(storage=storage, default_authority=SYSTEM, log=False)
+    """A kernel that holds ``/a.txt`` and its tools' entries, with the statistics pass of those writes over.
+
+    So a call runs alone: no round trip a test holds is the start's, which runs here once. It is awaited
+    alone, since a call after it would draw a second connection beside the statistics pass of its write.
+    """
+    kernel = AsyncVirtualFileSystem(storage=storage, default_authority=SYSTEM, log=False, homes=False)
+    await kernel._tools_ready()
+    if kernel._tools_start is not None:
+        await kernel._tools_start[1]
+    await storage._host.settle_statistics()
     assert (await kernel.write(path="/a.txt", content="old")).success
     await storage._host.settle_statistics()
     return kernel
@@ -176,7 +191,7 @@ async def a_directory(kernel: AsyncVirtualFileSystem, storage: DatabaseStorage) 
 
 
 async def everything(kernel: AsyncVirtualFileSystem) -> list[tuple[str, str | None, int | None]]:
-    """Every entry under the root as its path, content and version, and every grant on ``/dir``, in order."""
+    """Every stored entry under the root as its path, content and version, and every grant on ``/dir``, in order."""
     granted = await kernel.grants("/dir")
     assert granted.success, granted.errors
     assert granted.grants is not None
@@ -188,6 +203,12 @@ async def everything(kernel: AsyncVirtualFileSystem) -> list[tuple[str, str | No
         listed = await kernel.ls(waiting.pop())
         assert listed.success, listed.errors
         for row in listed.rows:
+            if str(row.path) in VIEWS:
+                continue
+            if str(row.path) == TOOLS:
+                # The start's entries, which no call here writes, are not read one by one.
+                found.append((TOOLS, None, None))
+                continue
             if row.kind == "directory":
                 waiting.append(str(row.path))
                 found.append((str(row.path), None, None))
@@ -196,6 +217,13 @@ async def everything(kernel: AsyncVirtualFileSystem) -> list[tuple[str, str | No
                 assert read.success, read.errors
                 found.append((str(row.path), read.one().content, (await kernel.stat(str(row.path))).one().version))
     return sorted(found)
+
+
+async def stored_at_root(kernel: AsyncVirtualFileSystem) -> list[str]:
+    """The paths ``ls /`` lists from the storage, without the root's views, in order."""
+    listed = await kernel.ls("/")
+    assert listed.success, listed.errors
+    return sorted(str(row.path) for row in listed.rows if str(row.path) not in VIEWS)
 
 
 async def content_and_version(kernel: AsyncVirtualFileSystem) -> tuple[str | None, int | None]:
@@ -207,7 +235,7 @@ async def content_and_version(kernel: AsyncVirtualFileSystem) -> tuple[str | Non
 async def another_file_can_be_written(kernel: AsyncVirtualFileSystem) -> None:
     assert (await kernel.write(path="/b.txt", content="more")).success
     assert (await kernel.read("/b.txt")).one().content == "more"
-    assert sorted(str(row.path) for row in (await kernel.ls("/")).rows) == ["/a.txt", "/b.txt"]
+    assert await stored_at_root(kernel) == ["/a.txt", "/b.txt", TOOLS]
 
 
 class TestNothingIsSentAfterTheStatementInFlight:
@@ -269,8 +297,7 @@ class TestACancelledRead:
         round_trip.hold(reads_entries)
         await cancel_while_held(fs.stat("/"), round_trip)
         assert (await fs.write(path="/b.txt", content="new")).success
-        listed = await fs.ls("/")
-        assert sorted(str(row.path) for row in listed.rows) == ["/a.txt", "/b.txt"]
+        assert await stored_at_root(fs) == ["/a.txt", "/b.txt", TOOLS]
 
     async def test_a_cancelled_call_opens_no_second_connection(
         self, fs: AsyncVirtualFileSystem, storage: DatabaseStorage, round_trip: HeldRoundTrip
@@ -402,7 +429,7 @@ class TestACallCancelledAtOneRoundTripAfterAnother:
         self, host: Host, round_trip: HeldRoundTrip, sent: str
     ) -> None:
         """The first call of all makes the connection. Its round trips come once, so each cut has its own storage."""
-        kernel = AsyncVirtualFileSystem(storage=host.storage, default_authority=SYSTEM, log=False)
+        kernel = AsyncVirtualFileSystem(storage=host.storage, default_authority=SYSTEM, log=False, homes=False)
         connections = Connections(host.engine)
         round_trip.again()
         round_trip.hold(starts_with(sent))
@@ -413,7 +440,7 @@ class TestACallCancelledAtOneRoundTripAfterAnother:
         assert (len(connections.opened), connections.invalidated, "commit" in seen) == (1, [], False)
         assert (await kernel.write(path="/b.txt", content="more")).success
         await host.storage._host.settle_statistics()
-        assert [str(row.path) for row in (await kernel.ls("/")).rows] == ["/b.txt"]
+        assert await stored_at_root(kernel) == ["/b.txt", TOOLS]
 
     @ON_EVERY_HOST
     async def test_the_first_touch_of_a_fresh_storage_is_sent_nothing_more_and_runs_again(
@@ -428,7 +455,7 @@ class TestACallCancelledAtOneRoundTripAfterAnother:
         # The first commit is the first touch's, and the second is the write's.
         assert names.count("commit") == 2
         assert not [name for name in names if name.startswith(CONNECTING)], "the traced call made its connection"
-        kernel = AsyncVirtualFileSystem(storage=host.storage, default_authority=SYSTEM, log=False)
+        kernel = AsyncVirtualFileSystem(storage=host.storage, default_authority=SYSTEM, log=False, homes=False)
         connections = Connections(host.engine)
         for wanted in ["execute BEGIN IMMEDIATE", *kinds(names[: names.index("commit") + 1])]:
             assert host.storage._host._ready is False
@@ -444,7 +471,7 @@ class TestACallCancelledAtOneRoundTripAfterAnother:
         # The last cut was at the commit of the first touch, which landed; the write after it never began.
         assert (await kernel.write(path="/b.txt", content="more")).success
         await host.storage._host.settle_statistics()
-        assert [str(row.path) for row in (await kernel.ls("/")).rows] == ["/b.txt"]
+        assert await stored_at_root(kernel) == ["/b.txt", TOOLS]
 
 
 async def every_cut_of(
@@ -472,7 +499,7 @@ async def first_call_after_one_was_cancelled(host: Host, round_trip: HeldRoundTr
     open with its extension loaded, so the next first call is the one a
     sweep on one storage repeats.
     """
-    kernel = AsyncVirtualFileSystem(storage=host.storage, default_authority=SYSTEM, log=False)
+    kernel = AsyncVirtualFileSystem(storage=host.storage, default_authority=SYSTEM, log=False, homes=False)
     round_trip.again()
     round_trip.hold(first_of_kind("execute BEGIN IMMEDIATE"))
     await cancel_while_held(kernel.write(path="/a.txt", content="one"), round_trip)
@@ -539,7 +566,7 @@ class TestACallerThatDoesNotWait:
         await expiry
         # The limit had run out while the round trip was still held.
         assert ran_out == [True]
-        assert [str(row.path) for row in (await fs.ls("/")).rows] == ["/a.txt"]
+        assert await stored_at_root(fs) == ["/a.txt", TOOLS]
 
     async def test_a_read_that_is_cancelled_and_not_awaited_leaves_the_next_write_working(
         self, fs: AsyncVirtualFileSystem, round_trip: HeldRoundTrip
@@ -550,7 +577,7 @@ class TestACallerThatDoesNotWait:
         abandoned.cancel()
         round_trip.let_go()
         assert (await fs.write(path="/b.txt", content="more")).success
-        assert sorted(str(row.path) for row in (await fs.ls("/")).rows) == ["/a.txt", "/b.txt"]
+        assert await stored_at_root(fs) == ["/a.txt", "/b.txt", TOOLS]
         with pytest.raises(asyncio.CancelledError):
             await abandoned
 

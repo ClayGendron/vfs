@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from vfs.session_records import Rewind
 
 SYSTEM = Authority.system()
-TRASH = "/.vfs/trash"
+TRASH = "/trash"
 ENGINES = [pytest.param(None, id="sqlite"), *ENGINE_LEGS]
 HANG_GUARD = 60
 

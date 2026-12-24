@@ -1,8 +1,8 @@
-"""What the rights verbs answer with: the grants or memberships a call wrote, removed or listed.
+"""What the rights verbs and ``rungs_at`` answer with: grants, memberships, and per-path rungs.
 
 ``grant``, ``revoke``, ``grants``, ``set_posture``, ``add_member`` and
-``remove_member`` answer a :class:`Grants`. A grant is not a row of the
-namespace, so the answer holds no rows:
+``remove_member`` answer a :class:`Grants`; ``rungs_at`` answers a
+:class:`Rungs`. Neither holds namespace rows:
 
     listed = fs.grants("/docs")
     [(g.principal_id, g.level) for g in listed.grants or ()]
@@ -11,12 +11,23 @@ namespace, so the answer holds no rows:
 from __future__ import annotations
 
 from datetime import datetime  # noqa: TC003 — Pydantic needs this at runtime for field resolution
-from typing import TYPE_CHECKING, Any, Final, NoReturn, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Final, NoReturn, Self
 
 from pydantic import BaseModel, ConfigDict
 
-from vfs.paths import Path, rebase_overflows, resolve_path
+from vfs.ops import Rung  # noqa: TC001 — Pydantic needs this at runtime for field resolution
+from vfs.paths import (
+    Path,
+    is_face_trash_path,
+    is_seam_view_path,
+    is_trash_path,
+    rebase_face_overflows,
+    rebase_face_path,
+    resolve_path,
+    unrebase_face_path,
+)
 from vfs.results.envelope import Outcome, _validated_each
+from vfs.results.kinds import Severity
 from vfs.results.projection import validate_projection
 from vfs.results.render import render_grants
 
@@ -26,6 +37,7 @@ if TYPE_CHECKING:
     from vfs.results.envelope import ResultError
 
 _NO_MERGE: Final = "a Grants is not merged: a rights verb is answered by one mount, and its grants are not joined"
+_NO_RUNGS_MERGE: Final = "a Rungs is not merged: rungs_at is asked of one storage, and its mappings are not joined"
 
 # ---------------------------------------------------------------------------
 # What a rights verb wrote, removed or listed
@@ -123,20 +135,31 @@ class Grants(Outcome):
     def with_mount(self, mount: str) -> Self:
         """New answer with *mount* put in front of each grant's prefix, and every error rebased.
 
-        A membership names no path and is left as it is. A prefix that
-        is not a valid path is left as the storage sent it.
+        A membership names no path and is left as it is. Mount-local seam
+        trash prefixes (``/.vfs/trash/...``) translate to face ``/trash/...``
+        addresses on every mount, ``/`` included, and the root seam view prefix
+        ``/.vfs/mcp/...`` translates to ``/mcp/...`` on ``/``. A prefix that is not
+        a valid path is left as the storage sent it.
         """
         rebased = super().with_mount(mount)
-        if not mount or mount == "/" or rebased.grants is None:
+        if not mount or rebased.grants is None:
             return rebased
-        return rebased.model_copy(update={"grants": tuple(_under(grant, Path(mount)) for grant in rebased.grants)})
+        mount_path = Path(mount)
+        if mount_path == "/" and not any(
+            is_trash_path(grant.path_prefix) or is_seam_view_path(grant.path_prefix) for grant in rebased.grants
+        ):
+            return rebased
+        return rebased.model_copy(update={"grants": tuple(_under(grant, mount_path) for grant in rebased.grants)})
 
     def without_mount(self, mount: str) -> Self:
         """New answer with the *mount* prefix stripped from each grant's prefix and every error."""
         stripped = super().without_mount(mount)
-        if not mount or mount == "/" or stripped.grants is None:
+        if not mount or stripped.grants is None:
             return stripped
-        return stripped.model_copy(update={"grants": tuple(_outside(grant, mount) for grant in stripped.grants)})
+        mount_path = Path(mount)
+        if mount_path == "/" and not any(is_face_trash_path(grant.path_prefix) for grant in stripped.grants):
+            return stripped
+        return stripped.model_copy(update={"grants": tuple(_outside(grant, mount_path) for grant in stripped.grants)})
 
     # -------------------------------------------------------------------
     # Serialization
@@ -190,20 +213,44 @@ class Grants(Outcome):
         return kept, bad + errors
 
 
+class Rungs(Outcome):
+    """The answer of ``rungs_at``: each distinct path asked mapped to the highest rung the caller holds there.
+
+    ``rungs`` holds the mapping in first-input order when the whole read
+    succeeded, or ``None`` when the lookup failed (a failed lookup never
+    publishes a partial or empty mapping). Success means only that the
+    question was answered, and it authorizes nothing: every path asked is
+    present as a key, including ``"none"`` (a non-empty string), so
+    neither ``path in answer.rungs`` nor ``bool(answer.rungs[path])``
+    says the caller holds anything. Compare
+    ``vfs.storage.grants.LEVEL_RANK[rungs[path]]`` against the rank
+    required instead. The answer has no rows, no length, and no merge.
+    """
+
+    _envelope_quarantine_severity: ClassVar[Severity] = Severity.error
+
+    rungs: dict[Path, Rung] | None = None
+
+    @classmethod
+    def merge(cls, results: Iterable[Outcome], *, op: str | None = None) -> NoReturn:
+        """Raise ``TypeError``: a ``Rungs`` has no merge, and so no fan-out merge either."""
+        raise TypeError(_NO_RUNGS_MERGE)
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 
 
 def _under(grant: Grant, mount: Path) -> Grant:
-    """*grant* with *mount* in front of its prefix; an unparsed or overflowing prefix is kept."""
+    """*grant* with *mount* in front of its prefix (mapping seam trash to ``/trash``); invalid/overflowing kept."""
     local = resolve_path(grant.path_prefix).path
-    if local is None or rebase_overflows(mount, local):
+    if local is None or rebase_face_overflows(mount, local):
         return grant
-    return grant.model_copy(update={"path_prefix": str(local.with_mount(mount))})
+    return grant.model_copy(update={"path_prefix": str(rebase_face_path(local, mount))})
 
 
-def _outside(grant: Grant, mount: str) -> Grant:
-    """*grant* with *mount* stripped from its prefix; a prefix that is no path is kept."""
+def _outside(grant: Grant, mount: Path) -> Grant:
+    """*grant* with *mount* stripped from its prefix (mapping face trash to seam); invalid prefix kept."""
     local = resolve_path(grant.path_prefix).path
-    return grant if local is None else grant.model_copy(update={"path_prefix": str(local.without_mount(mount))})
+    return grant if local is None else grant.model_copy(update={"path_prefix": str(unrebase_face_path(local, mount))})

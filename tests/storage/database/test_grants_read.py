@@ -35,7 +35,7 @@ from vfs.authority import EVERYONE_NAME, Authority, Principal
 from vfs.deadline import row_ceiling
 from vfs.embedding import HashEmbeddingProvider
 from vfs.models import Edge, Entry
-from vfs.models.rows import LIVE_CHILDREN_INDEX, build_vfs_tables
+from vfs.models.rows import LIVE_CHILDREN_INDEX, LIVE_NAME_INDEX, build_vfs_tables
 from vfs.paths import Path
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
@@ -49,7 +49,7 @@ from vfs.storage.backends.database.revision import bump_revision, stamp_principa
 from vfs.storage.backends.database.rights import SENT_RANGES, Resolution, Visibility, resolve_authority
 from vfs.storage.backends.database.seams import installed
 from vfs.storage.backends.memory import InMemoryStorage
-from vfs.storage.grants import GRANTABLE_LEVELS, LEVEL_RANK, GrantLevel, GrantRow, Pieces, covers
+from vfs.storage.grants import GRANTABLE_LEVELS, LEVEL_RANK, GrantLevel, GrantRow, Pieces, cover_all, covers, union
 
 if TYPE_CHECKING:
     import pathlib
@@ -782,9 +782,13 @@ async def test_postgres_settles_a_listings_roads_in_work_that_follows_the_hidden
     walks of the owner and the level indexes stop at the number of hidden directories, however many
     children hold a row they would find; and every read of the entries is a seek of the one index its
     shape fits, the same seeks as often whatever the statistics say. A page from the first child and a
-    page from the middle are held to the same, by the rows the page read.
+    page from the middle are held to the same, by the rows the page read. The index of names is made
+    last, because the engine breaks a tie of cost by the order the indexes were made in, and SQLAlchemy
+    makes a table's indexes in no fixed order. It is made before the first row, since an index made
+    over rows leaves the planner a count of them on PostgreSQL 15 to 17, and the first plans want none.
     """
     async with server_storage(env_var) as storage:
+        await _make_last(storage, LIVE_NAME_INDEX)
         assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
         host = storage._host
         async with host.engine.connect() as conn:
@@ -853,6 +857,103 @@ def test_a_range_engine_reads_the_grants_of_one_named_caller_of_many_ranges_and_
     filtered = select(TABLES.entry.c.path).where(row_filter[0]).compile(dialect=postgresql.dialect())
     assert "vfs_principal_closure" in str(filtered) and len(filtered.params) == row_filter[1]
     assert set(filtered.params.values()) == {2, "ann"}
+
+
+async def test_a_statement_that_reads_the_grants_is_told_of_the_callers_home() -> None:
+    """Guards a home, which no stored row holds, left out of the statement that reads the stored rows.
+
+    Resolved over a real store and viewed as PostgreSQL views it: the stored rows' covers and what the view
+    says is widened are the caller's own spans, and a listing's verdict at the home and above it is not taken
+    from the rows alone. The home is named at every rung a read verb fetches at.
+    """
+    async with _engine_leg(None) as storage:
+        storage.keep_homes()
+        held = [f"/docs/d{n:02d}" for n in range(SENT_RANGES + 1)]
+        await _write(storage, [*(f"{prefix}/f.txt" for prefix in held), "/home/ann/kept.txt"])
+        await _hold(storage, [("ann", prefix, "read_write") for prefix in held])
+        host = storage._host
+        async with host.session_factory() as session:
+            resolution = await resolve_authority(
+                session,
+                host.tables,
+                host.profile,
+                host.membership_budget,
+                Authority.of(Principal("ann")),
+                None,
+                keeps_homes=True,
+            )
+    assert isinstance(resolution, rights_module.Resolution)
+    for rung in READ_RUNGS:
+        view = Visibility(resolution, rung, TABLES, POSTGRESQL, 900, 900, owner="ann")
+        read = view.grants_read
+        assert read is not None and read.widened == Pieces(("/home/ann",), (("/home/ann/", "/home/ann0"),)), rung
+        assert union(cover_all(held), resolution.at(rung).widened) == resolution.at(rung).spans
+        assert resolution.at(rung).judged_by_rows(["/docs", "/home", "/home/ann", "/other"]) == {"/docs", "/other"}
+
+
+def test_an_enumerating_statement_told_of_a_home_reads_the_grants_once() -> None:
+    """Guards a leg for the widened pieces that reads the caller's grants again to leave out what they cover."""
+    read = GrantsRead(TABLES.grants, TABLES.principal_closure, "ann", ("read",))
+    home = Pieces(("/home/ann",), (("/home/ann/", "/home/ann0"),))
+    for told in (read, read._replace(widened=home)):
+        for scope in (None, "/home"):
+            visible = visible_entries_through(TABLES.entry, told, NO_PIECES, LEVEL_RANK["read"], POSTGRESQL, scope)
+            sql = str(select(visible.c.entry_id).compile(dialect=postgresql.dialect()))
+            assert sql.count("range_agg(") == 2, (scope, sql)
+
+
+@pytest.mark.parametrize("env_var", EITHER_ENGINE)
+async def test_a_caller_of_many_grants_keeps_its_home_in_every_read_as_it_leaves_and_joins_a_group(
+    env_var: str | None,
+) -> None:
+    """Guards a home missing from the statements that read the grants, and a membership removal that takes it along.
+
+    ann holds more rows than a statement is sent, and the files in ann's home are nobody's: only the home, which
+    no row of the grants holds, admits them. A server's reads go through the grants, and every read names the
+    home's files, and what the group gives while ann is in it, before a rebuild and after.
+    """
+    async with _engine_leg(env_var) as storage:
+        storage.keep_homes()
+        storage.keep_tools()
+        held = [f"/docs/d{n:02d}" for n in range(SENT_RANGES + 1)]
+        homes = ["/home/ann/deep/k.txt", "/home/ann/kept.txt"]
+        await _write(storage, [*(f"{prefix}/f.txt" for prefix in held), *homes, "/home/bob/b.txt", "/team/t.txt"])
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        for prefix in held:
+            await _grant(storage, "ann", prefix, "read")
+        await _grant(storage, "group:team", "/team", "read")
+        ann = Authority.of(Principal("ann"))
+        reads = _reading_statements(storage)
+
+        async def shown(team: bool, step: str) -> None:
+            await storage.stat(path=Path("/"), authority=ann)
+            reads.clear()
+            files = sorted([*(f"{prefix}/f.txt" for prefix in held), *homes, *(["/team/t.txt"] if team else [])])
+            globbed = await storage.glob(patterns=("/**/*.txt",), authority=ann)
+            assert sorted(str(row.path) for row in globbed.rows) == files, step
+            grepped = await storage.grep(pattern="needle", authority=ann)
+            assert sorted({str(row.path) for row in grepped.rows}) == files, step
+            searched = await storage.search(query="needle", limit=50, authority=ann)
+            assert sorted({str(row.path) for row in searched.rows}) == files, step
+            top = ["/docs", "/home", *(["/team"] if team else [])]
+            for directory, names in {
+                "/": top,
+                "/home": ["/home/ann"],
+                "/home/ann": ["/home/ann/deep", "/home/ann/kept.txt"],
+            }.items():
+                listed = await storage.ls(path=Path(directory), authority=ann)
+                assert sorted(str(row.path) for row in listed.rows) == names, (step, directory)
+            assert (len(reads) >= 3) == (env_var is not None), (step, len(reads))
+
+        await shown(False, "in no group")
+        await _add(storage, "group:team", "ann")
+        await shown(True, "in the group")
+        assert (await storage.rebuild()).success is True
+        await shown(True, "after a rebuild")
+        assert (await storage.remove_member(group="group:team", member="ann", authority=SYSTEM)).success is True
+        await shown(False, "out of the group")
+        await _add(storage, "group:team", "ann")
+        await shown(True, "in the group again")
 
 
 def test_a_listing_settles_its_roads_for_one_named_caller_wherever_its_grants_leave_a_child_hidden() -> None:
@@ -1269,6 +1370,17 @@ async def _analyze(storage: DatabaseStorage) -> None:
         await conn.execution_options(isolation_level="AUTOCOMMIT")
         for table in (host.tables.entry, host.tables.grants, host.tables.principal_closure):
             await conn.exec_driver_sql(f"ANALYZE {table.fullname}")
+
+
+async def _make_last(storage: DatabaseStorage, name: str) -> None:
+    """Make an untouched storage's tables, then its index *name* again, so it is the newest and counts no row."""
+    schema = storage._host.tables.entry.schema
+    spelled = text("SELECT indexdef FROM pg_indexes WHERE schemaname = :schema AND indexname = :name")
+    async with storage._host.engine.begin() as conn:
+        await conn.run_sync(storage._host.tables.metadata.create_all, checkfirst=True)
+        made = (await conn.execute(spelled.bindparams(schema=schema, name=name))).scalar_one()
+        await conn.exec_driver_sql(f'DROP INDEX "{schema}"."{name}"')
+        await conn.exec_driver_sql(made)
 
 
 def _believed_rows(storage: DatabaseStorage, table: str) -> Any:

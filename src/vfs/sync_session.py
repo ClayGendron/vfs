@@ -353,7 +353,7 @@ class Session:
             request_key=request_key,
         )
 
-    def destroy(self, path: str = "/.vfs/trash") -> Rows[Change]:
+    def destroy(self, path: str = "/trash") -> Rows[Change]:
         return self._result("destroy", Rows[Change], self._session.destroy, path)
 
     def accept_body(self, path: str) -> Rows[Change]:
@@ -596,7 +596,11 @@ class Session:
         cwd: str = "/",
         env: Mapping[str, str] | None = None,
     ) -> Run:
-        """:meth:`AsyncSession.exec`, synchronous; the facade's own refusals are lifted as the facade lifts them."""
+        """:meth:`AsyncSession.exec`, synchronous; a tool's words are bound by its schema.
+
+        ``stdin`` is bound to one argument or refused, and the facade's own refusals are lifted as
+        the facade lifts them.
+        """
         asked = {"arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env}
         return self._facade._run(self._session.exec, path, args, **asked)
 

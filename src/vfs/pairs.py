@@ -27,7 +27,7 @@ from vfs.models import MEASURED_BODY, BodyMetrics, Change, Entry, EntryRow, meas
 from vfs.mounts import admits_refusal, invalid_path_error
 from vfs.offload import offload_pool, offloaded_per_call
 from vfs.ops import Op, TwoPathOperation
-from vfs.paths import Path, check_target_path, resolve_path
+from vfs.paths import Path, check_mount_target_path, resolve_path
 from vfs.permissions import PermissionLayer, check_writable_composed, reaches_beneath
 from vfs.results import A, ErrorKind, ResultError, Rows, Severity, classified, stale_vid, validation_message
 from vfs.storage import ResolvedPair
@@ -167,14 +167,14 @@ def gate_cross_copy(
     """Gate source read and destination write endpoints of a cross-mount copy before dispatch."""
     if "read" not in src_mount.caps:
         return classified(ErrorKind.unsupported, src_mount.path, detail=_not_declared("read"))
-    ok, reason = check_target_path(pair.src_rel, verb="copy")
+    ok, reason = check_mount_target_path(pair.src_rel, src_mount.path, verb="copy")
     if not ok:
         return classified(ErrorKind.invalid, pair.src_full, detail=reason)
     if "copy" in dest_mount.deny_ops:
         return classified(ErrorKind.unsupported, dest_mount.path, detail=_not_declared("copy"))
     if "write" not in dest_mount.caps:
         return classified(ErrorKind.unsupported, dest_mount.path, detail=_not_declared("write"))
-    ok, reason = check_target_path(pair.dest_rel, verb="copy")
+    ok, reason = check_mount_target_path(pair.dest_rel, dest_mount.path, verb="copy")
     if not ok:
         return classified(ErrorKind.invalid, pair.dest_full, detail=reason)
     return check_writable_composed(dest_layers, "copy", subtree=False)
@@ -190,6 +190,7 @@ def plan_two_path(
     busy_guard: BusyGuard,
     gate_entry: GateEntry,
     permission_layers: Callable[[Path], list[PermissionLayer]],
+    meta_guard: Callable[[Path], ResultError | None] | None = None,
 ) -> TwoPathPlan | ResultError:
     """Resolve, busy-check, gate, and group every move/copy pair before any storage is called."""
     in_groups: dict[Path, InMountGroup] = {}
@@ -199,10 +200,20 @@ def plan_two_path(
     sources: dict[Path, Located] = {}
     dests: dict[Path, Located] = {}
     for pair in operations:
-        src = resolve_path(pair.src, mutation=op == "move", verb=op)
+        src_parsed = resolve_path(pair.src)
+        if src_parsed.path is None:
+            return invalid_path_error(src_parsed, pair.src)
+        if meta_guard is not None and (meta := meta_guard(src_parsed.path)) is not None:
+            return meta
+        src = resolve_path(src_parsed.path, mutation=op == "move", verb=op)
         if src.path is None:
             return invalid_path_error(src, pair.src)
-        dest = resolve_path(pair.dest, mutation=True)
+        dest_parsed = resolve_path(pair.dest)
+        if dest_parsed.path is None:
+            return invalid_path_error(dest_parsed, pair.dest)
+        if meta_guard is not None and (meta := meta_guard(dest_parsed.path)) is not None:
+            return meta
+        dest = resolve_path(dest_parsed.path, mutation=True)
         if dest.path is None:
             return invalid_path_error(dest, pair.dest)
         src_full, dest_full = src.path, dest.path

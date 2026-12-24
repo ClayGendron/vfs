@@ -1,4 +1,4 @@
-"""Collaborators of the shell host: refusal logging, open-file caching, and program dispatch.
+"""Collaborators of the shell host: refusal logging, open-file caching, lookup, and program/exec dispatch.
 
 Each collaborator owns one stateful concern of a single shell line:
 
@@ -6,21 +6,32 @@ Each collaborator owns one stateful concern of a single shell line:
 - :class:`OpenFileCache` caches whole-file bodies across chunked reads of an open and evicts LRU
   bodies past its byte budget while pinning each open to the version it first saw.
 - :class:`ProgramRunner` resolves host-served programs, gathers standard input up to the program's
-  declared bound, and streams program writes back across ``feed`` replies.
+  declared bound, and streams program writes back across ``feed`` replies, until the last or a ``drop``.
+- :class:`CommandLookup` resolves command-word candidates in one batched ``stat`` (or metered per-candidate
+  ``stat`` calls for anonymous callers) and maps misses to ``UNKNOWN_PROGRAMS`` hints.
+- :class:`ExecRunner` dispatches ``Execute`` requests through ``exec_streams`` (or ``bash``/``sh``),
+  gathers directly connected standard input up to :data:`DEFAULT_STDIN_BYTES`, and streams replies
+  until the last or a ``drop``.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final, NamedTuple
+import asyncio
+from functools import partial
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol
 
-from vfs.paths import Path
+from vfs.offload import call_offloaded, offload_pool
+from vfs.paths import MAX_STORED_PATH_LENGTH, Path, byte_length, is_meta_path, resolve_path, strip_face_trash_head
 from vfs.results import ErrorKind, ResultError, Severity, classified
+from vfs.results.kinds import KIND_CONTRACTS
 from vfs.session_folders import TEMP_PATH_KEY, folder_hint
 from vfs.shell.invocation import (
+    LIST_OFFLOAD_BYTES,
     Invocation,
     Ran,
     Reads,
     host_error_code,
+    reason,
 )
 from vfs.shell.manuals import SPELLINGS as SPELLINGS
 from vfs.shell.programs import PROGRAMS
@@ -28,10 +39,12 @@ from vfs.shell.terminal import _TERMINAL_COLUMNS, TerminalCapture
 from vfs.shell.unavailable import REFUSED_PROGRAMS, UNKNOWN_PROGRAMS
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from vfs.authority import Authority
+    from vfs.models import EntryRow
     from vfs.results import Outcome
+    from vfs.results.execution import ExecStreams, SavedBlock
     from vfs.shell.invocation import Caller, Router
 
 READING_BYTES: Final = 128 << 20
@@ -40,15 +53,37 @@ held until the open reads its end; past this, the body read least recently gives
 may stop early, and its open reads it again only at the version it first saw."""
 
 DEFAULT_STDIN_BYTES: Final = 16 << 20
-"""Default byte cap for a host program that requests standard input without declaring its own bound."""
+"""Default byte cap for a host program or executed script that requests standard input without declaring its own."""
 
 LINE_FACTS: Final = 100
 """Distinct refusals a line's result keeps; a refusal seen before is kept once, and past this count
 the rest are counted in one rollup, so a loop of refusals leaves a bounded result."""
 
+LOOKUP_COLUMNS: Final = frozenset({"path", "kind", "executable", "can_read"})
+"""What a ``Lookup`` request reads of each candidate row: its path, kind, executable bit, and readability."""
+
 _BODY: Final = frozenset({"content", "data", "content_hash"})
 """The columns a read asks for: a bytes body comes back only when ``data`` is named, and the hash
 tells two files at one version apart."""
+
+_LOOKUP_KIND: Final[dict[str, str]] = {"directory": "directory"}
+# Module-level timeout seam so tests can trigger exec expiry deterministically without racing a wall clock.
+_exec_timeout = asyncio.timeout
+
+
+class InterpreterRunner(Protocol):
+    """Typed callback invoked by :class:`ExecRunner` for ``bash FILE`` / ``sh FILE``."""
+
+    async def __call__(
+        self,
+        *,
+        path: str,
+        words: tuple[str, ...],
+        cwd: str,
+        env: Mapping[str, str],
+        stdin: bytes | None,
+        arg0: str | None,
+    ) -> ExecStreams: ...
 
 
 class RefusalLog:
@@ -70,9 +105,10 @@ class RefusalLog:
             facts.append(classified(ErrorKind.truncated, detail=message, data=rollup, severity=Severity.warning))
         return facts
 
-    def keep(self, fact: ResultError) -> None:
+    def keep(self, fact: ResultError, *, hint: bool = True) -> None:
         """Keep ``fact`` as a warning of the line, once, while fewer than the limit are kept."""
-        self._owe_hint(fact)
+        if hint:
+            self._owe_hint(fact)
         key = (str(fact.kind), fact.path, fact.message)
         if key in self._facts:
             return
@@ -220,20 +256,24 @@ class _Reading(NamedTuple):
 class ProgramRunner:
     """Resolves host-served programs, gathers requested stdin, and streams output replies."""
 
-    def __init__(self, log: RefusalLog) -> None:
+    def __init__(self, log: RefusalLog, *, words: frozenset[str] | None = None) -> None:
         self._log = log
+        self._words = words
         self._running: dict[str, list[tuple[bytes, bytes, int | None]]] = {}
         self._reading: dict[str, _Reading] = {}
 
     async def start(self, caller: Caller, args: dict[str, Any]) -> tuple[str, object]:
-        """Resolve a program name: vfs's own program, run now, the library's, a refusal, or not found."""
+        """Resolve a program name: vfs's own program, run now, the library's, a refusal, or not found.
+
+        Where the line holds only some of the words vfs ships, the name typed is judged before a short
+        spelling is mapped, and a word it does not hold is not found, so the machine looks it up on ``PATH``.
+        """
         name = SPELLINGS.get(args["name"], args["name"])
         if name in REFUSED_PROGRAMS:
             self._log.keep(classified(ErrorKind.unsupported, detail=f"{name}: {REFUSED_PROGRAMS[name]}"))
             return "refused", (126, REFUSED_PROGRAMS[name])
-        if name in UNKNOWN_PROGRAMS:
-            self._log.keep(classified(ErrorKind.unrecognized, detail=f"{name}: {UNKNOWN_PROGRAMS[name]}"))
-            return "refused", (127, UNKNOWN_PROGRAMS[name])
+        if self._words is not None and args["name"] not in self._words:
+            return "error", "not_found"
         program = PROGRAMS.get(name)
         if program is None:
             return "error", "not_found"
@@ -246,7 +286,7 @@ class ProgramRunner:
             bound = DEFAULT_STDIN_BYTES if ran.max_bytes is None else ran.max_bytes
             self._reading[args["key"]] = _Reading(program, asked, bound, bytearray())
             return "started", True
-        self._running[args["key"]] = _replies(ran)
+        self._running[args["key"]] = _replies_from_writes(ran.writes, ran.status)
         # A program that did not ask reads nothing: its input stays for the line's next reader.
         return "started", False
 
@@ -268,21 +308,399 @@ class ProgramRunner:
             ran = await reading.program(caller, reading.asked._replace(stdin=bytes(reading.gathered)))
             # A program handed its input has what it asked for, and answers with what it ran.
             assert isinstance(ran, Ran)
-            self._running[key] = _replies(ran)
+            self._running[key] = _replies_from_writes(ran.writes, ran.status)
         replies = self._running[key]
         reply = replies.pop(0)
         if not replies:
             del self._running[key]
         return "output", reply
 
+    def drop(self, key: str) -> None:
+        """Let go of a program the machine left: one still gathering its input never runs."""
+        self._reading.pop(key, None)
+        self._running.pop(key, None)
 
-def _replies(ran: Ran) -> list[tuple[bytes, bytes, int | None]]:
-    """A program's writes as the replies to its feeds, in order, its status on the last."""
+
+class CommandLookup:
+    """Resolves command-word candidates in one batched ``stat`` (or metered per-candidate ``stat`` for anonymous)."""
+
+    def __init__(
+        self,
+        fs: Router,
+        authority: Authority,
+        log: RefusalLog,
+        *,
+        draw: Callable[[], None],
+    ) -> None:
+        self._fs = fs
+        self._authority = authority
+        self._log = log
+        self._draw = draw
+
+    async def lookup(self, candidates: Sequence[str], command: str | None) -> tuple[str, object]:
+        """Resolve *candidates* in order, returning ``found`` entries or a 126/127 ``refused`` reply.
+
+        A ``found`` reply keeps no warning, even with no runnable entry: the ``stat``
+        answered, so the machine's 126 or 127 and bash's line are the whole answer. A
+        ``stat`` refused whole is kept as a warning before the 126 ``refused`` reply, and
+        a miss of a hinted name keeps one ``vfs.unrecognized`` warning before its 127. A word
+        with a slash whose path goes through a file answers ``not_a_directory``. Candidates of
+        :data:`LIST_OFFLOAD_BYTES` or more in all are judged in one hop to the process pool, since
+        a word too long to be stored costs the event loop its whole length and is asked of nobody.
+        """
+        judge = partial(_valid_candidates, candidates)
+        short = sum(map(len, candidates)) < LIST_OFFLOAD_BYTES
+        by_path = judge() if short else await call_offloaded(offload_pool(), judge)
+        if not by_path:
+            return self._miss(command)
+        if self._authority.is_anonymous:
+            return await self._lookup_anonymous(by_path, command)
+        return await self._lookup_named(by_path, command)
+
+    async def _lookup_anonymous(self, by_path: dict[str, int], command: str | None) -> tuple[str, object]:
+        entries: list[tuple[int, str, bool, bool]] = []
+        for step, (path, index) in enumerate(by_path.items()):
+            if step > 0:
+                self._draw()
+            result = await self._fs.stat(path, columns=LOOKUP_COLUMNS, authority=self._authority)
+            fatal = [fact for fact in result.failures if not _is_lookup_miss(fact, anonymous=True)]
+            if fatal:
+                for fact in fatal:
+                    self._log.keep(fact)
+                return "refused", (126, lookup_refusal_message(fatal[0]))
+            if result.rows:
+                entry = _lookup_entry(index, result.rows[0])
+                entries.append(entry)
+                _, kind, executable, readable = entry
+                if command is not None and kind == "file" and executable and readable:
+                    return "found", entries
+            elif command is None and len(by_path) == 1 and _goes_through_a_file(result.failures):
+                return "error", "not_a_directory"
+        if not any(kind == "file" for _, kind, _, _ in entries):
+            return self._miss(command, entries)
+        return "found", entries
+
+    async def _lookup_named(self, by_path: dict[str, int], command: str | None) -> tuple[str, object]:
+        retried = False
+        while by_path:
+            if retried:
+                self._draw()
+            result = await self._fs.stat(paths=list(by_path), columns=LOOKUP_COLUMNS, authority=self._authority)
+            if not result.rows:
+                rejected = {
+                    str(fact.path)
+                    for fact in result.failures
+                    if fact.kind == ErrorKind.invalid and fact.path is not None and str(fact.path) in by_path
+                }
+                if rejected:
+                    for bad in rejected:
+                        del by_path[bad]
+                    retried = True
+                    continue
+            fatal = [fact for fact in result.failures if not _is_lookup_miss(fact, anonymous=False)]
+            if fatal:
+                for fact in fatal:
+                    self._log.keep(fact)
+                return "refused", (126, lookup_refusal_message(fatal[0]))
+            if command is None and len(by_path) == 1 and _goes_through_a_file(result.failures):
+                return "error", "not_a_directory"
+            rows_by_path = {str(row.path): row for row in result.rows}
+            entries = [
+                _lookup_entry(index, row)
+                for path, index in by_path.items()
+                if (row := rows_by_path.get(path)) is not None
+            ]
+            if not any(kind == "file" for _, kind, _, _ in entries):
+                return self._miss(command, entries)
+            return "found", entries
+        return self._miss(command)
+
+    def _miss(
+        self, command: str | None, entries: list[tuple[int, str, bool, bool]] | None = None
+    ) -> tuple[str, object]:
+        """Answer a lookup miss with a host hint when *command* is in ``UNKNOWN_PROGRAMS``, else ``found``."""
+        if command is not None and (hint := UNKNOWN_PROGRAMS.get(command)) is not None:
+            self._log.keep(classified(ErrorKind.unrecognized, detail=f"{command}: {hint}"))
+            return "refused", (127, hint)
+        return "found", [] if entries is None else entries
+
+
+class ExecRunner:
+    """Dispatches ``Execute`` requests via ``exec_streams`` (or ``bash``/``sh`` interpreter) and streams replies."""
+
+    def __init__(
+        self,
+        fs: Router,
+        authority: Authority,
+        log: RefusalLog,
+        *,
+        run_interpreter: InterpreterRunner,
+    ) -> None:
+        self._fs = fs
+        self._authority = authority
+        self._log = log
+        self._run_interpreter = run_interpreter
+        self._running: dict[str, list[tuple[bytes, bytes, int | None]]] = {}
+        self._reading: dict[str, _PendingExec] = {}
+        self._saved_blocks: list[SavedBlock] = []
+
+    @property
+    def saved_blocks(self) -> tuple[SavedBlock, ...]:
+        """Binary blocks saved by commands run during this line, in execution order."""
+        return tuple(self._saved_blocks)
+
+    def owns(self, key: str) -> bool:
+        """Whether *key* belongs to an in-flight ``Execute`` call."""
+        return key in self._running or key in self._reading
+
+    async def execute(self, args: dict[str, Any]) -> tuple[str, object]:
+        """Start one ``Execute`` request, gathering directly connected stdin only when the target accepts it."""
+        key: str = args["key"]
+        path: str = args["path"]
+        words = tuple(args["args"])
+        cwd: str = args["cwd"]
+        piped = bool(args["piped"])
+        env = dict(args["env"])
+        interpreter = bool(args["interpreter"])
+        arg0: str | None = args.get("arg0")
+        timeout_ms: int | None = args.get("timeout_ms")
+        if interpreter and resolve_path(path).path is None:
+            self._log.keep(classified(ErrorKind.not_found, detail="No such file or directory"))
+            return "refused", (127, "No such file or directory")
+        stdin: bytes | None = None
+        if piped:
+            wants_input = (
+                True if interpreter else await self._fs.exec_takes_input(path, words, authority=self._authority)
+            )
+            if wants_input:
+                self._reading[key] = _PendingExec(path, words, cwd, env, interpreter, arg0, timeout_ms, bytearray())
+                return "started", True
+            stdin = b""
+        outcome = await self._invoke(path, words, cwd, env, stdin, interpreter, arg0, timeout_ms)
+        if isinstance(outcome, _ExecTimedOut):
+            return "timed_out", None
+        if isinstance(outcome, _ExecRefused):
+            return "refused", (outcome.status, outcome.message)
+        self._running[key] = outcome.replies
+        return "started", False
+
+    async def feed(self, args: dict[str, Any]) -> tuple[str, object]:
+        """Gather directly connected stdin up to ``DEFAULT_STDIN_BYTES`` and stream the target's ordered writes."""
+        key: str = args["program"]
+        pending = self._reading.get(key)
+        if pending is not None:
+            room = DEFAULT_STDIN_BYTES + 1 - len(pending.gathered)
+            pending.gathered.extend(args["data"][:room])
+            if len(pending.gathered) > DEFAULT_STDIN_BYTES:
+                del self._reading[key]
+                detail = f"standard input exceeded {DEFAULT_STDIN_BYTES} bytes"
+                target_path = resolve_path(pending.path).path
+                self._log.keep(classified(ErrorKind.budget_exhausted, target_path, detail=detail))
+                return "refused", (137, detail)
+            if not args["eof"]:
+                return "output", (b"", b"", None)
+            del self._reading[key]
+            outcome = await self._invoke(
+                pending.path,
+                pending.words,
+                pending.cwd,
+                pending.env,
+                bytes(pending.gathered),
+                pending.interpreter,
+                pending.arg0,
+                pending.timeout_ms,
+            )
+            if isinstance(outcome, _ExecTimedOut):
+                return "timed_out", None
+            if isinstance(outcome, _ExecRefused):
+                return "refused", (outcome.status, outcome.message)
+            self._running[key] = outcome.replies
+        replies = self._running[key]
+        reply = replies.pop(0)
+        if not replies:
+            del self._running[key]
+        return "output", reply
+
+    def drop(self, key: str) -> None:
+        """Let go of a command the machine left: one still gathering its input never runs."""
+        self._reading.pop(key, None)
+        self._running.pop(key, None)
+
+    async def _invoke(
+        self,
+        path: str,
+        words: tuple[str, ...],
+        cwd: str,
+        env: dict[str, str],
+        stdin: bytes | None,
+        interpreter: bool,
+        arg0: str | None,
+        timeout_ms: int | None,
+    ) -> _ExecOutput | _ExecRefused | _ExecTimedOut:
+        """Call ``exec_streams`` or the interpreter runner, enforcing *timeout_ms* and mapping refusals."""
+        coro = (
+            self._run_interpreter(
+                path=path,
+                words=words,
+                cwd=cwd,
+                env=env,
+                stdin=stdin,
+                arg0=arg0,
+            )
+            if interpreter
+            else self._fs.exec_streams(
+                path,
+                words,
+                stdin=stdin,
+                cwd=cwd,
+                env=env,
+                authority=self._authority,
+            )
+        )
+        if timeout_ms is not None:
+            scope = _exec_timeout(timeout_ms / 1000.0)
+            try:
+                async with scope:
+                    streams = await coro
+            except TimeoutError:
+                if scope.expired():
+                    return _ExecTimedOut()
+                raise
+        else:
+            streams = await coro
+        if streams.saved:
+            self._saved_blocks.extend(streams.saved)
+        run = streams.run
+        emit_hint = not streams.writes
+        for fact in run.errors:
+            self._log.keep(fact, hint=emit_hint)
+        if not run.success and not streams.writes:
+            fatal = run.failures[0] if run.failures else None
+            target_name = path.rsplit("/", 1)[-1]
+            message = (
+                _exec_refusal_message(fatal, interpreter=interpreter, target_name=target_name)
+                if fatal is not None
+                else "Permission denied"
+            )
+            return _ExecRefused(run.exit_code, message)
+        return _ExecOutput(_replies_from_writes(streams.writes, run.exit_code))
+
+
+def lookup_refusal_message(fact: ResultError) -> str:
+    """Format a lookup-ending ``stat`` refusal in bash's words."""
+    if host_error_code(fact.kind) == "permission_denied":
+        return "Permission denied"
+    return reason(fact)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+class _PendingExec(NamedTuple):
+    """An ``Execute`` request gathering directly connected stdin before invoking ``exec_streams`` or interpreter."""
+
+    path: str
+    words: tuple[str, ...]
+    cwd: str
+    env: dict[str, str]
+    interpreter: bool
+    arg0: str | None
+    timeout_ms: int | None
+    gathered: bytearray
+
+
+class _ExecOutput(NamedTuple):
+    """Streamed output replies from a completed ``Execute`` invocation."""
+
+    replies: list[tuple[bytes, bytes, int | None]]
+
+
+class _ExecRefused(NamedTuple):
+    """A refused ``Execute`` invocation with no stream output."""
+
+    status: int
+    message: str
+
+
+class _ExecTimedOut(NamedTuple):
+    """An ``Execute`` invocation ended by its ``timeout_ms`` bound."""
+
+
+def _valid_candidates(candidates: Sequence[str]) -> dict[str, int]:
+    """Each distinct valid path of *candidates*, with its first place among them."""
+    by_path: dict[str, int] = {}
+    for index, raw in enumerate(candidates):
+        valid = _lookup_candidate(raw)
+        if valid is not None:
+            by_path.setdefault(valid, index)
+    return by_path
+
+
+def _lookup_candidate(raw: str) -> str | None:
+    """Return the normalized candidate path when valid at a face, else ``None``."""
+    resolved = resolve_path(raw)
+    if resolved.path is None:
+        return None
+    live = strip_face_trash_head(resolved.path)
+    checked = resolved.path if live is None else live
+    if is_meta_path(checked):
+        return None
+    if live is not None and byte_length(live) > MAX_STORED_PATH_LENGTH:
+        return None
+    return str(resolved.path)
+
+
+def _lookup_entry(index: int, row: EntryRow) -> tuple[int, str, bool, bool]:
+    """A found candidate as the machine takes it: its place on ``PATH``, its kind, its bit, and whether it reads."""
+    return index, _LOOKUP_KIND.get(row.kind or "", "file"), row.executable is True, row.can_read is True
+
+
+def _is_lookup_miss(fact: ResultError, *, anonymous: bool) -> bool:
+    """Whether a ``stat`` failure during command lookup counts as an absent candidate rather than a lookup failure."""
+    if fact.kind == ErrorKind.not_found:
+        return True
+    if anonymous and fact.kind == ErrorKind.unauthenticated:
+        return True
+    return fact.kind in (ErrorKind.wrong_kind, ErrorKind.invalid) and fact.path is not None
+
+
+def _goes_through_a_file(failures: Sequence[ResultError]) -> bool:
+    """Whether a ``stat`` of one path failed because the path goes through a file."""
+    return any(fact.kind == ErrorKind.wrong_kind for fact in failures)
+
+
+def _exec_refusal_message(fact: ResultError, *, interpreter: bool, target_name: str = "") -> str:
+    """Format a failed ``exec`` or ``bash`` refusal with no stream output in bash's words."""
+    code = host_error_code(fact.kind)
+    if code == "permission_denied":
+        return "Permission denied"
+    if code == "not_found":
+        return "No such file or directory"
+    if fact.kind == ErrorKind.wrong_kind:
+        contract = KIND_CONTRACTS.get(fact.kind)
+        detail = fact.message.removeprefix(f"{contract.phrase}: " if contract is not None else "")
+        if (fact.data or {}).get("kind") == "directory" or detail == "directory":
+            return "Is a directory"
+        if detail in ("", "file"):
+            return "Not a directory"
+        if interpreter and detail.startswith("cannot execute binary file"):
+            return "cannot execute binary file"
+        return detail
+    message = reason(fact)
+    if not interpreter and target_name and message.startswith(f"{target_name}: "):
+        return message.removeprefix(f"{target_name}: ")
+    return message
+
+
+def _replies_from_writes(writes: tuple[tuple[int, bytes], ...], status: int) -> list[tuple[bytes, bytes, int | None]]:
+    """Ordered ``(stream, bytes)`` writes as feed replies, carrying *status* on the last."""
     replies: list[tuple[bytes, bytes, int | None]] = [
-        (chunk, b"", None) if stream == 1 else (b"", chunk, None) for stream, chunk in ran.writes
+        (chunk, b"", None) if stream == 1 else (b"", chunk, None) for stream, chunk in writes
     ]
     if replies:
-        replies[-1] = (*replies[-1][:2], ran.status)
+        replies[-1] = (*replies[-1][:2], status)
     else:
-        replies.append((b"", b"", ran.status))
+        replies.append((b"", b"", status))
     return replies

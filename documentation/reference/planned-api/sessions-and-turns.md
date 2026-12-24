@@ -49,7 +49,7 @@ A handle is one request's. A verb through a handle is not a use of the session, 
 
 ### The Id
 
-An id is anything one segment of a VFS path may hold, written as a path keeps it: not empty, no `/`, no control character, none of the format characters a path refuses, nothing that normalisation would change, and at most 255 bytes in UTF-8. It may not be `.`, `..`, `.vfs` or `.agents`. It is kept exactly as given and compared byte for byte, so `Conv_1` and `conv_1` are two sessions. It must be a `str`, so an integer or a `UUID` is refused. An id VFS makes is one no caller can guess. A turn id is held to the same rule.
+An id is anything one segment of a VFS path may hold, written as a path keeps it: not empty, no `/`, no control character, none of the format characters a path refuses, nothing that normalisation would change, and at most 255 bytes in UTF-8. It may not be `.`, `..` or `.vfs`. It is kept exactly as given and compared byte for byte, so `Conv_1` and `conv_1` are two sessions. It must be a `str`, so an integer or a `UUID` is refused. An id VFS makes is one no caller can guess. A turn id is held to the same rule.
 
 ### The Owner
 
@@ -304,7 +304,7 @@ A session expires `session_lifetime` after its last use, which is its last `fs.s
 
 | What | Value |
 |---|---|
-| A session id, and a turn id | One segment of a path, at most 255 bytes, not `.`, `..`, `.vfs` or `.agents` |
+| A session id, and a turn id | One segment of a path, at most 255 bytes, not `.`, `..` or `.vfs` |
 | An audience | 1 to 64 people |
 | `session_lifetime` | One year after the last `fs.session` call. A floor, applied by `fs.destroy()`. |
 | What one session remembers | 16 MiB of stamps, about 53,000 files at paths of 57 bytes. The earliest turns are forgotten first. |
