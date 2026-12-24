@@ -73,8 +73,8 @@ FRESH_WALK_ROWS: Final = 1_000
 # The bytes of text one call of the engine is handed, so a batch's bodies are never encoded all at once.
 _DERIVE_BATCH_BYTES: Final = 8 * 1024 * 1024
 
-SIGNED_PAGE_BINDS: Final = 4
-"""What :func:`signed_page` binds beyond the page it wraps: the tag, the seek, and its limit, an offset beside it."""
+SIGNED_PAGE_BINDS: Final = 2
+"""What :func:`signed_page` binds beyond the page it wraps: the tag, and the seek past the page before."""
 
 # The function a SQLite connection registers: a signature's bits and a pattern's packed tests in, 1 or 0 out.
 _REGISTERED_TEST: Final = "vfs_signature_admits"
@@ -268,12 +268,14 @@ def signed_scan(tables: VFSTables, profile: DialectProfile, plan: Sequence[Seque
     return None if tests is None else SignedScan(tables.fresh.alias("fresh"), tests)
 
 
-def signed_page(page: Select[Any], scan: SignedScan, limit: int) -> Select[Any]:
-    """The first *limit* rows of *page* that hold no valid signature or one that admits the pattern, in path order.
+def signed_page(page: Select[Any], scan: SignedScan) -> Select[Any]:
+    """The rows of *page* that hold no valid signature or one that admits the pattern, in no order.
 
     *page* selects a bounded run of entry rows by path, with the three columns :func:`valid` reads. The statement
     always answers a row: ``page_end`` and ``page_rows`` say where the run stopped and how many rows it held, so the
-    caller knows whether another follows, and the columns of *page* are all null where it admitted nothing.
+    caller knows whether another follows, and the columns of *page* are all null where it admitted nothing. It
+    sorts nothing itself: the run bounds what it answers, and an engine that cannot see the run's order would sort
+    the admitted rows again, so the caller orders them.
     """
     run = page.cte("page")
     edge = select(func.max(run.c.path).label("page_end"), func.count().label("page_rows")).select_from(run).subquery()
@@ -282,8 +284,6 @@ def signed_page(page: Select[Any], scan: SignedScan, limit: int) -> Select[Any]:
         select(run)
         .select_from(run.outerjoin(fresh, valid(fresh.c, run.c)))
         .where(or_(fresh.c.entry_id.is_(None), SignatureTest(fresh.c.bits, scan.tests)))
-        .order_by(run.c.path)
-        .limit(limit)
         .subquery()
     )
     return select(edge, kept).select_from(edge.outerjoin(kept, true()))

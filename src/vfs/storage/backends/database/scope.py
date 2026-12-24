@@ -417,12 +417,16 @@ async def _signed_rows(
     size = SCAN_PAGE_ROWS + 1
     page = scan.limit(size)
     while True:
-        found = (await session.execute(signed_page(page, signed, limit - len(rows)))).mappings().all()
-        rows += [row for row in found if row["entry_id"] is not None]
+        found = (await session.execute(signed_page(page, signed))).mappings().all()
+        rows += sorted((row for row in found if row["entry_id"] is not None), key=_path_of)
         edge = found[0]
         if len(rows) >= limit or edge["page_rows"] < size or deadline.expired():
-            return rows
+            return rows[:limit]
         page = scan.where(entry.c.path > edge["page_end"]).limit(size)
+
+
+def _path_of(row: RowMapping) -> str:
+    return row["path"]
 
 
 def _packed(clauses: Sequence[Clause], cap: int) -> list[Clause]:

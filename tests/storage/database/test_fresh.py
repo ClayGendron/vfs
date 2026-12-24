@@ -573,6 +573,16 @@ class TestTheFilteredScanIsPaged:
         found = await storage.grep(pattern="plain words", authority=SYSTEM)
         assert len(found.rows) == 3 and len(_pages(statements)) == 1
 
+    async def test_a_page_sorts_nothing_but_its_own_run(
+        self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: a second sort of the rows a page admits, which an engine blind to the page's order pays for."""
+        monkeypatch.setattr(scope_module, "SCAN_PAGE_ROWS", 7)
+        await _write(storage, PLAIN)
+        statements = recorded(storage)
+        assert await _grep(storage, "plain words") == sorted(PLAIN)
+        assert [sql.count("ORDER BY") for sql in _pages(statements)] == [1, 1, 1]
+
 
 class TestTheTestInTheStatement:
     async def test_ten_patterns_take_no_more_of_the_statement_cache_than_one(self, storage: DatabaseStorage) -> None:
