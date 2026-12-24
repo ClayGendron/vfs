@@ -34,6 +34,8 @@ A chunk of a YAML file starts and ends where a reader would cut it, and a search
 | Chunks that begin at a top-level key | 6.0% | 7.0% |
 
 - So by both measures taken, the grammar gives no better cuts, and it breaks more lines.
+- EXECUTED, `places.py` of [the grammar work's second spike](../2026-12-24-a-pass-survives-a-file-its-grammar-cannot-parse/spikes/05/README.md): in 2 of the 1,225 files the grammar ends its tree early, and the rest of the text is in no chunk today, 96% of one file. Both hold lines that are not YAML, a template's in one and HTML in the other. The worker's spec widens the last chunk over what is left, so the loss ends with it, and the cuts of such a file are then the plain splitter's.
+- EXECUTED: a template line is enough. A 3,034-byte file whose first line is `{{- if .x }}`, as chart templates have, gives one span of 2 bytes. The worker's spec raises `CHUNK_GENERATION` to 3 for this, so every stored file is split again and the loss is mended there. It is no longer a reason for this change.
 - Neither measure is a measure of search. No ranking was run on YAML under either splitter.
 - READ: the scanner's fault, which ends the process at 254 levels of nesting, is reported upstream and not fixed in a release.
 
@@ -41,14 +43,14 @@ A chunk of a YAML file starts and ends where a reader would cut it, and a search
 
 A chunk that begins in the middle of a line shows a reader half a value, and its words are split from their key. It may also rank worse. That second part is a guess.
 
-The cost of the change is known. It raises `CHUNK_GENERATION` from 2 to 3, and the next rebuild splits every file of the corpus again, 10,000,000 at the reference deployment and about 4 hours on four lanes. Only YAML's chunks get new text, so only those are embedded again.
+The cost of the change is known. It raises `CHUNK_GENERATION` once more, from the 3 the worker's spec sets, and the next rebuild splits every file of the corpus again, 10,000,000 at the reference deployment and about 4 hours on four lanes. Only YAML's chunks get new text, so only those are embedded again.
 
 ## Choices this leaves
 
 - **Whether to change at all.** The evidence is of cuts and not of retrieval. A golden set of questions over YAML files, ranked under both splitters, would decide it.
 - **Plain text, or a splitter that knows YAML's top level.** A cut at each line that starts in the first column with a key, and the plain splitter inside a section that is too long, needs no grammar. It was not built or measured.
 - **Whether the grammar leaves the wheel.** If YAML takes the plain splitter, `tree-sitter-yaml` can leave `Cargo.toml` and `chunk.rs`, and `yaml` joins `STRUCTURE_FALLBACK_GRAMMARS`.
-- **When.** A raise of the generation splits every file again whatever it is for. The change is cheapest in a release that raises the number for another reason too.
+- **When.** A raise of the generation splits every file again whatever it is for. The worker's work raises it to 3 for a reason of its own. A choice made before that lands shares its one split; a choice made after it pays for another.
 
 ## Tests
 
@@ -59,6 +61,7 @@ The cost of the change is known. It raises `CHUNK_GENERATION` from 2 to 3, and t
 ## Not checked
 
 - Retrieval, under any splitter.
+- How many templated YAML files an enterprise holds. Each may be a file whose tree ends early.
 - Whether the 1,225 files are like the YAML of an enterprise's share. They came from the checkouts of open-source projects.
 - The other data grammars, `json` and `toml`, by the same two measures.
 

@@ -10,7 +10,7 @@ On SQLite, a write never waits while a pass splits text. It waits behind the pas
 
 - The sliced chunk pass, built on `dev`: `chunk_dirty` in `src/vfs/storage/backends/database/indexing.py`, and `_chunk_pass` in `maintenance.py`.
 - The index lease and its fence, built on `dev`: `maintenance.py`, `lease_fenced`.
-- The grammar worker, which is specified and not built. Neither waits for the other in principle, but both rewrite `chunk_dirty` and `_chunk_pass`, so the second to land takes the first's shape. The worker's deadline is what bounds a split.
+- The grammar worker, which is specified and not built. Neither waits for the other in principle, but both rewrite `chunk_dirty` and `_chunk_pass`, so the second to land takes the first's shape. The worker's deadline bounds one parse, and its `SLICE_SECONDS` bounds a slice.
 
 ## Terms
 
@@ -29,8 +29,21 @@ On SQLite, a write never waits while a pass splits text. It waits behind the pas
 
 - EXECUTED: with one stalling 255 KB Lua file in a rebuild, a write to another path begun during the split waited 9.7 s for a split of 9.5 s. An earlier run gave 13.5 s for 13.4 s (`spikes/04/writer.py` of the grammar work).
 - EXECUTED: an ordinary slice splits in 65 to 110 ms.
-- INFERRED: under the worker's bounds one stalling file holds the writer for 10 seconds, and a slice of 64 stalling files of 16 KB for about 160.
-- READ: SQLite's `busy_timeout` is 5,000 ms (`dialects.py:482`). A write that outwaits it and its retries is answered `conflict`. That answer was not seen in a run.
+- INFERRED: with the worker built, a slice hands out no body after its first second, so it holds the writer for at most 11 seconds however many of its files stall, and 20 where a pool of one lane begins with a Markdown file that stalls twice. After such a slice the pass waits 0.15 seconds with no transaction open, and a waiting write goes in.
+- READ: SQLite's `busy_timeout` is 5,000 ms (`dialects.py:482`). A write that outwaits it and its retries is answered `conflict`.
+- EXECUTED, [`turns.py`](../2026-12-24-a-pass-survives-a-file-its-grammar-cannot-parse/spikes/05/turns.py): a waiting write gets no turn between two slices as the pass stands, because SQLite tries again at most 100 ms apart and the pass begins its next slice at once. Over ten slices, a write begun in the first waited for all ten, at each length tried:
+
+| Each slice holds the writer for | The write waited |
+|---|---|
+| 0.1 s | 1.2 s |
+| 0.5 s | 5.1 s |
+| 1 s | 10.0 s |
+| 11 s | 20.3 s, and was answered `conflict` |
+
+## What the worker's bound leaves to this work
+
+- **One stalled file still costs up to 11 seconds**, against a ruling of half a second. Only a split outside the transaction ends that.
+- **A long run of ordinary slices still keeps a write out.** Each holds the writer for a tenth of a second and the worker's work adds no wait after them. The table above says the wait is then for the run and not for the slice. With the split outside, the writer is free for most of each slice, and the wait should end by itself. That is to be shown by the same script.
 
 ## The direction the evidence supports
 
@@ -67,6 +80,7 @@ States and counts, never clocks.
 
 - `tests/storage/database/test_indexing.py`, on SQLite: the split is held at a gate, and a write to another path returns while the gate is shut. It fails today, so it runs in a child process with a backstop.
 - The same gate, with an edit, a delete, a purge and a move of a file in the slice, one case each. After the pass and one more, the chunks, the links and the index are those of the last text, and no row names an entry that is gone.
+- A write begun while a pass of ten ordinary slices runs is answered before the pass ends, counted in slices and not in seconds.
 - The number of transactions and statements of a slice, before and after.
 - `tests/support/storage_contract.py`, on every server leg: the same four races.
 

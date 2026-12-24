@@ -209,10 +209,29 @@ EXECUTED: with SIGCHLD ignored, the heap exit is read as status 0 and called `di
 - **Simplicity.** A native helper, a kept pool, a batch in one trip and a second try were each weighed, and the simpler one was taken. M1 and M4 are the two places where less mechanism gives more.
 - **Notes with no rank.** On Windows a low page file may answer an error outside the four numbers; M4's rule covers it. The worker keeps the host's environment, which the accepted limits state. `mutants.py` should state its running time.
 
-## Disposition
-
-This section awaits the author.
-
 ## Verdict
 
 **Not yet: M1, M2, M3, M4, M5, M6 and M7.** The containment itself holds: no path was found by which the host parses after the build.
+
+## Dispositions
+
+Written on 2026-12-24, after the amendment of [the spec](../spec.md). Nothing here changes the verdict above, which is of the text at `aee35c19`.
+
+- **M1, accepted.** Closed in decision 7, "The repair must reach the index, and must not reach the scan", with `indexed_epoch IS NULL` as the mark, and by `test_an_able_host_repairs_plain_chunks_once`, which counts 0 rows on the scanned side before the publish, and `test_a_repair_that_dies_before_its_publish_is_finished_by_the_next`. Run in `spikes/05/mark.py`.
+- **M2, accepted, by another mechanism than the fix text.** Closed in decision 3: an answer carries places and no text, its cap follows from the size of the request, and no sound worker can meet it. The first body of the finding answers 4.1 MB and not 355. The memory figures are the measured peak, 351 MB, in decision 4, "Cost" and the documentation.
+- **M3, accepted, by another mechanism in part.** Closed in decision 3: lines, contexts and texts are made by the host and cannot be refused by a database; the cover of the text is checked. The fix text's check of blank text would have refused sound answers, in 2 of 41,329 ordinary files among others, so the worker widens such an answer first. Closed by `test_an_answer_that_does_not_cut_the_body_is_garbled` and `test_a_sound_answer_is_never_garbled`.
+- **Decision 9, changed after the review.** The review found it to hold with no generation raised. The widened spans of M3 change how some files are cut, so `CHUNK_GENERATION` is now raised to 3. Closed by `test_a_file_of_generation_2_is_split_again_and_holds_all_its_text`.
+- **M4, accepted.** Closed in decision 7, the two cases of a pool that has had a worker and one that has not, and by the two tests named for them, with a case for the thread.
+- **M5, accepted.** Closed in decision 4, the look before a body is sent, in "Accepted limits", and by `test_a_worker_that_died_idle_blames_no_body`.
+- **M6, accepted, with one addition.** Closed in decision 10: `SLICE_SECONDS`, the rest carried in the cursor, and a new table of holds. A slice makes one `ask` in entry order, so one stalling file costs one deadline and a second, and not two deadlines, wherever there are two lanes. The addition is `WRITER_TURN`: a run showed that a waiting write gets no turn between slices without it. Closed by `test_a_slow_slice_is_cut_and_its_rest_carried`, `test_an_empty_slice_never_happens` and `test_a_spent_slice_hands_out_no_body`.
+- **M7, accepted.** Closed in "Tests": six endings, one cheap body each, about 0.2 seconds and 11 starts, with no `slow` case left. The full set is a script.
+- **L1, accepted.** Decision 1 for the rung, decision 7 for `WorkerShortage`.
+- **L2, accepted.** Decision 5, "What stays unbounded".
+- **L3, accepted.** "Builds on", with the call and the plain stamp that spec then needs.
+- **L4, accepted.** Decision 1, the lint; `cuts.rs` is one more file that may not name `tree_sitter`.
+- **L5, accepted.** Decision 5, how the deadline is tested.
+- **L6, accepted.** Decision 2, "Which Python", and a case in `test_no_interpreter_starts_nothing`.
+- **L7, accepted.** Decision 6, "The end of a pass".
+- **L8, accepted.** Decision 4, with what two passes at once cost, and the production page.
+- **L9, accepted.** "Cost", "A mixed fleet", and the production page.
+- **L10, accepted.** Decision 5, below the table of bounds.
