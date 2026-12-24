@@ -1,0 +1,50 @@
+{
+ "batch of 10,000, hash": {
+  "chunks": 63371,
+  "requests": 31,
+  "chunk": {
+   "wall_ms": 49081.3,
+   "cpu_ms": 27557.9
+  },
+  "grams and terms": {
+   "wall_ms": 6432.8,
+   "cpu_ms": 2910.9
+  },
+  "write with chunk rows": {
+   "wall_ms": 7640.2,
+   "cpu_ms": 3370.4
+  },
+  "embed": {
+   "wall_ms": 13408.9,
+   "cpu_ms": 7403.3
+  },
+  "land the vectors": {
+   "wall_ms": 7406.4,
+   "cpu_ms": 3166.0
+  }
+ },
+ "batch of 10,000, remote 200 ms": {
+  "chunks": 63371,
+  "requests": 99,
+  "chunk": {
+   "wall_ms": 60587.0,
+   "cpu_ms": 31075.5
+  },
+  "grams and terms": {
+   "wall_ms": 9259.3,
+   "cpu_ms": 4721.0
+  },
+  "write with chunk rows": {
+   "wall_ms": 9100.2,
+   "cpu_ms": 4226.2
+  },
+  "embed": {
+   "wall_ms": 22712.4,
+   "cpu_ms": 9010.7
+  },
+  "land the vectors": {
+   "wall_ms": 7641.1,
+   "cpu_ms": 3503.2
+  }
+ }
+}

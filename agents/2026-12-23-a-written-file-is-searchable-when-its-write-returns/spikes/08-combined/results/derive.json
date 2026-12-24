@@ -1,0 +1,32 @@
+{
+ "4 KB": {
+  "bytes": 4143,
+  "chunks": 3,
+  "signature_bytes": 512,
+  "split_whole": 0.72,
+  "fold_and_find_grams_kernel": 0.008,
+  "signature_python": 0.823,
+  "tokenize_whole": 0.084,
+  "tokenize_changed_chunk": 0.03
+ },
+ "27 KB": {
+  "bytes": 27028,
+  "chunks": 18,
+  "signature_bytes": 2048,
+  "split_whole": 8.413,
+  "fold_and_find_grams_kernel": 0.108,
+  "signature_python": 4.927,
+  "tokenize_whole": 0.767,
+  "tokenize_changed_chunk": 0.04
+ },
+ "100 KB": {
+  "bytes": 99365,
+  "chunks": 60,
+  "signature_bytes": 2048,
+  "split_whole": 19.496,
+  "fold_and_find_grams_kernel": 0.287,
+  "signature_python": 15.78,
+  "tokenize_whole": 1.95,
+  "tokenize_changed_chunk": 0.011
+ }
+}

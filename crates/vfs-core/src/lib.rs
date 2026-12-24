@@ -34,8 +34,10 @@ mod lexical_tables;
 mod links;
 mod postings;
 mod signals;
+mod signature;
 mod vectors;
 mod verify;
+mod words;
 mod worker;
 
 #[cfg(feature = "python")]
@@ -53,7 +55,7 @@ pub use diff::{
     DEFAULT_MAX_CHANGED_BYTES, DEFAULT_MAX_EDIT_DISTANCE, count_lines, line_diff_stats, line_diff_stats_batch,
 };
 pub use glob::{Atom, GlobProgram, GlobSet, MAX_GROUPS, ProgramError, judge_batch};
-pub use gram_fold::{GRAM_FOLD_LARGEST_ORBIT, gram_fold, gram_fold_digest, gram_fold_entries, gram_fold_into};
+pub use gram_fold::{GRAM_FOLD_LARGEST_ORBIT, gram_fold, gram_fold_digest, gram_fold_entries, gram_fold_into, normalize_and_fold};
 pub use gram_plan::{MAX_CLASS_MEMBERS, MAX_VARIANT_WIDTH, gram_plan};
 pub use grams::{GRAM_SIZE, GramExtractor};
 pub use hashing::{hash_embedding, hash_embedding_batch};
@@ -64,6 +66,11 @@ pub use lexical::{
 };
 pub use postings::{AddDocError, DrainedPostings, PostingError, PostingRow, PostingsAccumulator, candidate_ids, decode_postings};
 pub use signals::{Measure, NO_PARENT, SignalError, centrality_prior};
+pub use signature::{
+    SIGNATURE_CAP_BITS, SIGNATURE_FLOOR_BITS, SIGNATURE_GRAM_BITS, SIGNATURE_GROUP_GRAMS, SIGNATURE_HASHES,
+    SIGNATURE_STEP_BITS, signature_admits, signature_of, signature_tests, signatures,
+};
 pub use vectors::{VectorError, cosine_topk};
 pub use verify::{Hit, Matcher, PatternError, count_batch, hits_batch};
+pub use words::{FileWords, WordsError, WordsRow, chunk_words, overlay_words};
 pub use worker::serve;

@@ -1,0 +1,14 @@
+{
+ "gram": {
+  "rows": 846180,
+  "sqlite_bytes_per_row": 11.7,
+  "postgres_heap_bytes_per_row": 44.3,
+  "postgres_index_bytes_per_row": 42.8
+ },
+ "term": {
+  "rows": 320918,
+  "sqlite_bytes_per_row": 16.6,
+  "postgres_heap_bytes_per_row": 54.4,
+  "postgres_index_bytes_per_row": 45.8
+ }
+}

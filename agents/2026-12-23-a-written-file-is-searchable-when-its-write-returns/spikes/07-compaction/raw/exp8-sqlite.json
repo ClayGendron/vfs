@@ -1,0 +1,1298 @@
+[
+ {
+  "segments": 1,
+  "k": 10,
+  "query": "merge policy segments",
+  "blocks": 86,
+  "tree": {
+   "found": 1,
+   "of": 10,
+   "ranks_scored_lower": 10,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 1,
+   "of": 10,
+   "ranks_scored_lower": 10,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 1,
+  "k": 10,
+  "query": "how to configure the write ahead log",
+  "blocks": 1232,
+  "tree": {
+   "found": 8,
+   "of": 10,
+   "ranks_scored_lower": 9,
+   "score_gap": 2.2518
+  },
+  "by_segment": {
+   "found": 8,
+   "of": 10,
+   "ranks_scored_lower": 9,
+   "score_gap": 2.2518
+  }
+ },
+ {
+  "segments": 1,
+  "k": 10,
+  "query": "thread pool executor",
+  "blocks": 59,
+  "tree": {
+   "found": 3,
+   "of": 10,
+   "ranks_scored_lower": 9,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 3,
+   "of": 10,
+   "ranks_scored_lower": 9,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 1,
+  "k": 10,
+  "query": "vector index recall",
+  "blocks": 302,
+  "tree": {
+   "found": 10,
+   "of": 10,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 10,
+   "of": 10,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 1,
+  "k": 10,
+  "query": "license",
+  "blocks": 43,
+  "tree": {
+   "found": 10,
+   "of": 10,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 10,
+   "of": 10,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 1,
+  "k": 10,
+  "query": "return the value of the field",
+  "blocks": 1616,
+  "tree": {
+   "found": 2,
+   "of": 10,
+   "ranks_scored_lower": 9,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 2,
+   "of": 10,
+   "ranks_scored_lower": 9,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 1,
+  "k": 10,
+  "query": "checkpoint",
+  "blocks": 5,
+  "tree": {
+   "found": 10,
+   "of": 10,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 10,
+   "of": 10,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 1,
+  "k": 10,
+  "query": "parse json response error",
+  "blocks": 353,
+  "tree": {
+   "found": 3,
+   "of": 10,
+   "ranks_scored_lower": 10,
+   "score_gap": 2.7604
+  },
+  "by_segment": {
+   "found": 3,
+   "of": 10,
+   "ranks_scored_lower": 10,
+   "score_gap": 2.7604
+  }
+ },
+ {
+  "segments": 1,
+  "k": 60,
+  "query": "merge policy segments",
+  "blocks": 86,
+  "tree": {
+   "found": 28,
+   "of": 60,
+   "ranks_scored_lower": 60,
+   "score_gap": 6.6965
+  },
+  "by_segment": {
+   "found": 28,
+   "of": 60,
+   "ranks_scored_lower": 60,
+   "score_gap": 6.6965
+  }
+ },
+ {
+  "segments": 1,
+  "k": 60,
+  "query": "how to configure the write ahead log",
+  "blocks": 1232,
+  "tree": {
+   "found": 50,
+   "of": 60,
+   "ranks_scored_lower": 58,
+   "score_gap": 2.2518
+  },
+  "by_segment": {
+   "found": 50,
+   "of": 60,
+   "ranks_scored_lower": 58,
+   "score_gap": 2.2518
+  }
+ },
+ {
+  "segments": 1,
+  "k": 60,
+  "query": "thread pool executor",
+  "blocks": 59,
+  "tree": {
+   "found": 49,
+   "of": 60,
+   "ranks_scored_lower": 54,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 49,
+   "of": 60,
+   "ranks_scored_lower": 54,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 1,
+  "k": 60,
+  "query": "vector index recall",
+  "blocks": 302,
+  "tree": {
+   "found": 58,
+   "of": 60,
+   "ranks_scored_lower": 9,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 58,
+   "of": 60,
+   "ranks_scored_lower": 9,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 1,
+  "k": 60,
+  "query": "license",
+  "blocks": 43,
+  "tree": {
+   "found": 60,
+   "of": 60,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 60,
+   "of": 60,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 1,
+  "k": 60,
+  "query": "return the value of the field",
+  "blocks": 1616,
+  "tree": {
+   "found": 2,
+   "of": 60,
+   "ranks_scored_lower": 59,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 2,
+   "of": 60,
+   "ranks_scored_lower": 59,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 1,
+  "k": 60,
+  "query": "checkpoint",
+  "blocks": 5,
+  "tree": {
+   "found": 60,
+   "of": 60,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 60,
+   "of": 60,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 1,
+  "k": 60,
+  "query": "parse json response error",
+  "blocks": 353,
+  "tree": {
+   "found": 20,
+   "of": 60,
+   "ranks_scored_lower": 60,
+   "score_gap": 2.7604
+  },
+  "by_segment": {
+   "found": 20,
+   "of": 60,
+   "ranks_scored_lower": 60,
+   "score_gap": 2.7604
+  }
+ },
+ {
+  "segments": 1,
+  "k": 300,
+  "query": "merge policy segments",
+  "blocks": 86,
+  "tree": {
+   "found": 184,
+   "of": 300,
+   "ranks_scored_lower": 300,
+   "score_gap": 6.6965
+  },
+  "by_segment": {
+   "found": 184,
+   "of": 300,
+   "ranks_scored_lower": 300,
+   "score_gap": 6.6965
+  }
+ },
+ {
+  "segments": 1,
+  "k": 300,
+  "query": "how to configure the write ahead log",
+  "blocks": 1232,
+  "tree": {
+   "found": 258,
+   "of": 300,
+   "ranks_scored_lower": 292,
+   "score_gap": 2.1722
+  },
+  "by_segment": {
+   "found": 258,
+   "of": 300,
+   "ranks_scored_lower": 292,
+   "score_gap": 2.1722
+  }
+ },
+ {
+  "segments": 1,
+  "k": 300,
+  "query": "thread pool executor",
+  "blocks": 59,
+  "tree": {
+   "found": 273,
+   "of": 300,
+   "ranks_scored_lower": 294,
+   "score_gap": 6.4232
+  },
+  "by_segment": {
+   "found": 273,
+   "of": 300,
+   "ranks_scored_lower": 294,
+   "score_gap": 6.4232
+  }
+ },
+ {
+  "segments": 1,
+  "k": 300,
+  "query": "vector index recall",
+  "blocks": 302,
+  "tree": {
+   "found": 276,
+   "of": 300,
+   "ranks_scored_lower": 75,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 276,
+   "of": 300,
+   "ranks_scored_lower": 75,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 1,
+  "k": 300,
+  "query": "license",
+  "blocks": 43,
+  "tree": {
+   "found": 300,
+   "of": 300,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 300,
+   "of": 300,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 1,
+  "k": 300,
+  "query": "return the value of the field",
+  "blocks": 1616,
+  "tree": {
+   "found": 109,
+   "of": 300,
+   "ranks_scored_lower": 299,
+   "score_gap": 2.6906
+  },
+  "by_segment": {
+   "found": 109,
+   "of": 300,
+   "ranks_scored_lower": 299,
+   "score_gap": 2.6906
+  }
+ },
+ {
+  "segments": 1,
+  "k": 300,
+  "query": "checkpoint",
+  "blocks": 5,
+  "tree": {
+   "found": 300,
+   "of": 300,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 300,
+   "of": 300,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 1,
+  "k": 300,
+  "query": "parse json response error",
+  "blocks": 353,
+  "tree": {
+   "found": 170,
+   "of": 300,
+   "ranks_scored_lower": 300,
+   "score_gap": 2.9707
+  },
+  "by_segment": {
+   "found": 170,
+   "of": 300,
+   "ranks_scored_lower": 300,
+   "score_gap": 2.9707
+  }
+ },
+ {
+  "segments": 2,
+  "k": 10,
+  "query": "merge policy segments",
+  "blocks": 110,
+  "tree": {
+   "found": 8,
+   "of": 10,
+   "ranks_scored_lower": 10,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 8,
+   "of": 10,
+   "ranks_scored_lower": 10,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 2,
+  "k": 10,
+  "query": "how to configure the write ahead log",
+  "blocks": 1551,
+  "tree": {
+   "found": 8,
+   "of": 10,
+   "ranks_scored_lower": 9,
+   "score_gap": 2.2518
+  },
+  "by_segment": {
+   "found": 8,
+   "of": 10,
+   "ranks_scored_lower": 9,
+   "score_gap": 2.2518
+  }
+ },
+ {
+  "segments": 2,
+  "k": 10,
+  "query": "thread pool executor",
+  "blocks": 73,
+  "tree": {
+   "found": 5,
+   "of": 10,
+   "ranks_scored_lower": 9,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 5,
+   "of": 10,
+   "ranks_scored_lower": 9,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 2,
+  "k": 10,
+  "query": "vector index recall",
+  "blocks": 384,
+  "tree": {
+   "found": 10,
+   "of": 10,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 10,
+   "of": 10,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 2,
+  "k": 10,
+  "query": "license",
+  "blocks": 54,
+  "tree": {
+   "found": 10,
+   "of": 10,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 10,
+   "of": 10,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 2,
+  "k": 10,
+  "query": "return the value of the field",
+  "blocks": 2027,
+  "tree": {
+   "found": 4,
+   "of": 10,
+   "ranks_scored_lower": 9,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 4,
+   "of": 10,
+   "ranks_scored_lower": 9,
+   "score_gap": 0.9281
+  }
+ },
+ {
+  "segments": 2,
+  "k": 10,
+  "query": "checkpoint",
+  "blocks": 7,
+  "tree": {
+   "found": 10,
+   "of": 10,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 10,
+   "of": 10,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 2,
+  "k": 10,
+  "query": "parse json response error",
+  "blocks": 440,
+  "tree": {
+   "found": 6,
+   "of": 10,
+   "ranks_scored_lower": 10,
+   "score_gap": 1.9059
+  },
+  "by_segment": {
+   "found": 5,
+   "of": 10,
+   "ranks_scored_lower": 10,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 2,
+  "k": 60,
+  "query": "merge policy segments",
+  "blocks": 110,
+  "tree": {
+   "found": 37,
+   "of": 60,
+   "ranks_scored_lower": 60,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 37,
+   "of": 60,
+   "ranks_scored_lower": 60,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 2,
+  "k": 60,
+  "query": "how to configure the write ahead log",
+  "blocks": 1551,
+  "tree": {
+   "found": 53,
+   "of": 60,
+   "ranks_scored_lower": 58,
+   "score_gap": 2.2499
+  },
+  "by_segment": {
+   "found": 50,
+   "of": 60,
+   "ranks_scored_lower": 58,
+   "score_gap": 2.2607
+  }
+ },
+ {
+  "segments": 2,
+  "k": 60,
+  "query": "thread pool executor",
+  "blocks": 73,
+  "tree": {
+   "found": 51,
+   "of": 60,
+   "ranks_scored_lower": 51,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 51,
+   "of": 60,
+   "ranks_scored_lower": 51,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 2,
+  "k": 60,
+  "query": "vector index recall",
+  "blocks": 384,
+  "tree": {
+   "found": 59,
+   "of": 60,
+   "ranks_scored_lower": 10,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 56,
+   "of": 60,
+   "ranks_scored_lower": 27,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 2,
+  "k": 60,
+  "query": "license",
+  "blocks": 54,
+  "tree": {
+   "found": 60,
+   "of": 60,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 60,
+   "of": 60,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 2,
+  "k": 60,
+  "query": "return the value of the field",
+  "blocks": 2027,
+  "tree": {
+   "found": 12,
+   "of": 60,
+   "ranks_scored_lower": 59,
+   "score_gap": 2.0124
+  },
+  "by_segment": {
+   "found": 9,
+   "of": 60,
+   "ranks_scored_lower": 59,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 2,
+  "k": 60,
+  "query": "checkpoint",
+  "blocks": 7,
+  "tree": {
+   "found": 60,
+   "of": 60,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 60,
+   "of": 60,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 2,
+  "k": 60,
+  "query": "parse json response error",
+  "blocks": 440,
+  "tree": {
+   "found": 45,
+   "of": 60,
+   "ranks_scored_lower": 60,
+   "score_gap": 2.8823
+  },
+  "by_segment": {
+   "found": 26,
+   "of": 60,
+   "ranks_scored_lower": 60,
+   "score_gap": 2.7604
+  }
+ },
+ {
+  "segments": 2,
+  "k": 300,
+  "query": "merge policy segments",
+  "blocks": 110,
+  "tree": {
+   "found": 210,
+   "of": 300,
+   "ranks_scored_lower": 300,
+   "score_gap": 6.6965
+  },
+  "by_segment": {
+   "found": 210,
+   "of": 300,
+   "ranks_scored_lower": 300,
+   "score_gap": 6.6965
+  }
+ },
+ {
+  "segments": 2,
+  "k": 300,
+  "query": "how to configure the write ahead log",
+  "blocks": 1551,
+  "tree": {
+   "found": 270,
+   "of": 300,
+   "ranks_scored_lower": 290,
+   "score_gap": 2.0987
+  },
+  "by_segment": {
+   "found": 259,
+   "of": 300,
+   "ranks_scored_lower": 290,
+   "score_gap": 2.2499
+  }
+ },
+ {
+  "segments": 2,
+  "k": 300,
+  "query": "thread pool executor",
+  "blocks": 73,
+  "tree": {
+   "found": 281,
+   "of": 300,
+   "ranks_scored_lower": 291,
+   "score_gap": 6.4232
+  },
+  "by_segment": {
+   "found": 281,
+   "of": 300,
+   "ranks_scored_lower": 291,
+   "score_gap": 6.4232
+  }
+ },
+ {
+  "segments": 2,
+  "k": 300,
+  "query": "vector index recall",
+  "blocks": 384,
+  "tree": {
+   "found": 292,
+   "of": 300,
+   "ranks_scored_lower": 17,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 292,
+   "of": 300,
+   "ranks_scored_lower": 17,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 2,
+  "k": 300,
+  "query": "license",
+  "blocks": 54,
+  "tree": {
+   "found": 300,
+   "of": 300,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 300,
+   "of": 300,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 2,
+  "k": 300,
+  "query": "return the value of the field",
+  "blocks": 2027,
+  "tree": {
+   "found": 106,
+   "of": 300,
+   "ranks_scored_lower": 299,
+   "score_gap": 2.6906
+  },
+  "by_segment": {
+   "found": 44,
+   "of": 300,
+   "ranks_scored_lower": 299,
+   "score_gap": 3.8661
+  }
+ },
+ {
+  "segments": 2,
+  "k": 300,
+  "query": "checkpoint",
+  "blocks": 7,
+  "tree": {
+   "found": 300,
+   "of": 300,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 300,
+   "of": 300,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 2,
+  "k": 300,
+  "query": "parse json response error",
+  "blocks": 440,
+  "tree": {
+   "found": 185,
+   "of": 300,
+   "ranks_scored_lower": 300,
+   "score_gap": 2.9687
+  },
+  "by_segment": {
+   "found": 145,
+   "of": 300,
+   "ranks_scored_lower": 300,
+   "score_gap": 7.6534
+  }
+ },
+ {
+  "segments": 4,
+  "k": 10,
+  "query": "merge policy segments",
+  "blocks": 157,
+  "tree": {
+   "found": 8,
+   "of": 10,
+   "ranks_scored_lower": 10,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 8,
+   "of": 10,
+   "ranks_scored_lower": 10,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 4,
+  "k": 10,
+  "query": "how to configure the write ahead log",
+  "blocks": 2182,
+  "tree": {
+   "found": 9,
+   "of": 10,
+   "ranks_scored_lower": 8,
+   "score_gap": 1.067
+  },
+  "by_segment": {
+   "found": 6,
+   "of": 10,
+   "ranks_scored_lower": 9,
+   "score_gap": 2.2518
+  }
+ },
+ {
+  "segments": 4,
+  "k": 10,
+  "query": "thread pool executor",
+  "blocks": 104,
+  "tree": {
+   "found": 7,
+   "of": 10,
+   "ranks_scored_lower": 9,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 7,
+   "of": 10,
+   "ranks_scored_lower": 9,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 4,
+  "k": 10,
+  "query": "vector index recall",
+  "blocks": 541,
+  "tree": {
+   "found": 9,
+   "of": 10,
+   "ranks_scored_lower": 1,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 9,
+   "of": 10,
+   "ranks_scored_lower": 1,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 4,
+  "k": 10,
+  "query": "license",
+  "blocks": 77,
+  "tree": {
+   "found": 10,
+   "of": 10,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 10,
+   "of": 10,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 4,
+  "k": 10,
+  "query": "return the value of the field",
+  "blocks": 2856,
+  "tree": {
+   "found": 4,
+   "of": 10,
+   "ranks_scored_lower": 9,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 4,
+   "of": 10,
+   "ranks_scored_lower": 9,
+   "score_gap": 0.9281
+  }
+ },
+ {
+  "segments": 4,
+  "k": 10,
+  "query": "checkpoint",
+  "blocks": 10,
+  "tree": {
+   "found": 10,
+   "of": 10,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 10,
+   "of": 10,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 4,
+  "k": 10,
+  "query": "parse json response error",
+  "blocks": 623,
+  "tree": {
+   "found": 5,
+   "of": 10,
+   "ranks_scored_lower": 10,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 5,
+   "of": 10,
+   "ranks_scored_lower": 10,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 4,
+  "k": 60,
+  "query": "merge policy segments",
+  "blocks": 157,
+  "tree": {
+   "found": 42,
+   "of": 60,
+   "ranks_scored_lower": 60,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 40,
+   "of": 60,
+   "ranks_scored_lower": 60,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 4,
+  "k": 60,
+  "query": "how to configure the write ahead log",
+  "blocks": 2182,
+  "tree": {
+   "found": 57,
+   "of": 60,
+   "ranks_scored_lower": 57,
+   "score_gap": 1.0747
+  },
+  "by_segment": {
+   "found": 51,
+   "of": 60,
+   "ranks_scored_lower": 58,
+   "score_gap": 2.2607
+  }
+ },
+ {
+  "segments": 4,
+  "k": 60,
+  "query": "thread pool executor",
+  "blocks": 104,
+  "tree": {
+   "found": 35,
+   "of": 60,
+   "ranks_scored_lower": 59,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 35,
+   "of": 60,
+   "ranks_scored_lower": 59,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 4,
+  "k": 60,
+  "query": "vector index recall",
+  "blocks": 541,
+  "tree": {
+   "found": 60,
+   "of": 60,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 56,
+   "of": 60,
+   "ranks_scored_lower": 24,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 4,
+  "k": 60,
+  "query": "license",
+  "blocks": 77,
+  "tree": {
+   "found": 60,
+   "of": 60,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 60,
+   "of": 60,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 4,
+  "k": 60,
+  "query": "return the value of the field",
+  "blocks": 2856,
+  "tree": {
+   "found": 34,
+   "of": 60,
+   "ranks_scored_lower": 59,
+   "score_gap": 1.1074
+  },
+  "by_segment": {
+   "found": 11,
+   "of": 60,
+   "ranks_scored_lower": 59,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 4,
+  "k": 60,
+  "query": "checkpoint",
+  "blocks": 10,
+  "tree": {
+   "found": 60,
+   "of": 60,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 60,
+   "of": 60,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 4,
+  "k": 60,
+  "query": "parse json response error",
+  "blocks": 623,
+  "tree": {
+   "found": 48,
+   "of": 60,
+   "ranks_scored_lower": 60,
+   "score_gap": 2.8823
+  },
+  "by_segment": {
+   "found": 34,
+   "of": 60,
+   "ranks_scored_lower": 60,
+   "score_gap": 2.7604
+  }
+ },
+ {
+  "segments": 4,
+  "k": 300,
+  "query": "merge policy segments",
+  "blocks": 157,
+  "tree": {
+   "found": 300,
+   "of": 300,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 230,
+   "of": 300,
+   "ranks_scored_lower": 300,
+   "score_gap": 6.6965
+  }
+ },
+ {
+  "segments": 4,
+  "k": 300,
+  "query": "how to configure the write ahead log",
+  "blocks": 2182,
+  "tree": {
+   "found": 283,
+   "of": 300,
+   "ranks_scored_lower": 283,
+   "score_gap": 1.0885
+  },
+  "by_segment": {
+   "found": 264,
+   "of": 300,
+   "ranks_scored_lower": 297,
+   "score_gap": 2.2499
+  }
+ },
+ {
+  "segments": 4,
+  "k": 300,
+  "query": "thread pool executor",
+  "blocks": 104,
+  "tree": {
+   "found": 282,
+   "of": 300,
+   "ranks_scored_lower": 289,
+   "score_gap": 6.4232
+  },
+  "by_segment": {
+   "found": 282,
+   "of": 300,
+   "ranks_scored_lower": 289,
+   "score_gap": 6.4232
+  }
+ },
+ {
+  "segments": 4,
+  "k": 300,
+  "query": "vector index recall",
+  "blocks": 541,
+  "tree": {
+   "found": 300,
+   "of": 300,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 300,
+   "of": 300,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 4,
+  "k": 300,
+  "query": "license",
+  "blocks": 77,
+  "tree": {
+   "found": 300,
+   "of": 300,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 300,
+   "of": 300,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 4,
+  "k": 300,
+  "query": "return the value of the field",
+  "blocks": 2856,
+  "tree": {
+   "found": 197,
+   "of": 300,
+   "ranks_scored_lower": 299,
+   "score_gap": 1.1281
+  },
+  "by_segment": {
+   "found": 37,
+   "of": 300,
+   "ranks_scored_lower": 299,
+   "score_gap": 1.0465
+  }
+ },
+ {
+  "segments": 4,
+  "k": 300,
+  "query": "checkpoint",
+  "blocks": 10,
+  "tree": {
+   "found": 300,
+   "of": 300,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  },
+  "by_segment": {
+   "found": 300,
+   "of": 300,
+   "ranks_scored_lower": 0,
+   "score_gap": 0.0
+  }
+ },
+ {
+  "segments": 4,
+  "k": 300,
+  "query": "parse json response error",
+  "blocks": 623,
+  "tree": {
+   "found": 218,
+   "of": 300,
+   "ranks_scored_lower": 300,
+   "score_gap": 2.9687
+  },
+  "by_segment": {
+   "found": 166,
+   "of": 300,
+   "ranks_scored_lower": 300,
+   "score_gap": 7.3799
+  }
+ }
+]

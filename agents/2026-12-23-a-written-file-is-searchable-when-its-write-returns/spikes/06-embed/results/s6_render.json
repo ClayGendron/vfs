@@ -1,0 +1,111 @@
+{
+ "claims": [
+  "application/pdf",
+  "application/vnd.ms-excel.sheet.macroEnabled.12",
+  "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+  "application/vnd.ms-word.document.macroEnabled.12",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
+  "application/vnd.openxmlformats-officedocument.presentationml.template",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+  "application/x-pdf"
+ ],
+ "pdf 2 pages": {
+  "bytes": 6628,
+  "status": "ok",
+  "chars": 8188,
+  "cpu_ms": 44.7,
+  "wall_on_pool_ms": 70.2,
+  "worst_loop_gap_ms": 10.7,
+  "loop_ticks": 8
+ },
+ "pdf 20 pages, 1 MB with images": {
+  "bytes": 1114007,
+  "status": "ok",
+  "chars": 81879,
+  "cpu_ms": 296.9,
+  "wall_on_pool_ms": 738.5,
+  "worst_loop_gap_ms": 20.0,
+  "loop_ticks": 71
+ },
+ "pdf 100 pages": {
+  "bytes": 309787,
+  "status": "ok",
+  "chars": 409669,
+  "cpu_ms": 1501.9,
+  "wall_on_pool_ms": 4390.9,
+  "worst_loop_gap_ms": 460.6,
+  "loop_ticks": 461
+ },
+ "pdf 100 pages, a line an operator": {
+  "bytes": 214543,
+  "status": "ok",
+  "chars": 410423,
+  "cpu_ms": 334.0,
+  "wall_on_pool_ms": 835.8,
+  "worst_loop_gap_ms": 49.1,
+  "loop_ticks": 171
+ },
+ "pdf 1 MB of text": {
+  "bytes": 1300174,
+  "status": "ok",
+  "chars": 1720763,
+  "cpu_ms": 7391.5,
+  "wall_on_pool_ms": 14289.2,
+  "worst_loop_gap_ms": 408.0,
+  "loop_ticks": 2003
+ },
+ "docx 40 KB of text": {
+  "bytes": 50129,
+  "status": "ok",
+  "chars": 40280,
+  "cpu_ms": 13.9,
+  "wall_on_pool_ms": 49.9,
+  "worst_loop_gap_ms": 6.6,
+  "loop_ticks": 36
+ },
+ "docx 1 M characters": {
+  "bytes": 382642,
+  "status": "ok",
+  "chars": 1007554,
+  "cpu_ms": 63.5,
+  "wall_on_pool_ms": 82.7,
+  "worst_loop_gap_ms": 14.0,
+  "loop_ticks": 26
+ },
+ "pptx 40 slides": {
+  "bytes": 72168,
+  "status": "ok",
+  "chars": 21597,
+  "cpu_ms": 24.6,
+  "wall_on_pool_ms": 49.7,
+  "worst_loop_gap_ms": 5.5,
+  "loop_ticks": 22
+ },
+ "xlsx 5,000 rows": {
+  "bytes": 221164,
+  "status": "ok",
+  "chars": 446242,
+  "cpu_ms": 771.6,
+  "wall_on_pool_ms": 866.4,
+  "worst_loop_gap_ms": 16.0,
+  "loop_ticks": 157
+ },
+ "xlsx 50,000 rows": {
+  "bytes": 2141418,
+  "status": "truncated",
+  "chars": 2097046,
+  "cpu_ms": 6433.9,
+  "wall_on_pool_ms": 15630.0,
+  "worst_loop_gap_ms": 526.0,
+  "loop_ticks": 2619
+ },
+ "png": {
+  "status": "unsupported",
+  "detail": "no renderer for image/png"
+ },
+ "an empty hop behind four renders ms": 59920.2
+}

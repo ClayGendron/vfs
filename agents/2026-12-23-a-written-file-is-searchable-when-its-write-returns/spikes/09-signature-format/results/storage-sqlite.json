@@ -1,0 +1,54 @@
+{
+ "rows": 10000,
+ "bits MB": 11.63,
+ "words MB": 26.28,
+ "bits then words": {
+  "fresh": {
+   "internal": 3,
+   "leaf": 2435,
+   "overflow": 340
+  },
+  "nominate pages": 2498,
+  "nominated": 123,
+  "nominate ms": 12.892,
+  "read all words ms": 19.846,
+  "insert WAL": 25925,
+  "insert ms": 0.208,
+  "replace WAL": 18459,
+  "replace ms": 0.184
+ },
+ "words then bits": {
+  "fresh": {
+   "internal": 3,
+   "leaf": 2435,
+   "overflow": 340
+  },
+  "nominate pages": 2778,
+  "nominated": 123,
+  "nominate ms": 9.875,
+  "read all words ms": 18.121,
+  "insert WAL": 25925,
+  "insert ms": 0.222,
+  "replace WAL": 18459,
+  "replace ms": 0.149
+ },
+ "two tables": {
+  "fresh": {
+   "internal": 1,
+   "leaf": 772
+  },
+  "fresh_words": {
+   "internal": 1,
+   "leaf": 1725,
+   "overflow": 162
+  },
+  "nominate pages": 773,
+  "nominated": 123,
+  "nominate ms": 8.216,
+  "read all words ms": 17.357,
+  "insert WAL": 41102,
+  "insert ms": 0.281,
+  "replace WAL": 34539,
+  "replace ms": 0.252
+ }
+}

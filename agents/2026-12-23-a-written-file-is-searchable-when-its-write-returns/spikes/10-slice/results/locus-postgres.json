@@ -1,0 +1,127 @@
+{
+ "engine": "postgres",
+ "files": 10000,
+ "levels": {
+  "1000": {
+   "rare word": {
+    "statement": 1.93,
+    "python": 6.8,
+    "tests": 30,
+    "admitted": 0,
+    "bytes_fetched": 1333200
+   },
+   "common word": {
+    "statement": 3.0,
+    "python": 6.64,
+    "tests": 12,
+    "admitted": 550,
+    "bytes_fetched": 1333200
+   },
+   "long literal": {
+    "statement": 1.96,
+    "python": 5.91,
+    "tests": 48,
+    "admitted": 0,
+    "bytes_fetched": 1333200
+   },
+   "12 branches": {
+    "statement": 3.92,
+    "python": 8.59,
+    "tests": 324,
+    "admitted": 4,
+    "bytes_fetched": 1333200
+   },
+   "64 branches": {
+    "statement": 14.89,
+    "python": 19.31,
+    "tests": 1152,
+    "admitted": 3,
+    "bytes_fetched": 1333200
+   }
+  },
+  "2500": {
+   "rare word": {
+    "statement": 4.08,
+    "python": 14.77,
+    "tests": 30,
+    "admitted": 0,
+    "bytes_fetched": 3243952
+   },
+   "common word": {
+    "statement": 7.42,
+    "python": 17.18,
+    "tests": 12,
+    "admitted": 1383,
+    "bytes_fetched": 3243952
+   },
+   "long literal": {
+    "statement": 4.05,
+    "python": 15.09,
+    "tests": 48,
+    "admitted": 0,
+    "bytes_fetched": 3243952
+   },
+   "12 branches": {
+    "statement": 7.22,
+    "python": 21.63,
+    "tests": 324,
+    "admitted": 8,
+    "bytes_fetched": 3243952
+   },
+   "64 branches": {
+    "statement": 16.92,
+    "python": 48.1,
+    "tests": 1152,
+    "admitted": 6,
+    "bytes_fetched": 3243952
+   }
+  },
+  "10000": {
+   "rare word": {
+    "statement": 18.52,
+    "python": 64.23,
+    "tests": 30,
+    "admitted": 0,
+    "bytes_fetched": 13116536
+   },
+   "common word": {
+    "statement": 29.69,
+    "python": 70.72,
+    "tests": 12,
+    "admitted": 5539,
+    "bytes_fetched": 13116536
+   },
+   "long literal": {
+    "statement": 18.22,
+    "python": 68.48,
+    "tests": 48,
+    "admitted": 0,
+    "bytes_fetched": 13116536
+   },
+   "12 branches": {
+    "statement": 28.41,
+    "python": 90.05,
+    "tests": 324,
+    "admitted": 22,
+    "bytes_fetched": 13116536
+   },
+   "64 branches": {
+    "statement": 64.13,
+    "python": 203.41,
+    "tests": 1152,
+    "admitted": 20,
+    "bytes_fetched": 13116536
+   }
+  }
+ },
+ "extract_ms_per_file": 0.0439,
+ "extract_ms_one_at_a_time": 0.0441,
+ "bytes": {
+  "mean": 1312,
+  "median": 1032,
+  "max": 12592,
+  "over_2000": 1903
+ },
+ "table_bytes": 16195584,
+ "index_bytes": 335872
+}

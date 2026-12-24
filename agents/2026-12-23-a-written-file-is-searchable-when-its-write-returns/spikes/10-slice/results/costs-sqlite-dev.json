@@ -1,0 +1,252 @@
+{
+ "engine": "sqlite",
+ "tree": "/home/user/vfs/src/vfs/__init__.py",
+ "writes": {
+  "create 1": {
+   "statements": 11.0,
+   "rows": 10.0,
+   "values_bound": 85.0,
+   "widest_statement": 28.0,
+   "signature_rows": 0.0,
+   "wal": 574312.0,
+   "wal_fpi": 0.0,
+   "seconds": 0.01545,
+   "runs": 40
+  },
+  "overwrite 1": {
+   "statements": 8.0,
+   "rows": 5.0,
+   "values_bound": 64.0,
+   "widest_statement": 24.0,
+   "signature_rows": 0.0,
+   "wal": 311784.0,
+   "wal_fpi": 0.0,
+   "seconds": 0.01175,
+   "runs": 40
+  },
+  "unchanged 1": {
+   "statements": 2.0,
+   "rows": 0.0,
+   "values_bound": 8.0,
+   "widest_statement": 7.0,
+   "signature_rows": 0.0,
+   "wal": 0.0,
+   "wal_fpi": 0.0,
+   "seconds": 0.00485,
+   "runs": 10
+  },
+  "create 100": {
+   "statements": 13,
+   "rows": 980,
+   "values_bound": 7169,
+   "widest_statement": 120,
+   "signature_rows": 0,
+   "wal": 2592496,
+   "wal_fpi": 0,
+   "seconds": 0.0405,
+   "runs": 5
+  },
+  "create 10000": {
+   "statements": 33,
+   "rows": 97835,
+   "values_bound": 715219,
+   "widest_statement": 11321,
+   "signature_rows": 0,
+   "wal": 134053392,
+   "wal_fpi": 0,
+   "seconds": 2.4789,
+   "runs": 1
+  },
+  "overwrite 10000": {
+   "statements": 43,
+   "rows": 50000,
+   "values_bound": 571321,
+   "widest_statement": 11320,
+   "signature_rows": 0,
+   "wal": 233403832,
+   "wal_fpi": 0,
+   "seconds": 2.7367,
+   "runs": 1
+  }
+ },
+ "passes": {
+  "rebuild 500": {
+   "statements": 126,
+   "rows_written": 114654,
+   "rows_read": 5764,
+   "seconds": 1.6429,
+   "wal": {
+    "wal_bytes": 14225768
+   },
+   "signature_rows": 0
+  },
+  "refresh 540": {
+   "statements": 107,
+   "rows_written": 116544,
+   "rows_read": 21468,
+   "seconds": 2.6208,
+   "wal": {
+    "wal_bytes": 18787192
+   },
+   "signature_rows": 0
+  }
+ },
+ "greps": {
+  "100": {
+   "pending": 100,
+   "rare": {
+    "hits": 3,
+    "statements": 9,
+    "bodies": 100,
+    "body_chars": 1083573,
+    "rows_read": 236,
+    "bytes_read": 1107130,
+    "ms": 21.4
+   },
+   "common": {
+    "hits": 612,
+    "statements": 10,
+    "bodies": 665,
+    "body_chars": 8786697,
+    "rows_read": 1352,
+    "bytes_read": 8942823,
+    "ms": 43.4
+   },
+   "absent": {
+    "hits": 0,
+    "statements": 9,
+    "bodies": 100,
+    "body_chars": 1083573,
+    "rows_read": 234,
+    "bytes_read": 1107382,
+    "ms": 19.8
+   },
+   "phrase": {
+    "hits": 50,
+    "statements": 10,
+    "bodies": 191,
+    "body_chars": 3952137,
+    "rows_read": 414,
+    "bytes_read": 3998346,
+    "ms": 25.3
+   }
+  },
+  "1000": {
+   "pending": 1000,
+   "rare": {
+    "hits": 3,
+    "statements": 9,
+    "bodies": 1000,
+    "body_chars": 10003686,
+    "rows_read": 2036,
+    "bytes_read": 10236197,
+    "ms": 46.2
+   },
+   "common": {
+    "hits": 1094,
+    "statements": 10,
+    "bodies": 1565,
+    "body_chars": 17706810,
+    "rows_read": 3152,
+    "bytes_read": 18071890,
+    "ms": 81.9
+   },
+   "absent": {
+    "hits": 0,
+    "statements": 9,
+    "bodies": 1000,
+    "body_chars": 10003686,
+    "rows_read": 2034,
+    "bytes_read": 10236449,
+    "ms": 44.5
+   },
+   "phrase": {
+    "hits": 105,
+    "statements": 10,
+    "bodies": 1091,
+    "body_chars": 12872250,
+    "rows_read": 2214,
+    "bytes_read": 13127413,
+    "ms": 48.1
+   }
+  },
+  "2500": {
+   "pending": 2500,
+   "rare": {
+    "hits": 3,
+    "statements": 9,
+    "bodies": 2500,
+    "body_chars": 24018396,
+    "rows_read": 5036,
+    "bytes_read": 24601149,
+    "ms": 83.7
+   },
+   "common": {
+    "hits": 1915,
+    "statements": 10,
+    "bodies": 3065,
+    "body_chars": 31721520,
+    "rows_read": 6152,
+    "bytes_read": 32436842,
+    "ms": 125.3
+   },
+   "absent": {
+    "hits": 0,
+    "statements": 9,
+    "bodies": 2500,
+    "body_chars": 24018396,
+    "rows_read": 5034,
+    "bytes_read": 24601401,
+    "ms": 78.8
+   },
+   "phrase": {
+    "hits": 182,
+    "statements": 10,
+    "bodies": 2591,
+    "body_chars": 26886960,
+    "rows_read": 5214,
+    "bytes_read": 27492365,
+    "ms": 82.4
+   }
+  },
+  "10000": {
+   "pending": 10000,
+   "rare": {
+    "hits": 3,
+    "statements": 11,
+    "bodies": 10000,
+    "body_chars": 97003714,
+    "rows_read": 20036,
+    "bytes_read": 99343749,
+    "ms": 241.2
+   },
+   "common": {
+    "hits": 6010,
+    "statements": 13,
+    "bodies": 10565,
+    "body_chars": 104706838,
+    "rows_read": 21152,
+    "bytes_read": 107179442,
+    "ms": 389.1
+   },
+   "absent": {
+    "hits": 0,
+    "statements": 11,
+    "bodies": 10000,
+    "body_chars": 97003714,
+    "rows_read": 20034,
+    "bytes_read": 99344001,
+    "ms": 247.5
+   },
+   "phrase": {
+    "hits": 572,
+    "statements": 12,
+    "bodies": 10091,
+    "body_chars": 99872278,
+    "rows_read": 20214,
+    "bytes_read": 102234965,
+    "ms": 257.5
+   }
+  }
+ }
+}

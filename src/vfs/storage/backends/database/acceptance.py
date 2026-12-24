@@ -18,7 +18,8 @@ measuring and classifying it under the per-call offload rule:
   ``accepted_as_version = n + 1``, inserts the new live-body row under
   the ``system`` actor, updates ``vfs_entries`` while invalidating
   derived index and render state, deletes any stale ``vfs_content``
-  rendering for bytes files, and returns ``status="updated"`` beside
+  rendering for bytes files, brings the fresh row to the accepted text or
+  removes it with the rendering, and returns ``status="updated"`` beside
   the old integrity finding as a warning.
 """
 
@@ -34,12 +35,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from vfs.authority import Authority
 from vfs.call_ids import current_call_id
 from vfs.models import CONTENT_KINDS, Change
+from vfs.models.fresh import FreshText
 from vfs.models.rows import vid_at
 from vfs.models.version import BodyMetrics, body_field, content_digest, line_count
 from vfs.offload import offload_pool, offloaded_per_call
 from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused, wrong_kind
 from vfs.storage.backends.database.descent import tombstone_side
 from vfs.storage.backends.database.dialects import StaleSnapshot, lock_rows
+from vfs.storage.backends.database.fresh import derive, store_fresh
 from vfs.storage.backends.database.integrity import UNDECODABLE_TEXT, BodyCheck, Finding, FindingReason, integrity_error
 from vfs.storage.backends.database.revision import read_revision
 from vfs.storage.backends.database.seams import seam
@@ -57,6 +60,7 @@ if TYPE_CHECKING:
     from vfs.paths import Path
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.engine import EngineHost
+    from vfs.storage.backends.database.fresh import Derived
 
 
 _UNUSABLE_NUL: Final = "the stored text contains null bytes"
@@ -83,6 +87,7 @@ class _Candidate(NamedTuple):
     kind: str
     mime_type: str | None
     executable: bool
+    derived: Derived
 
 
 # ---------------------------------------------------------------------------
@@ -195,6 +200,7 @@ async def _prepare_acceptance(
         confirmed = await check.confirm([finding])
         return Rows[Change](ops=("accept_body",), errors=confirmed)
 
+    text = _accepted_text(source, measured.text, measured.metrics.content_hash)
     return _Candidate(
         entry_id=entry_id,
         path=path,
@@ -208,7 +214,13 @@ async def _prepare_acceptance(
         kind=kind,
         mime_type=row["mime_type"],
         executable=bool(row["executable"]),
+        derived=await derive(host.profile, [] if text is None else [text]),
     )
+
+
+def _accepted_text(source: Source, text: str | None, body_hash: str) -> FreshText | None:
+    """The text an accepted body leaves its entry holding, or ``None`` for bytes, whose rendering it drops."""
+    return None if source == "bytes" or text is None else FreshText(body_hash, None, text)
 
 
 async def _fetch_entry(session: AsyncSession, tables: VFSTables, path: Path) -> RowMapping | None:
@@ -279,6 +291,9 @@ async def _commit_acceptance(
     await _update_entry(session, tables, candidate, new_version=new_version, now=now)
     if candidate.source == "bytes":
         await session.execute(delete(tables.content).where(tables.content.c.entry_id == candidate.entry_id))
+    accepted = _accepted_text(candidate.source, candidate.text, candidate.metrics.content_hash)
+    held = {candidate.entry_id: accepted}
+    await store_fresh(session, tables, profile, host.membership_budget, held, candidate.derived)
 
     if (notes := notes_of(session)) is not None:
         notes.append(

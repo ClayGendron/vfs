@@ -1,0 +1,122 @@
+{
+ "A-loose+entry-index 2500": {
+  "delete": {
+   "ms": 2499.806,
+   "size": 323985408,
+   "wal": 329355599,
+   "wal_page_images": 147817792,
+   "size_after": 323985408,
+   "vacuum_ms": 1962.223,
+   "vacuum_wal": 124239671,
+   "size_after_vacuum": 175628288
+  },
+  "truncate": {
+   "ms": 23.806,
+   "size": 323993600,
+   "wal": 39025,
+   "wal_page_images": 37396,
+   "size_after": 16384
+  },
+  "drop": {
+   "ms": 31.028,
+   "size": 323993600,
+   "wal": 42738,
+   "wal_page_images": 39924
+  },
+  "waits delete": {
+   "reclaim_ms": 1691.097,
+   "new_reader_ms": 4.211,
+   "new_writer_ms": 220.81
+  },
+  "waits truncate": {
+   "reclaim_ms": 2063.027,
+   "new_reader_ms": 1522.346,
+   "new_writer_ms": 1537.69
+  },
+  "waits drop-rotated": {
+   "reclaim_ms": 2040.039,
+   "new_reader_ms": 10.614,
+   "new_writer_ms": 10.503
+  }
+ },
+ "C-buckets-64 2500": {
+  "delete": {
+   "ms": 71.433,
+   "size": 22675456,
+   "wal": 25132108,
+   "wal_page_images": 16613764,
+   "size_after": 22691840,
+   "vacuum_ms": 18.517,
+   "vacuum_wal": 5422667,
+   "size_after_vacuum": 5980160
+  },
+  "truncate": {
+   "ms": 3.832,
+   "size": 22683648,
+   "wal": 59329,
+   "wal_page_images": 55252,
+   "size_after": 32768
+  },
+  "drop": {
+   "ms": 5.178,
+   "size": 22675456,
+   "wal": 53651,
+   "wal_page_images": 45500
+  },
+  "waits delete": {
+   "reclaim_ms": 51.023,
+   "new_reader_ms": 8.243,
+   "new_writer_ms": 4.035
+  },
+  "waits truncate": {
+   "reclaim_ms": 2006.875,
+   "new_reader_ms": 1504.663,
+   "new_writer_ms": 1505.538
+  },
+  "waits drop-rotated": {
+   "reclaim_ms": 2010.144,
+   "new_reader_ms": 3.103,
+   "new_writer_ms": 5.16
+  }
+ },
+ "D-signature-scaled 10000": {
+  "delete": {
+   "ms": 20.107,
+   "size": 7782400,
+   "wal": 7419866,
+   "wal_page_images": 6733756,
+   "size_after": 7790592,
+   "vacuum_ms": 9.268,
+   "vacuum_wal": 482406,
+   "size_after_vacuum": 344064
+  },
+  "truncate": {
+   "ms": 1.646,
+   "size": 7782400,
+   "wal": 26110,
+   "wal_page_images": 24076,
+   "size_after": 16384
+  },
+  "drop": {
+   "ms": 1.822,
+   "size": 7782400,
+   "wal": 35223,
+   "wal_page_images": 31172
+  },
+  "waits delete": {
+   "reclaim_ms": 10.085,
+   "new_reader_ms": 3.423,
+   "new_writer_ms": 2.273
+  },
+  "waits truncate": {
+   "reclaim_ms": 2003.92,
+   "new_reader_ms": 1502.765,
+   "new_writer_ms": 1505.369
+  },
+  "waits drop-rotated": {
+   "reclaim_ms": 2004.977,
+   "new_reader_ms": 3.423,
+   "new_writer_ms": 3.408
+  }
+ }
+}

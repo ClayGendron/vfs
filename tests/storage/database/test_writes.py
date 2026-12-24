@@ -230,7 +230,8 @@ class TestWriteMechanics:
         # The round-trip budget is a contract: fetch, the stamp watch, the
         # posture rows read for the label, insert, fs mirror insert, version
         # mint (revision read + live v1 insert), content insert, parent bump,
-        # the stamp hold. A fresh row has no body to clear, so no delete runs.
+        # the stamp hold. A fresh row has no body to clear, so no delete runs,
+        # and a text of one byte has no trigram, so no signature is stored.
         assert len(mutations()) == 10, mutations()
         assert not [s for s in mutations() if s.startswith("DELETE")], mutations()
         statements.clear()
@@ -238,8 +239,19 @@ class TestWriteMechanics:
         assert overwritten.success is True
         # Fetch, guarded update, the version mint (revision read, body read,
         # in-place completion update via body_version, live v2 insert), the
-        # content delete + content insert — no blob delete, entry read-back, or version SELECT.
-        assert len(mutations()) == 8, mutations()
+        # content delete + content insert, and the delete of the signature a longer text
+        # would have left — no blob delete, entry read-back, or version SELECT.
+        assert len(mutations()) == 9, mutations()
+        statements.clear()
+        longer = await storage.write(entries=[Entry(path=Path("/pin.txt"), content="a longer text")])
+        assert longer.success is True
+        # The same statements, its signature's upsert in place of that delete.
+        assert len(mutations()) == 9, mutations()
+        assert [s.split()[0] for s in mutations() if "vfs_fresh" in s] == ["INSERT"]
+        statements.clear()
+        made = await storage.write(entries=[Entry(path=Path("/long.txt"), content="a longer text")])
+        assert made.success is True
+        assert len(mutations()) == 11, mutations()
         await storage.close()
 
     async def test_a_one_file_keyed_create_adds_three_statements(self, tmp_path) -> None:
@@ -346,10 +358,10 @@ class TestWriteMechanics:
         mutations = [(s, p) for s, p in statements if not s.startswith(control)]
         # Row lock, snapshot with content, guarded update, the version mint
         # (revision read, completion update via body_version, live v2 insert),
-        # content delete, content insert. When every target is found no miss
+        # content delete, content insert, its signature's upsert. When every target is found no miss
         # probe runs, and the mint keeps the snapshot's body and reads no
         # version row: three SELECTs in all.
-        assert len(mutations) == 8, [s for s, _ in mutations]
+        assert len(mutations) == 9, [s for s, _ in mutations]
         assert len([s for s, _ in mutations if s.startswith("SELECT")]) == 3, [s for s, _ in mutations]
         assert not [p for s, p in mutations if s.startswith("SELECT") and p == ("/",)], mutations
         # v1 holds the replaced snapshot measured by the one law; v2 is the live-body row.
@@ -748,12 +760,12 @@ class TestArbitration:
         # "Nothing read back" is a pin: one plan-fetch SELECT, the stamp watch
         # and the posture rows SELECT that label the creates, three depth-layer
         # inserts, the segment-posting and fs-mirror inserts riding the creates,
-        # the content insert (fresh rows clear no bodies), parent bump, and the
-        # stamp hold that proves the labels, last.
+        # the content insert (fresh rows clear no bodies), the signatures' upsert,
+        # the parent bump, and the stamp hold that proves the labels, last.
         own = [s for s in statements if not s.startswith(("BEGIN", "SAVEPOINT", "RELEASE"))]
         shapes = [s.split(None, 1)[0] for s in own if not is_statistics_statement(s)]
         expected = ["SELECT", "SELECT", "SELECT", "INSERT", "INSERT", "INSERT", "INSERT", "INSERT"]
-        expected.extend(["SELECT", "INSERT", "INSERT", "UPDATE", "SELECT"])
+        expected.extend(["SELECT", "INSERT", "INSERT", "INSERT", "UPDATE", "SELECT"])
         assert shapes == expected, statements
         assert (await storage.read(path=Path("/bulk/d0/f007.txt"))).rows[0].content == "v7"
         again = await storage.write(entries=[Entry(path=Path("/bulk/d0/f007.txt"), content="y")])
@@ -2280,7 +2292,7 @@ class TestRequiredVid:
         )
         assert keyed.success is True, keyed.errors
         assert [statement.split()[0] for statement in _own(statements)] == without
-        assert len(without) == 8
+        assert len(without) == 9  # the last upserts the new text's signature
         statements.clear()
         stale = await storage.edit(
             path=Path("/b.txt"), edits=[EditOperation("beta", "gamma")], if_vids={Path("/b.txt"): seen}
@@ -2453,7 +2465,8 @@ class TestAppend:
         grown = await storage.write(entries=[_holding("/log", stored)], append=True)
         assert [(o.status, o.version) for o in grown.rows] == [("updated", 2)]
         # Lock, snapshot, guarded update, revision read, v1 completion, live v2 insert, body delete(s)
-        # (content only for text; content + blob for bytes), and new body — no pre-image or version read.
+        # (content only for text; content + blob for bytes), new body, and its signature's upsert, which bytes
+        # have none of, so theirs is a delete — no pre-image or version read.
         own = _own(statements)
         verbs = [statement.split()[0] for statement in own]
         deletes = ["DELETE", "DELETE"] if isinstance(stored, bytes) else ["DELETE"]
@@ -2466,6 +2479,7 @@ class TestAppend:
             "INSERT",
             *deletes,
             "INSERT",
+            "DELETE" if isinstance(stored, bytes) else "INSERT",
         ], own
         assert "vfs_versions" in own[4] and "vfs_versions" in own[5], own[4:6]
         both = frozenset({"content", "data"})

@@ -31,13 +31,18 @@ use crate::hashing::{hash_embedding as hash_embed, hash_embedding_batch as hash_
 use crate::lexical::{self, DrainedLexical, LexicalAccumulator, ScoreBlock};
 use crate::postings::{DrainedPostings, PostingsAccumulator, candidate_ids as candidates};
 use crate::signals::{Measure, centrality_prior as prior};
+use crate::signature::{
+    SIGNATURE_CAP_BITS, SIGNATURE_FLOOR_BITS, SIGNATURE_GRAM_BITS, SIGNATURE_GROUP_GRAMS, SIGNATURE_HASHES,
+    SIGNATURE_STEP_BITS, signature_admits, signature_tests, signatures,
+};
 use crate::vectors::cosine_topk;
 use crate::verify::{Matcher, count_batch, hits_batch};
+use crate::words::{self, WordsRow};
 use crate::worker::serve;
 
 /// Bumped on any change to the seam's shapes or semantics; the Python side
 /// refuses to import on a mismatch rather than guessing.
-const PROTOCOL_VERSION: u32 = 26;
+const PROTOCOL_VERSION: u32 = 28;
 
 static GATE: OnceLock<Mutex<GramExtractor>> = OnceLock::new();
 
@@ -47,6 +52,39 @@ static GATE: OnceLock<Mutex<GramExtractor>> = OnceLock::new();
 fn distinct_gram_count(data: &[u8], cap: usize) -> usize {
     let gate = GATE.get_or_init(|| Mutex::new(GramExtractor::new()));
     gate.lock().expect("gate poisoned").distinct_capped(data, cap)
+}
+
+/// Each raw body's gram signature, all zero for one whose folded bytes hold no trigram; off the GIL.
+#[pyfunction]
+fn gram_signatures<'py>(py: Python<'py>, bodies: Vec<PyBackedBytes>) -> Vec<Bound<'py, PyBytes>> {
+    let views: Vec<&[u8]> = bodies.iter().map(|body| body.as_ref()).collect();
+    let made = py.detach(|| signatures(&views));
+    made.iter().map(|bits| PyBytes::new(py, bits)).collect()
+}
+
+/// The hashes a gram plan asks a signature for, a group a branch, in the order they are asked.
+#[pyfunction(name = "signature_tests")]
+fn signature_tests_of(plan: Vec<Vec<u32>>) -> Vec<Vec<u32>> {
+    signature_tests(&plan)
+}
+
+/// One call's signature tests, as `signature_tests` made them, held ready for many signatures.
+#[pyclass(frozen)]
+struct SignatureFilter {
+    groups: Vec<Vec<u32>>,
+}
+
+#[pymethods]
+impl SignatureFilter {
+    #[new]
+    fn new(groups: Vec<Vec<u32>>) -> Self {
+        Self { groups }
+    }
+
+    /// Whether a body with these bits may hold every gram of some group.
+    fn admits(&self, bits: &[u8]) -> bool {
+        signature_admits(bits, &self.groups)
+    }
 }
 
 /// The gram index's case fold over newline-normalized UTF-8 bytes: every
@@ -566,6 +604,36 @@ fn overlay_postings(
     (outcome.postings, outcome.reached, outcome.total_dl, outcome.completed)
 }
 
+/// One file's words as they are stored: `(chunk_lengths, words)`.
+type WordsPair<'py> = (Bound<'py, PyBytes>, Bound<'py, PyBytes>);
+
+/// Each file's words from the texts of its chunks, in order; off the GIL, on the calling thread alone.
+#[pyfunction]
+fn chunk_words<'py>(py: Python<'py>, files: Vec<Vec<PyBackedStr>>) -> Vec<WordsPair<'py>> {
+    let views: Vec<Vec<&str>> = files.iter().map(|chunks| chunks.iter().map(|chunk| &**chunk).collect()).collect();
+    let made = py.detach(|| words::chunk_words(&views));
+    made.iter().map(|file| (PyBytes::new(py, &file.chunk_lengths), PyBytes::new(py, &file.words))).collect()
+}
+
+/// The overlay's count over stored words, off the GIL: rows of `(first document, chunk_lengths, words)`,
+/// a chunk a document, answered as `overlay_postings` answers. A damaged row raises `ValueError`.
+#[pyfunction]
+#[pyo3(signature = (rows, terms, *, budget))]
+fn overlay_words(
+    py: Python<'_>,
+    rows: Vec<(i64, PyBackedBytes, PyBackedBytes)>,
+    terms: Vec<String>,
+    budget: Option<f64>,
+) -> PyResult<(Vec<Vec<(i64, u32, u32)>>, u64, u64, bool)> {
+    let deadline = Deadline::after(budget);
+    let views: Vec<WordsRow> =
+        rows.iter().map(|(first, chunk_lengths, words)| WordsRow { first: *first, chunk_lengths, words }).collect();
+    let queries: Vec<&str> = terms.iter().map(String::as_str).collect();
+    let counted = py.detach(|| words::overlay_words(&views, &queries, deadline));
+    let outcome = counted.map_err(|err| PyValueError::new_err(err.to_string()))?;
+    Ok((outcome.postings, outcome.reached, outcome.total_dl, outcome.completed))
+}
+
 /// One byte of class flags per code point (word 1, upper 2, lower 4,
 /// digit 8, assigned 16) from the generated tables, for the parity check.
 #[pyfunction]
@@ -940,6 +1008,12 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("GRAM_FOLD_LARGEST_ORBIT", GRAM_FOLD_LARGEST_ORBIT)?;
     m.add("GRAM_MAX_CLASS_MEMBERS", MAX_CLASS_MEMBERS)?;
     m.add("GRAM_MAX_VARIANT_WIDTH", MAX_VARIANT_WIDTH)?;
+    m.add("SIGNATURE_GRAM_BITS", SIGNATURE_GRAM_BITS)?;
+    m.add("SIGNATURE_HASHES", SIGNATURE_HASHES)?;
+    m.add("SIGNATURE_FLOOR_BITS", SIGNATURE_FLOOR_BITS)?;
+    m.add("SIGNATURE_CAP_BITS", SIGNATURE_CAP_BITS)?;
+    m.add("SIGNATURE_STEP_BITS", SIGNATURE_STEP_BITS)?;
+    m.add("SIGNATURE_GROUP_GRAMS", SIGNATURE_GROUP_GRAMS)?;
     m.add("SHELL_BUDGETS", crate::shell_binding::default_budgets())?;
     m.add("SHELL_BUDGET_STATUS", crate::shell_binding::BUDGET_STATUS)?;
     m.add("SHELL_DEADLINE_STATUS", crate::shell_binding::DEADLINE_STATUS)?;
@@ -949,6 +1023,8 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SHELL_UNCOUNTED_OPS", crate::shell_binding::UNCOUNTED_OPS.to_vec())?;
     m.add("SHELL_GREP_LONG_NAMES", shell::programs::grep_long_names())?;
     m.add_function(wrap_pyfunction!(distinct_gram_count, m)?)?;
+    m.add_function(wrap_pyfunction!(gram_signatures, m)?)?;
+    m.add_function(wrap_pyfunction!(signature_tests_of, m)?)?;
     m.add_function(wrap_pyfunction!(gram_fold, m)?)?;
     m.add_function(wrap_pyfunction!(gram_fold_digest, m)?)?;
     m.add_function(wrap_pyfunction!(gram_fold_entries, m)?)?;
@@ -964,6 +1040,8 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cut_imports, m)?)?;
     m.add_function(wrap_pyfunction!(tokenize, m)?)?;
     m.add_function(wrap_pyfunction!(overlay_postings, m)?)?;
+    m.add_function(wrap_pyfunction!(chunk_words, m)?)?;
+    m.add_function(wrap_pyfunction!(overlay_words, m)?)?;
     m.add_function(wrap_pyfunction!(lexical_char_classes, m)?)?;
     m.add_function(wrap_pyfunction!(lexical_casefolds, m)?)?;
     m.add_function(wrap_pyfunction!(lexical_score, m)?)?;
@@ -980,6 +1058,7 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PostingsBuilder>()?;
     m.add_class::<LexicalBuilder>()?;
     m.add_class::<ContentMatcher>()?;
+    m.add_class::<SignatureFilter>()?;
     m.add_class::<GlobProgram>()?;
     m.add_class::<GlobSet>()?;
     m.add_class::<crate::shell_binding::ShellMachine>()?;

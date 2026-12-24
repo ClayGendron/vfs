@@ -1,0 +1,146 @@
+{
+ "documents": 200,
+ "queries": 40,
+ "pending at once": 25,
+ "ndcg@10": {
+  "zero (today)": 0.667,
+  "lexical alone": 0.7013,
+  "leg floor": 0.7044,
+  "leg median": 0.7065,
+  "like its lexical peers": 0.7076,
+  "same quantile": 0.7091,
+  "floor for every absent": 0.7424,
+  "settled": 0.6956,
+  "settled, floor for every absent": 0.745
+ },
+ "the best document, pending": {
+  "zero (today)": {
+   "n": 63,
+   "first": 0.016,
+   "top 10": 0.222,
+   "median rank": 41,
+   "worst rank": 10000
+  },
+  "lexical alone": {
+   "n": 63,
+   "first": 0.365,
+   "top 10": 0.73,
+   "median rank": 3,
+   "worst rank": 10000
+  },
+  "leg floor": {
+   "n": 63,
+   "first": 0.206,
+   "top 10": 0.778,
+   "median rank": 3,
+   "worst rank": 10000
+  },
+  "leg median": {
+   "n": 63,
+   "first": 0.238,
+   "top 10": 0.794,
+   "median rank": 3,
+   "worst rank": 10000
+  },
+  "like its lexical peers": {
+   "n": 63,
+   "first": 0.27,
+   "top 10": 0.794,
+   "median rank": 3,
+   "worst rank": 10000
+  },
+  "same quantile": {
+   "n": 63,
+   "first": 0.317,
+   "top 10": 0.825,
+   "median rank": 3,
+   "worst rank": 10000
+  },
+  "floor for every absent": {
+   "n": 63,
+   "first": 0.206,
+   "top 10": 0.762,
+   "median rank": 3,
+   "worst rank": 10000
+  },
+  "settled": {
+   "n": 63,
+   "first": 0.286,
+   "top 10": 0.73,
+   "median rank": 3,
+   "worst rank": 10000
+  },
+  "settled, floor for every absent": {
+   "n": 63,
+   "first": 0.286,
+   "top 10": 0.778,
+   "median rank": 3,
+   "worst rank": 10000
+  }
+ },
+ "the best document, not pending": {
+  "zero (today)": {
+   "n": 441,
+   "first": 0.388,
+   "top 10": 0.794,
+   "median rank": 2,
+   "worst rank": 10000
+  },
+  "lexical alone": {
+   "n": 441,
+   "first": 0.374,
+   "top 10": 0.794,
+   "median rank": 2,
+   "worst rank": 10000
+  },
+  "leg floor": {
+   "n": 441,
+   "first": 0.383,
+   "top 10": 0.794,
+   "median rank": 2,
+   "worst rank": 10000
+  },
+  "leg median": {
+   "n": 441,
+   "first": 0.383,
+   "top 10": 0.794,
+   "median rank": 2,
+   "worst rank": 10000
+  },
+  "like its lexical peers": {
+   "n": 441,
+   "first": 0.383,
+   "top 10": 0.794,
+   "median rank": 2,
+   "worst rank": 10000
+  },
+  "same quantile": {
+   "n": 441,
+   "first": 0.376,
+   "top 10": 0.794,
+   "median rank": 2,
+   "worst rank": 10000
+  },
+  "floor for every absent": {
+   "n": 441,
+   "first": 0.397,
+   "top 10": 0.857,
+   "median rank": 2,
+   "worst rank": 10000
+  },
+  "settled": {
+   "n": 441,
+   "first": 0.379,
+   "top 10": 0.794,
+   "median rank": 2,
+   "worst rank": 10000
+  },
+  "settled, floor for every absent": {
+   "n": 441,
+   "first": 0.392,
+   "top 10": 0.857,
+   "median rank": 2,
+   "worst rank": 10000
+  }
+ }
+}

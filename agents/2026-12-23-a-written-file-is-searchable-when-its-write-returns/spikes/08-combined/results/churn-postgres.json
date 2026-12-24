@@ -1,0 +1,742 @@
+{
+ "none": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 1.267,
+   "ms_p95": 2.01,
+   "wal_per_edit": 21122,
+   "wal_images_per_edit": 6228,
+   "rows_before_after": [
+    [],
+    []
+   ],
+   "size_before_after": [
+    [],
+    []
+   ],
+   "search_ms_before_after": [
+    null,
+    null
+   ],
+   "search_rows_before_after": [
+    null,
+    null
+   ]
+  }
+ },
+ "text": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 1.254,
+   "ms_p95": 1.982,
+   "wal_per_edit": 21134,
+   "wal_images_per_edit": 6244,
+   "rows_before_after": [
+    [],
+    []
+   ],
+   "size_before_after": [
+    [],
+    []
+   ],
+   "search_ms_before_after": [
+    213.08,
+    211.67
+   ],
+   "search_rows_before_after": [
+    14941.0,
+    14955.0
+   ]
+  },
+  "reclaim": {
+   "ms": 12.2,
+   "transactions": 10,
+   "wal": 2407399,
+   "wal_images": 2215352,
+   "dead_rows": 0,
+   "live_rows": 30707,
+   "size": 28467200,
+   "vacuum_ms": 10.9,
+   "vacuum_wal": 7220262,
+   "quiet": {
+    "writer": {
+     "n": 205,
+     "p50": 2.71,
+     "max": 38.15
+    },
+    "reader": {
+     "n": 28,
+     "p50": 53.33,
+     "max": 87.04
+    }
+   },
+   "during": {
+    "writer": {
+     "n": 14,
+     "p50": 2.31,
+     "max": 16.46
+    },
+    "reader": {
+     "n": 2,
+     "p50": 52.26,
+     "max": 53.61
+    }
+   },
+   "ungranted_locks_seen": 0,
+   "lock_samples": 46
+  }
+ },
+ "B": {
+  "rewrite, left": {
+   "edits": 1000,
+   "ms_p50": 3.991,
+   "ms_p95": 8.379,
+   "wal_per_edit": 100476,
+   "wal_images_per_edit": 30117,
+   "rows_before_after": [
+    [
+     848806
+    ],
+    [
+     1195031
+    ]
+   ],
+   "size_before_after": [
+    [
+     115785728
+    ],
+    [
+     163807232
+    ]
+   ],
+   "search_ms_before_after": [
+    19.07,
+    37.62
+   ],
+   "search_rows_before_after": [
+    3623.5,
+    5089.0
+   ]
+  },
+  "rewrite, by terms": {
+   "edits": 1000,
+   "ms_p50": 5.694,
+   "ms_p95": 12.172,
+   "wal_per_edit": 120859,
+   "wal_images_per_edit": 32203,
+   "rows_before_after": [
+    [
+     848806
+    ],
+    [
+     859376
+    ]
+   ],
+   "size_before_after": [
+    [
+     115785728
+    ],
+    [
+     163807232
+    ]
+   ],
+   "search_ms_before_after": [
+    18.85,
+    36.66
+   ],
+   "search_rows_before_after": [
+    3623.5,
+    3644.0
+   ]
+  },
+  "reclaim": {
+   "ms": 355.6,
+   "transactions": 11,
+   "wal": 112919860,
+   "wal_images": 66826752,
+   "dead_rows": 845118,
+   "live_rows": 59298,
+   "size": 127148032,
+   "vacuum_ms": 124.0,
+   "vacuum_wal": 14294072,
+   "quiet": {
+    "writer": {
+     "n": 187,
+     "p50": 4.02,
+     "max": 25.06
+    },
+    "reader": {
+     "n": 69,
+     "p50": 8.69,
+     "max": 73.44
+    }
+   },
+   "during": {
+    "writer": {
+     "n": 37,
+     "p50": 5.71,
+     "max": 17.8
+    },
+    "reader": {
+     "n": 15,
+     "p50": 9.63,
+     "max": 18.38
+    }
+   },
+   "ungranted_locks_seen": 0,
+   "lock_samples": 105
+  }
+ },
+ "B+ix": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 4.385,
+   "ms_p95": 8.994,
+   "wal_per_edit": 143953,
+   "wal_images_per_edit": 32230,
+   "rows_before_after": [
+    [
+     848806
+    ],
+    [
+     859376
+    ]
+   ],
+   "size_before_after": [
+    [
+     122404864
+    ],
+    [
+     173137920
+    ]
+   ],
+   "search_ms_before_after": [
+    28.63,
+    38.97
+   ],
+   "search_rows_before_after": [
+    3623.5,
+    3644.0
+   ]
+  },
+  "reclaim": {
+   "ms": 323.9,
+   "transactions": 10,
+   "wal": 109846837,
+   "wal_images": 63884232,
+   "dead_rows": 845118,
+   "live_rows": 192059,
+   "size": 134234112,
+   "vacuum_ms": 121.9,
+   "vacuum_wal": 22604805,
+   "quiet": {
+    "writer": {
+     "n": 178,
+     "p50": 4.28,
+     "max": 98.52
+    },
+    "reader": {
+     "n": 68,
+     "p50": 9.09,
+     "max": 99.19
+    }
+   },
+   "during": {
+    "writer": {
+     "n": 36,
+     "p50": 4.25,
+     "max": 18.12
+    },
+    "reader": {
+     "n": 15,
+     "p50": 7.47,
+     "max": 12.55
+    }
+   },
+   "ungranted_locks_seen": 0,
+   "lock_samples": 98
+  }
+ },
+ "Bk16": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 2.13,
+   "ms_p95": 3.486,
+   "wal_per_edit": 31735,
+   "wal_images_per_edit": 9387,
+   "rows_before_after": [
+    [
+     39520
+    ],
+    [
+     39488
+    ]
+   ],
+   "size_before_after": [
+    [
+     17793024
+    ],
+    [
+     23781376
+    ]
+   ],
+   "search_ms_before_after": [
+    52.84,
+    47.79
+   ],
+   "search_rows_before_after": [
+    7404.5,
+    7400.0
+   ]
+  },
+  "reclaim": {
+   "ms": 50.1,
+   "transactions": 10,
+   "wal": 20268265,
+   "wal_images": 17835784,
+   "dead_rows": 39624,
+   "live_rows": 20665,
+   "size": 19570688,
+   "vacuum_ms": 7.1,
+   "vacuum_wal": 1935269,
+   "quiet": {
+    "writer": {
+     "n": 217,
+     "p50": 3.0,
+     "max": 35.17
+    },
+    "reader": {
+     "n": 57,
+     "p50": 16.27,
+     "max": 50.4
+    }
+   },
+   "during": {
+    "writer": {
+     "n": 18,
+     "p50": 2.56,
+     "max": 7.04
+    },
+    "reader": {
+     "n": 6,
+     "p50": 4.17,
+     "max": 13.73
+    }
+   },
+   "ungranted_locks_seen": 0,
+   "lock_samples": 56
+  }
+ },
+ "C-col": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 1.777,
+   "ms_p95": 3.209,
+   "wal_per_edit": 25821,
+   "wal_images_per_edit": 7659,
+   "rows_before_after": [
+    [],
+    []
+   ],
+   "size_before_after": [
+    [],
+    []
+   ],
+   "search_ms_before_after": [
+    104.45,
+    101.53
+   ],
+   "search_rows_before_after": [
+    14941.0,
+    14955.0
+   ]
+  },
+  "reclaim": {
+   "ms": 253.4,
+   "transactions": 10,
+   "wal": 41006679,
+   "wal_images": 26943776,
+   "dead_rows": 14631,
+   "live_rows": 20175,
+   "size": 48832512,
+   "vacuum_ms": 13.5,
+   "vacuum_wal": 1296856,
+   "quiet": {
+    "writer": {
+     "n": 200,
+     "p50": 2.81,
+     "max": 46.22
+    },
+    "reader": {
+     "n": 29,
+     "p50": 50.89,
+     "max": 77.2
+    }
+   },
+   "during": {
+    "writer": {
+     "n": 32,
+     "p50": 3.46,
+     "max": 16.65
+    },
+    "reader": {
+     "n": 6,
+     "p50": 32.71,
+     "max": 61.48
+    }
+   },
+   "ungranted_locks_seen": 0,
+   "lock_samples": 78
+  }
+ },
+ "C-tab": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 2.088,
+   "ms_p95": 3.784,
+   "wal_per_edit": 28490,
+   "wal_images_per_edit": 8505,
+   "rows_before_after": [
+    [
+     14941
+    ],
+    [
+     14955
+    ]
+   ],
+   "size_before_after": [
+    [
+     17842176
+    ],
+    [
+     22167552
+    ]
+   ],
+   "search_ms_before_after": [
+    87.46,
+    88.9
+   ],
+   "search_rows_before_after": [
+    14941.0,
+    14955.0
+   ]
+  },
+  "reclaim": {
+   "ms": 61.8,
+   "transactions": 10,
+   "wal": 18924545,
+   "wal_images": 17906444,
+   "dead_rows": 0,
+   "live_rows": 1609,
+   "size": 18685952,
+   "vacuum_ms": 0.7,
+   "vacuum_wal": 62262,
+   "quiet": {
+    "writer": {
+     "n": 185,
+     "p50": 3.13,
+     "max": 27.55
+    },
+    "reader": {
+     "n": 38,
+     "p50": 33.34,
+     "max": 81.27
+    }
+   },
+   "during": {
+    "writer": {
+     "n": 17,
+     "p50": 3.14,
+     "max": 16.82
+    },
+    "reader": {
+     "n": 6,
+     "p50": 5.61,
+     "max": 32.23
+    }
+   },
+   "ungranted_locks_seen": 0,
+   "lock_samples": 49
+  }
+ },
+ "C+": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 2.379,
+   "ms_p95": 4.31,
+   "wal_per_edit": 28451,
+   "wal_images_per_edit": 8172,
+   "rows_before_after": [
+    [
+     14941
+    ],
+    [
+     14955
+    ]
+   ],
+   "size_before_after": [
+    [
+     18841600
+    ],
+    [
+     23560192
+    ]
+   ],
+   "search_ms_before_after": [
+    83.01,
+    79.88
+   ],
+   "search_rows_before_after": [
+    12275.5,
+    12307.5
+   ]
+  },
+  "reclaim": {
+   "ms": 103.8,
+   "transactions": 10,
+   "wal": 19955606,
+   "wal_images": 18935068,
+   "dead_rows": 14678,
+   "live_rows": 6796,
+   "size": 19849216,
+   "vacuum_ms": 4.6,
+   "vacuum_wal": 1233016,
+   "quiet": {
+    "writer": {
+     "n": 197,
+     "p50": 2.95,
+     "max": 41.29
+    },
+    "reader": {
+     "n": 38,
+     "p50": 34.98,
+     "max": 68.43
+    }
+   },
+   "during": {
+    "writer": {
+     "n": 16,
+     "p50": 3.79,
+     "max": 20.19
+    },
+    "reader": {
+     "n": 5,
+     "p50": 7.22,
+     "max": 68.3
+    }
+   },
+   "ungranted_locks_seen": 0,
+   "lock_samples": 53
+  }
+ },
+ "C-file": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 1.995,
+   "ms_p95": 3.315,
+   "wal_per_edit": 25675,
+   "wal_images_per_edit": 7170,
+   "rows_before_after": [
+    [
+     2500
+    ],
+    [
+     2500
+    ]
+   ],
+   "size_before_after": [
+    [
+     10428416
+    ],
+    [
+     14000128
+    ]
+   ],
+   "search_ms_before_after": [
+    69.92,
+    74.82
+   ],
+   "search_rows_before_after": [
+    2500.0,
+    2500.0
+   ]
+  },
+  "reclaim": {
+   "ms": 37.7,
+   "transactions": 10,
+   "wal": 12263746,
+   "wal_images": 11676152,
+   "dead_rows": 2500,
+   "live_rows": 1030,
+   "size": 11624448,
+   "vacuum_ms": 3.7,
+   "vacuum_wal": 1363757,
+   "quiet": {
+    "writer": {
+     "n": 243,
+     "p50": 2.86,
+     "max": 9.32
+    },
+    "reader": {
+     "n": 44,
+     "p50": 27.92,
+     "max": 32.59
+    }
+   },
+   "during": {
+    "writer": {
+     "n": 16,
+     "p50": 2.72,
+     "max": 5.81
+    },
+    "reader": {
+     "n": 5,
+     "p50": 4.75,
+     "max": 29.34
+    }
+   },
+   "ungranted_locks_seen": 0,
+   "lock_samples": 57
+  }
+ },
+ "C-file+": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 2.136,
+   "ms_p95": 3.348,
+   "wal_per_edit": 25537,
+   "wal_images_per_edit": 6845,
+   "rows_before_after": [
+    [
+     2500
+    ],
+    [
+     2500
+    ]
+   ],
+   "size_before_after": [
+    [
+     10846208
+    ],
+    [
+     13090816
+    ]
+   ],
+   "search_ms_before_after": [
+    78.24,
+    73.37
+   ],
+   "search_rows_before_after": [
+    2215.0,
+    2217.5
+   ]
+  },
+  "reclaim": {
+   "ms": 32.7,
+   "transactions": 10,
+   "wal": 12671362,
+   "wal_images": 12084696,
+   "dead_rows": 2500,
+   "live_rows": 1344,
+   "size": 12148736,
+   "vacuum_ms": 4.0,
+   "vacuum_wal": 1441499,
+   "quiet": {
+    "writer": {
+     "n": 259,
+     "p50": 2.44,
+     "max": 11.61
+    },
+    "reader": {
+     "n": 43,
+     "p50": 27.19,
+     "max": 36.06
+    }
+   },
+   "during": {
+    "writer": {
+     "n": 15,
+     "p50": 2.67,
+     "max": 7.49
+    },
+    "reader": {
+     "n": 5,
+     "p50": 5.1,
+     "max": 24.48
+    }
+   },
+   "ungranted_locks_seen": 0,
+   "lock_samples": 57
+  }
+ },
+ "merged": {
+  "rewrite, replaced": {
+   "edits": 1000,
+   "ms_p50": 1.87,
+   "ms_p95": 3.161,
+   "wal_per_edit": 25397,
+   "wal_images_per_edit": 6824,
+   "rows_before_after": [
+    [
+     2500
+    ],
+    [
+     2500
+    ]
+   ],
+   "size_before_after": [
+    [
+     13000704
+    ],
+    [
+     17694720
+    ]
+   ],
+   "search_ms_before_after": [
+    69.89,
+    72.27
+   ],
+   "search_rows_before_after": [
+    2215.0,
+    2217.5
+   ]
+  },
+  "reclaim": {
+   "ms": 26.0,
+   "transactions": 10,
+   "wal": 12326277,
+   "wal_images": 11869644,
+   "dead_rows": 2500,
+   "live_rows": 1246,
+   "size": 14663680,
+   "vacuum_ms": 4.5,
+   "vacuum_wal": 1697709,
+   "quiet": {
+    "writer": {
+     "n": 256,
+     "p50": 2.52,
+     "max": 9.85
+    },
+    "reader": {
+     "n": 41,
+     "p50": 30.6,
+     "max": 38.82
+    }
+   },
+   "during": {
+    "writer": {
+     "n": 15,
+     "p50": 3.21,
+     "max": 5.88
+    },
+    "reader": {
+     "n": 5,
+     "p50": 5.44,
+     "max": 47.31
+    }
+   },
+   "ungranted_locks_seen": 0,
+   "lock_samples": 56
+  }
+ }
+}

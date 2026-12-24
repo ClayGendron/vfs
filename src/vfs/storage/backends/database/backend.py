@@ -76,6 +76,7 @@ from vfs.storage.backends.database.embed import (
     vector_leg_for,
 )
 from vfs.storage.backends.database.engine import EngineHost
+from vfs.storage.backends.database.fresh import derive_entries
 from vfs.storage.backends.database.grep import grep_rows
 from vfs.storage.backends.database.history import version_rows
 from vfs.storage.backends.database.homes import (
@@ -874,6 +875,8 @@ class DatabaseStorage:
         )
         assert not isinstance(keyed, Rows), "a write's key was refused before its entries were measured"
         wanted = home_wanted(host.keeps_homes, who, [entry.path for entry in entries])
+        # An append's text is known only under its lock; any other's is derived here, with no transaction open.
+        derived = {} if append else await derive_entries(host.profile, entries)
 
         async def run(session: AsyncSession) -> Rows[Change]:
             await require_home(session, host, wanted)
@@ -919,6 +922,7 @@ class DatabaseStorage:
                 authority=who,
                 if_vids=if_vids,
                 mint=host.mint,
+                derived=derived,
             )
 
         if append:
@@ -1672,6 +1676,7 @@ class DatabaseStorage:
             return refused("write", *refusals)
         # Every entry carries its text, so none is refused as bodiless.
         entries, _ = await measured_entries(built, offload_pool())
+        derived = await derive_entries(host.profile, entries)
 
         async def run(session: AsyncSession) -> Rows[Change]:
             written = await write_rows(
@@ -1685,6 +1690,7 @@ class DatabaseStorage:
                 parents=True,
                 authority=_SYSTEM,
                 mint=host.mint,
+                derived=derived,
             )
             if written.success:
                 paths = [text.path for text in texts]

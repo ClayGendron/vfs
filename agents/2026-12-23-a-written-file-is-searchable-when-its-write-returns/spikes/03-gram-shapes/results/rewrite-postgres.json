@@ -1,0 +1,110 @@
+{
+ "ghosts": {
+  "probes": 300,
+  "live": 1279,
+  "one_row_set_a_file_no_version": 1452,
+  "every_version_kept": 1443
+ },
+ "A-loose+entry-index delete-by-entry": {
+  "how": "delete-by-entry",
+  "median_ms": 14.863,
+  "per_edit": {
+   "statements": 2.0,
+   "binds": 1.0,
+   "rows": 1432.0
+  },
+  "wal_per_edit": 561123,
+  "wal_page_images_per_edit": 242784,
+  "size_before": 324009984,
+  "size_after": 412614656
+ },
+ "A-loose delete-by-old-grams": {
+  "how": "delete-by-old-grams",
+  "median_ms": 22.28,
+  "per_edit": {
+   "statements": 2.0,
+   "binds": 1418.1,
+   "rows": 1432.0
+  },
+  "wal_per_edit": 293898,
+  "wal_page_images_per_edit": 67867,
+  "size_before": 297517056,
+  "size_after": 372654080
+ },
+ "A-loose leave": {
+  "how": "leave",
+  "median_ms": 0.719,
+  "per_edit": {
+   "statements": 0.9,
+   "rows": 29.1
+  },
+  "wal_per_edit": 51911,
+  "wal_page_images_per_edit": 48676,
+  "size_before": 297467904,
+  "size_after": 299835392
+ },
+ "C-buckets-64 delete-by-segment": {
+  "how": "delete-by-segment",
+  "median_ms": 2.248,
+  "per_edit": {
+   "statements": 4.0,
+   "binds": 65.0,
+   "rows": 62.3
+  },
+  "wal_per_edit": 15026,
+  "wal_page_images_per_edit": 1302,
+  "size_before": 22691840,
+  "size_after": 31563776
+ },
+ "C-buckets-64 keep-every-version": {
+  "how": "keep-every-version",
+  "median_ms": 1.145,
+  "per_edit": {
+   "statements": 2.0,
+   "rows": 62.3
+  },
+  "wal_per_edit": 11515,
+  "wal_page_images_per_edit": 1158,
+  "size_before": 22691840,
+  "size_after": 31563776
+ },
+ "D-forward upsert": {
+  "how": "upsert",
+  "median_ms": 0.596,
+  "per_edit": {
+   "statements": 1.0,
+   "binds": 2.0,
+   "rows": 1.0
+  },
+  "wal_per_edit": 2909,
+  "wal_page_images_per_edit": 563,
+  "size_before": 5210112,
+  "size_after": 7389184
+ },
+ "D-signature-1024 upsert": {
+  "how": "upsert",
+  "median_ms": 0.519,
+  "per_edit": {
+   "statements": 1.0,
+   "binds": 3.0,
+   "rows": 1.0
+  },
+  "wal_per_edit": 1493,
+  "wal_page_images_per_edit": 162,
+  "size_before": 3047424,
+  "size_after": 4227072
+ },
+ "D-signature-scaled upsert": {
+  "how": "upsert",
+  "median_ms": 0.516,
+  "per_edit": {
+   "statements": 1.0,
+   "binds": 3.0,
+   "rows": 1.0
+  },
+  "wal_per_edit": 1069,
+  "wal_page_images_per_edit": 225,
+  "size_before": 1998848,
+  "size_after": 2490368
+ }
+}

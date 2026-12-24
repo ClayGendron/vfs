@@ -1,0 +1,23 @@
+{
+ "upgrade": {
+  "landings": 20,
+  "failed": 0,
+  "errors": {},
+  "seconds": 1.16,
+  "chunks still without a vector": 0
+ },
+ "claim first": {
+  "landings": 20,
+  "failed": 0,
+  "errors": {},
+  "seconds": 1.3,
+  "chunks still without a vector": 0
+ },
+ "already recorded": {
+  "landings": 20,
+  "failed": 0,
+  "errors": {},
+  "seconds": 1.44,
+  "chunks still without a vector": 0
+ }
+}

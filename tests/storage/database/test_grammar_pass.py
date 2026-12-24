@@ -389,7 +389,7 @@ MIXED: Final = {
     "/blank.md": "\n",
 }
 # The statements of a rebuild that finds nothing to do, the read of the mark left out.
-STEADY_STATEMENTS: Final = 39
+STEADY_STATEMENTS: Final = 40
 
 PARSED: Final = {"/code.py", "/notes.md"}
 

@@ -1,0 +1,878 @@
+{
+ "100": {
+  "rare": {
+   "scan": {
+    "candidates": 100,
+    "hits": 3,
+    "ms": 6.977,
+    "match_ms": 0.543,
+    "statements": 2,
+    "binds": 100,
+    "rows": 200,
+    "bytes": 1301033
+   },
+   "signature": {
+    "candidates": 6,
+    "hits": 3,
+    "ms": 1.134,
+    "nominate_ms": 0.415,
+    "statements": 2,
+    "binds": 6,
+    "rows": 12,
+    "bytes": 177791
+   }
+  },
+  "identifier": {
+   "scan": {
+    "candidates": 100,
+    "hits": 0,
+    "ms": 7.333,
+    "match_ms": 0.681,
+    "statements": 2,
+    "binds": 100,
+    "rows": 200,
+    "bytes": 1301033
+   },
+   "signature": {
+    "candidates": 5,
+    "hits": 0,
+    "ms": 0.989,
+    "nominate_ms": 0.333,
+    "statements": 2,
+    "binds": 5,
+    "rows": 10,
+    "bytes": 185836
+   }
+  },
+  "insensitive": {
+   "scan": {
+    "candidates": 100,
+    "hits": 1,
+    "ms": 4.442,
+    "match_ms": 0.508,
+    "statements": 2,
+    "binds": 100,
+    "rows": 200,
+    "bytes": 1301033
+   },
+   "signature": {
+    "candidates": 7,
+    "hits": 1,
+    "ms": 1.382,
+    "nominate_ms": 0.398,
+    "statements": 2,
+    "binds": 7,
+    "rows": 14,
+    "bytes": 326040
+   }
+  },
+  "alternation": {
+   "scan": {
+    "candidates": 100,
+    "hits": 0,
+    "ms": 3.847,
+    "match_ms": 0.776,
+    "statements": 2,
+    "binds": 100,
+    "rows": 200,
+    "bytes": 1301033
+   },
+   "signature": {
+    "candidates": 22,
+    "hits": 0,
+    "ms": 2.386,
+    "nominate_ms": 0.635,
+    "statements": 2,
+    "binds": 22,
+    "rows": 44,
+    "bytes": 608520
+   }
+  },
+  "short": {
+   "scan": {
+    "candidates": 100,
+    "hits": 2,
+    "ms": 3.621,
+    "match_ms": 0.645,
+    "statements": 2,
+    "binds": 100,
+    "rows": 200,
+    "bytes": 1301033
+   },
+   "signature": {
+    "candidates": 43,
+    "hits": 2,
+    "ms": 2.838,
+    "nominate_ms": 0.641,
+    "statements": 2,
+    "binds": 43,
+    "rows": 86,
+    "bytes": 649326
+   }
+  },
+  "common": {
+   "scan": {
+    "candidates": 100,
+    "hits": 50,
+    "ms": 3.734,
+    "match_ms": 1.148,
+    "statements": 2,
+    "binds": 100,
+    "rows": 200,
+    "bytes": 1301033
+   },
+   "signature": {
+    "candidates": 55,
+    "hits": 50,
+    "ms": 3.391,
+    "nominate_ms": 0.524,
+    "statements": 2,
+    "binds": 55,
+    "rows": 110,
+    "bytes": 1089135
+   }
+  },
+  "no-gram": {
+   "scan": {
+    "candidates": 100,
+    "hits": 15,
+    "ms": 3.506,
+    "match_ms": 0.587,
+    "statements": 2,
+    "binds": 100,
+    "rows": 200,
+    "bytes": 1301033
+   }
+  }
+ },
+ "500": {
+  "rare": {
+   "scan": {
+    "candidates": 500,
+    "hits": 3,
+    "ms": 14.155,
+    "match_ms": 2.959,
+    "statements": 2,
+    "binds": 500,
+    "rows": 1000,
+    "bytes": 6847743
+   },
+   "signature": {
+    "candidates": 22,
+    "hits": 3,
+    "ms": 1.355,
+    "nominate_ms": 0.596,
+    "statements": 2,
+    "binds": 22,
+    "rows": 44,
+    "bytes": 309797
+   }
+  },
+  "identifier": {
+   "scan": {
+    "candidates": 500,
+    "hits": 1,
+    "ms": 17.099,
+    "match_ms": 3.865,
+    "statements": 2,
+    "binds": 500,
+    "rows": 1000,
+    "bytes": 6847743
+   },
+   "signature": {
+    "candidates": 25,
+    "hits": 1,
+    "ms": 2.013,
+    "nominate_ms": 0.717,
+    "statements": 2,
+    "binds": 25,
+    "rows": 50,
+    "bytes": 602289
+   }
+  },
+  "insensitive": {
+   "scan": {
+    "candidates": 500,
+    "hits": 3,
+    "ms": 14.779,
+    "match_ms": 3.491,
+    "statements": 2,
+    "binds": 500,
+    "rows": 1000,
+    "bytes": 6847743
+   },
+   "signature": {
+    "candidates": 37,
+    "hits": 3,
+    "ms": 5.308,
+    "nominate_ms": 1.541,
+    "statements": 2,
+    "binds": 37,
+    "rows": 74,
+    "bytes": 2250897
+   }
+  },
+  "alternation": {
+   "scan": {
+    "candidates": 500,
+    "hits": 1,
+    "ms": 15.897,
+    "match_ms": 3.843,
+    "statements": 2,
+    "binds": 500,
+    "rows": 1000,
+    "bytes": 6847743
+   },
+   "signature": {
+    "candidates": 94,
+    "hits": 1,
+    "ms": 8.716,
+    "nominate_ms": 1.759,
+    "statements": 2,
+    "binds": 94,
+    "rows": 188,
+    "bytes": 3851260
+   }
+  },
+  "short": {
+   "scan": {
+    "candidates": 500,
+    "hits": 8,
+    "ms": 13.597,
+    "match_ms": 2.532,
+    "statements": 2,
+    "binds": 500,
+    "rows": 1000,
+    "bytes": 6847743
+   },
+   "signature": {
+    "candidates": 175,
+    "hits": 8,
+    "ms": 5.607,
+    "nominate_ms": 1.165,
+    "statements": 2,
+    "binds": 175,
+    "rows": 350,
+    "bytes": 2604986
+   }
+  },
+  "common": {
+   "scan": {
+    "candidates": 500,
+    "hits": 241,
+    "ms": 16.785,
+    "match_ms": 3.376,
+    "statements": 2,
+    "binds": 500,
+    "rows": 1000,
+    "bytes": 6847743
+   },
+   "signature": {
+    "candidates": 275,
+    "hits": 241,
+    "ms": 11.877,
+    "nominate_ms": 1.702,
+    "statements": 2,
+    "binds": 275,
+    "rows": 550,
+    "bytes": 5713185
+   }
+  },
+  "no-gram": {
+   "scan": {
+    "candidates": 500,
+    "hits": 69,
+    "ms": 15.503,
+    "match_ms": 4.066,
+    "statements": 2,
+    "binds": 500,
+    "rows": 1000,
+    "bytes": 6847743
+   }
+  }
+ },
+ "1000": {
+  "rare": {
+   "scan": {
+    "candidates": 1000,
+    "hits": 3,
+    "ms": 35.34,
+    "match_ms": 8.772,
+    "statements": 2,
+    "binds": 1000,
+    "rows": 2000,
+    "bytes": 13374313
+   },
+   "signature": {
+    "candidates": 43,
+    "hits": 3,
+    "ms": 7.274,
+    "nominate_ms": 1.239,
+    "statements": 2,
+    "binds": 43,
+    "rows": 86,
+    "bytes": 1133103
+   }
+  },
+  "identifier": {
+   "scan": {
+    "candidates": 1000,
+    "hits": 1,
+    "ms": 33.359,
+    "match_ms": 8.145,
+    "statements": 2,
+    "binds": 1000,
+    "rows": 2000,
+    "bytes": 13374313
+   },
+   "signature": {
+    "candidates": 49,
+    "hits": 1,
+    "ms": 4.227,
+    "nominate_ms": 1.13,
+    "statements": 2,
+    "binds": 49,
+    "rows": 98,
+    "bytes": 1357320
+   }
+  },
+  "insensitive": {
+   "scan": {
+    "candidates": 1000,
+    "hits": 5,
+    "ms": 31.966,
+    "match_ms": 9.427,
+    "statements": 2,
+    "binds": 1000,
+    "rows": 2000,
+    "bytes": 13374313
+   },
+   "signature": {
+    "candidates": 69,
+    "hits": 5,
+    "ms": 10.732,
+    "nominate_ms": 1.528,
+    "statements": 2,
+    "binds": 69,
+    "rows": 138,
+    "bytes": 3750574
+   }
+  },
+  "alternation": {
+   "scan": {
+    "candidates": 1000,
+    "hits": 5,
+    "ms": 41.17,
+    "match_ms": 11.999,
+    "statements": 2,
+    "binds": 1000,
+    "rows": 2000,
+    "bytes": 13374313
+   },
+   "signature": {
+    "candidates": 178,
+    "hits": 5,
+    "ms": 18.597,
+    "nominate_ms": 3.328,
+    "statements": 2,
+    "binds": 178,
+    "rows": 356,
+    "bytes": 7049135
+   }
+  },
+  "short": {
+   "scan": {
+    "candidates": 1000,
+    "hits": 10,
+    "ms": 35.12,
+    "match_ms": 8.272,
+    "statements": 2,
+    "binds": 1000,
+    "rows": 2000,
+    "bytes": 13374313
+   },
+   "signature": {
+    "candidates": 335,
+    "hits": 10,
+    "ms": 11.232,
+    "nominate_ms": 2.164,
+    "statements": 2,
+    "binds": 335,
+    "rows": 670,
+    "bytes": 3909186
+   }
+  },
+  "common": {
+   "scan": {
+    "candidates": 1000,
+    "hits": 449,
+    "ms": 37.051,
+    "match_ms": 11.014,
+    "statements": 2,
+    "binds": 1000,
+    "rows": 2000,
+    "bytes": 13374313
+   },
+   "signature": {
+    "candidates": 517,
+    "hits": 449,
+    "ms": 27.961,
+    "nominate_ms": 4.167,
+    "statements": 2,
+    "binds": 517,
+    "rows": 1034,
+    "bytes": 11101952
+   }
+  },
+  "no-gram": {
+   "scan": {
+    "candidates": 1000,
+    "hits": 149,
+    "ms": 43.028,
+    "match_ms": 14.102,
+    "statements": 2,
+    "binds": 1000,
+    "rows": 2000,
+    "bytes": 13374313
+   }
+  }
+ },
+ "2500": {
+  "rare": {
+   "scan": {
+    "candidates": 2500,
+    "hits": 3,
+    "ms": 110.27,
+    "match_ms": 41.688,
+    "statements": 3,
+    "binds": 2500,
+    "rows": 5000,
+    "bytes": 34216607
+   },
+   "signature": {
+    "candidates": 104,
+    "hits": 3,
+    "ms": 10.015,
+    "nominate_ms": 3.363,
+    "statements": 2,
+    "binds": 104,
+    "rows": 208,
+    "bytes": 2345184
+   }
+  },
+  "identifier": {
+   "scan": {
+    "candidates": 2500,
+    "hits": 3,
+    "ms": 112.429,
+    "match_ms": 27.711,
+    "statements": 3,
+    "binds": 2500,
+    "rows": 5000,
+    "bytes": 34216607
+   },
+   "signature": {
+    "candidates": 128,
+    "hits": 3,
+    "ms": 12.761,
+    "nominate_ms": 3.376,
+    "statements": 2,
+    "binds": 128,
+    "rows": 256,
+    "bytes": 3784042
+   }
+  },
+  "insensitive": {
+   "scan": {
+    "candidates": 2500,
+    "hits": 20,
+    "ms": 104.843,
+    "match_ms": 30.763,
+    "statements": 3,
+    "binds": 2500,
+    "rows": 5000,
+    "bytes": 34216607
+   },
+   "signature": {
+    "candidates": 182,
+    "hits": 20,
+    "ms": 26.754,
+    "nominate_ms": 4.388,
+    "statements": 2,
+    "binds": 182,
+    "rows": 364,
+    "bytes": 9068873
+   }
+  },
+  "alternation": {
+   "scan": {
+    "candidates": 2500,
+    "hits": 11,
+    "ms": 104.395,
+    "match_ms": 36.317,
+    "statements": 3,
+    "binds": 2500,
+    "rows": 5000,
+    "bytes": 34216607
+   },
+   "signature": {
+    "candidates": 440,
+    "hits": 11,
+    "ms": 48.639,
+    "nominate_ms": 8.83,
+    "statements": 2,
+    "binds": 440,
+    "rows": 880,
+    "bytes": 17480178
+   }
+  },
+  "short": {
+   "scan": {
+    "candidates": 2500,
+    "hits": 21,
+    "ms": 119.284,
+    "match_ms": 37.133,
+    "statements": 3,
+    "binds": 2500,
+    "rows": 5000,
+    "bytes": 34216607
+   },
+   "signature": {
+    "candidates": 843,
+    "hits": 21,
+    "ms": 32.766,
+    "nominate_ms": 8.28,
+    "statements": 2,
+    "binds": 843,
+    "rows": 1686,
+    "bytes": 9366740
+   }
+  },
+  "common": {
+   "scan": {
+    "candidates": 2500,
+    "hits": 1142,
+    "ms": 97.782,
+    "match_ms": 27.051,
+    "statements": 3,
+    "binds": 2500,
+    "rows": 5000,
+    "bytes": 34216607
+   },
+   "signature": {
+    "candidates": 1281,
+    "hits": 1142,
+    "ms": 71.329,
+    "nominate_ms": 9.049,
+    "statements": 2,
+    "binds": 1281,
+    "rows": 2562,
+    "bytes": 27919820
+   }
+  },
+  "no-gram": {
+   "scan": {
+    "candidates": 2500,
+    "hits": 418,
+    "ms": 94.867,
+    "match_ms": 31.223,
+    "statements": 3,
+    "binds": 2500,
+    "rows": 5000,
+    "bytes": 34216607
+   }
+  }
+ },
+ "10000": {
+  "rare": {
+   "scan": {
+    "candidates": 10000,
+    "hits": 3,
+    "ms": 381.087,
+    "match_ms": 93.748,
+    "statements": 5,
+    "binds": 10000,
+    "rows": 20000,
+    "bytes": 130483510
+   },
+   "signature": {
+    "candidates": 410,
+    "hits": 3,
+    "ms": 25.828,
+    "nominate_ms": 8.635,
+    "statements": 2,
+    "binds": 410,
+    "rows": 820,
+    "bytes": 6953078
+   }
+  },
+  "identifier": {
+   "scan": {
+    "candidates": 10000,
+    "hits": 7,
+    "ms": 363.711,
+    "match_ms": 87.892,
+    "statements": 5,
+    "binds": 10000,
+    "rows": 20000,
+    "bytes": 130483510
+   },
+   "signature": {
+    "candidates": 506,
+    "hits": 7,
+    "ms": 52.183,
+    "nominate_ms": 19.419,
+    "statements": 2,
+    "binds": 506,
+    "rows": 1012,
+    "bytes": 15865574
+   }
+  },
+  "insensitive": {
+   "scan": {
+    "candidates": 10000,
+    "hits": 102,
+    "ms": 425.16,
+    "match_ms": 93.087,
+    "statements": 5,
+    "binds": 10000,
+    "rows": 20000,
+    "bytes": 130483510
+   },
+   "signature": {
+    "candidates": 745,
+    "hits": 102,
+    "ms": 83.454,
+    "nominate_ms": 13.498,
+    "statements": 2,
+    "binds": 745,
+    "rows": 1490,
+    "bytes": 31703235
+   }
+  },
+  "alternation": {
+   "scan": {
+    "candidates": 10000,
+    "hits": 48,
+    "ms": 374.895,
+    "match_ms": 106.484,
+    "statements": 5,
+    "binds": 10000,
+    "rows": 20000,
+    "bytes": 130483510
+   },
+   "signature": {
+    "candidates": 1799,
+    "hits": 48,
+    "ms": 182.936,
+    "nominate_ms": 34.187,
+    "statements": 4,
+    "binds": 1799,
+    "rows": 3598,
+    "bytes": 68108500
+   }
+  },
+  "short": {
+   "scan": {
+    "candidates": 10000,
+    "hits": 116,
+    "ms": 367.458,
+    "match_ms": 92.744,
+    "statements": 5,
+    "binds": 10000,
+    "rows": 20000,
+    "bytes": 130483510
+   },
+   "signature": {
+    "candidates": 3285,
+    "hits": 116,
+    "ms": 103.823,
+    "nominate_ms": 25.905,
+    "statements": 2,
+    "binds": 3285,
+    "rows": 6570,
+    "bytes": 32733602
+   }
+  },
+  "common": {
+   "scan": {
+    "candidates": 10000,
+    "hits": 4644,
+    "ms": 365.323,
+    "match_ms": 85.845,
+    "statements": 5,
+    "binds": 10000,
+    "rows": 20000,
+    "bytes": 130483510
+   },
+   "signature": {
+    "candidates": 5197,
+    "hits": 4644,
+    "ms": 443.863,
+    "nominate_ms": 95.531,
+    "statements": 5,
+    "binds": 5197,
+    "rows": 10394,
+    "bytes": 107044880
+   }
+  },
+  "no-gram": {
+   "scan": {
+    "candidates": 10000,
+    "hits": 1640,
+    "ms": 589.88,
+    "match_ms": 163.017,
+    "statements": 5,
+    "binds": 10000,
+    "rows": 20000,
+    "bytes": 130483510
+   }
+  }
+ },
+ "25000": {
+  "rare": {
+   "scan": {
+    "candidates": 25000,
+    "hits": 3,
+    "ms": 1429.251,
+    "match_ms": 362.827,
+    "statements": 11,
+    "binds": 25000,
+    "rows": 50000,
+    "bytes": 316680826
+   },
+   "signature": {
+    "candidates": 1015,
+    "hits": 3,
+    "ms": 94.451,
+    "nominate_ms": 36.196,
+    "statements": 2,
+    "binds": 1015,
+    "rows": 2030,
+    "bytes": 15207031
+   }
+  },
+  "identifier": {
+   "scan": {
+    "candidates": 25000,
+    "hits": 17,
+    "ms": 1574.62,
+    "match_ms": 378.88,
+    "statements": 11,
+    "binds": 25000,
+    "rows": 50000,
+    "bytes": 316680826
+   },
+   "signature": {
+    "candidates": 1265,
+    "hits": 17,
+    "ms": 215.298,
+    "nominate_ms": 75.294,
+    "statements": 3,
+    "binds": 1265,
+    "rows": 2530,
+    "bytes": 39471716
+   }
+  },
+  "insensitive": {
+   "scan": {
+    "candidates": 25000,
+    "hits": 269,
+    "ms": 1702.892,
+    "match_ms": 430.283,
+    "statements": 11,
+    "binds": 25000,
+    "rows": 50000,
+    "bytes": 316680826
+   },
+   "signature": {
+    "candidates": 1821,
+    "hits": 269,
+    "ms": 315.705,
+    "nominate_ms": 68.897,
+    "statements": 4,
+    "binds": 1821,
+    "rows": 3642,
+    "bytes": 68849126
+   }
+  },
+  "alternation": {
+   "scan": {
+    "candidates": 25000,
+    "hits": 117,
+    "ms": 1845.072,
+    "match_ms": 496.897,
+    "statements": 11,
+    "binds": 25000,
+    "rows": 50000,
+    "bytes": 316680826
+   },
+   "signature": {
+    "candidates": 4585,
+    "hits": 117,
+    "ms": 782.203,
+    "nominate_ms": 126.495,
+    "statements": 6,
+    "binds": 4585,
+    "rows": 9170,
+    "bytes": 164500874
+   }
+  },
+  "short": {
+   "scan": {
+    "candidates": 25000,
+    "hits": 302,
+    "ms": 1407.273,
+    "match_ms": 294.126,
+    "statements": 11,
+    "binds": 25000,
+    "rows": 50000,
+    "bytes": 316680826
+   },
+   "signature": {
+    "candidates": 8245,
+    "hits": 302,
+    "ms": 379.435,
+    "nominate_ms": 125.386,
+    "statements": 4,
+    "binds": 8245,
+    "rows": 16490,
+    "bytes": 77611371
+   }
+  },
+  "common": {
+   "scan": {
+    "candidates": 25000,
+    "hits": 11654,
+    "ms": 1311.502,
+    "match_ms": 245.215,
+    "statements": 11,
+    "binds": 25000,
+    "rows": 50000,
+    "bytes": 316680826
+   },
+   "signature": {
+    "candidates": 13084,
+    "hits": 11654,
+    "ms": 850.089,
+    "nominate_ms": 161.676,
+    "statements": 9,
+    "binds": 13084,
+    "rows": 26168,
+    "bytes": 259760212
+   }
+  },
+  "no-gram": {
+   "scan": {
+    "candidates": 25000,
+    "hits": 4051,
+    "ms": 1242.546,
+    "match_ms": 303.79,
+    "statements": 11,
+    "binds": 25000,
+    "rows": 50000,
+    "bytes": 316680826
+   }
+  }
+ }
+}

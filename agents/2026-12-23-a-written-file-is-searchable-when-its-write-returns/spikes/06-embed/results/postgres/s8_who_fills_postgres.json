@@ -1,0 +1,56 @@
+{
+ "after the first rebuild": {
+  "chunk rows": 9470,
+  "without a vector": 0,
+  "new files not encoded": 0,
+  "extracted links": 5
+ },
+ "after a write that chunked and left the vectors": {
+  "chunk rows": 9475,
+  "without a vector": 5,
+  "new files not encoded": 5,
+  "extracted links": 5
+ },
+ "after refresh": {
+  "chunk rows": 9475,
+  "without a vector": 5,
+  "new files not encoded": 0,
+  "extracted links": 5,
+  "embedding report": "model='hash/blake2b-tokens-bigrams@64' embedded=0 cached=0 tokens=0 requests=0 truncated=0 unembedded=0 refused=0",
+  "errors": []
+ },
+ "search after refresh": {
+  "paths": [
+   "/new/n3.md",
+   "/corpus/s5/a000/b02/c03/2026-04-19-langgraph-347.md"
+  ],
+  "vector hits": 64
+ },
+ "the waiting rows' plan today": [
+  "Limit (actual rows=5.00 loops=1)",
+  "  Buffers: shared hit=3673",
+  "  ->  Sort (actual rows=5.00 loops=1)",
+  "        Sort Key: id",
+  "        Sort Method: quicksort  Memory: 25kB",
+  "        Buffers: shared hit=3673",
+  "        ->  Bitmap Heap Scan on vfs_chunks (actual rows=5.00 loops=1)",
+  "              Recheck Cond: (id > 0)"
+ ],
+ "the waiting rows' plan with a partial index": [
+  "Limit (actual rows=5.00 loops=1)",
+  "  Buffers: shared hit=2 read=1",
+  "  ->  Sort (actual rows=5.00 loops=1)",
+  "        Sort Key: id",
+  "        Sort Method: quicksort  Memory: 25kB",
+  "        Buffers: shared hit=2 read=1",
+  "        ->  Bitmap Heap Scan on vfs_chunks (actual rows=5.00 loops=1)",
+  "              Recheck Cond: ((id > 0) AND (embedding IS NULL))"
+ ],
+ "after rebuild": {
+  "chunk rows": 9475,
+  "without a vector": 0,
+  "new files not encoded": 0,
+  "extracted links": 10,
+  "embedding report": "model='hash/blake2b-tokens-bigrams@64' embedded=5 cached=0 tokens=110 requests=1 truncated=0 unembedded=0 refused=0"
+ }
+}

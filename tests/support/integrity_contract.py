@@ -620,11 +620,21 @@ class IntegrityContract:
     async def test_grep_serves_a_hit_from_a_body_it_does_not_hash(
         self, storage: DatabaseStorage, counts: dict[str, int]
     ) -> None:
-        await _seeded(storage, "/f.txt", "body")
+        # The word stands in both texts: a file awaiting the index is read by the signature of the text it recorded.
+        await _seeded(storage, "/f.txt", "a statement of its own")
         await plant_rewrite(storage, "/f.txt", PLANTED)
-        result = await storage.grep(pattern="planted", allow_scan=True)
-        assert [row.path for row in result.rows] == ["/f.txt"]
+        result = await storage.grep(pattern="statement", allow_scan=True)
+        assert [[line.content for line in row.lines or ()] for row in result.rows] == [[PLANTED]]
         assert (_integrity(result), counts["hashes"]) == ([], 0)
+
+    async def test_grep_judges_an_altered_body_by_the_text_the_entry_records(self, storage: DatabaseStorage) -> None:
+        """Text only the altered body holds is not found until the file is written again."""
+        await _seeded(storage, "/f.txt", "a statement of its own")
+        await plant_rewrite(storage, "/f.txt", PLANTED)
+        pending = await storage.grep(pattern="planted", authority=SYSTEM)
+        assert (pending.success, list(pending.rows), pending.errors) == (True, [], [])
+        await _seeded(storage, "/f.txt", PLANTED)
+        assert [row.path for row in (await storage.grep(pattern="planted", authority=SYSTEM)).rows] == ["/f.txt"]
 
     # -- what a read costs ---------------------------------------------------
 

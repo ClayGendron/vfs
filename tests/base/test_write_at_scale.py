@@ -21,6 +21,7 @@ from vfs.models import Change
 from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage.backends.database.dialects import rows_per_statement
+from vfs.storage.backends.database.fresh import FRESH_BATCH_ROWS
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -51,6 +52,7 @@ FAMILIES: tuple[tuple[str, str], ...] = (
     ("segments", "INSERT INTO vfs_segments "),
     ("edges", "INSERT INTO vfs_edges "),
     ("content", "INSERT INTO vfs_content "),
+    ("signatures", "INSERT INTO vfs_fresh "),
     ("versions", "INSERT INTO vfs_versions "),
     ("version subjects", "INSERT INTO vfs_version_subjects "),
     ("parent bump", "UPDATE vfs_entries SET version="),
@@ -127,6 +129,8 @@ def _expected(host: EngineHost, columns: dict[str, tuple[str, ...]], directories
             "segments": math.ceil(segment_rows / per("segments")),
             "edges": math.ceil(rows / per("edges")),
             "content": math.ceil(files / per("content")),
+            # One row a statement, run by the driver over a page of rows, so no parameter budget bounds it.
+            "signatures": math.ceil(files / FRESH_BATCH_ROWS),
             "versions": math.ceil(files / per("versions")),
             "version subjects": math.ceil(files / per("version subjects")),
             "parent bump": math.ceil(1 / membership_budget),
@@ -218,6 +222,7 @@ async def test_the_formula_holds_under_a_shrunken_budget(tmp_path: FsPath) -> No
                 "principal revision",
                 "everyone stamp",
                 "relabels",
+                "signatures",  # its page is a count of rows, which no parameter budget shrinks
                 "parent bump",
             )
         )

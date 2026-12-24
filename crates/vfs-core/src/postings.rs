@@ -19,7 +19,7 @@
 
 use rayon::prelude::*;
 
-use crate::gram_fold::gram_fold_into;
+use crate::gram_fold::normalize_and_fold;
 use crate::grams::GramExtractor;
 
 const GRAM_SPACE: usize = 1 << 24;
@@ -89,33 +89,6 @@ pub struct PostingsAccumulator {
     last_doc_id: i64,
 }
 
-fn normalize_and_fold(raw: &str, norm_buf: &mut Vec<u8>, fold_buf: &mut Vec<u8>) -> usize {
-    let bytes = raw.as_bytes();
-    let normalized: &[u8] = if memchr::memchr(b'\r', bytes).is_some() {
-        norm_buf.clear();
-        norm_buf.reserve(bytes.len());
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'\r' {
-                norm_buf.push(b'\n');
-                if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            } else {
-                norm_buf.push(bytes[i]);
-                i += 1;
-            }
-        }
-        norm_buf.as_slice()
-    } else {
-        bytes
-    };
-    fold_buf.resize(normalized.len(), 0);
-    gram_fold_into(normalized, fold_buf)
-}
-
 impl PostingsAccumulator {
     pub fn new() -> Self {
         Self {
@@ -169,7 +142,7 @@ impl PostingsAccumulator {
             let mut fold_buf = Vec::new();
             let mut scratch = std::mem::take(&mut self.scratch);
             for &(doc_id, raw) in docs {
-                let len = normalize_and_fold(raw, &mut norm_buf, &mut fold_buf);
+                let len = normalize_and_fold(raw.as_bytes(), &mut norm_buf, &mut fold_buf);
                 self.extractor.unique_grams(&fold_buf[..len], &mut scratch);
                 self.post_grams(doc_id, &scratch);
             }
@@ -181,7 +154,7 @@ impl PostingsAccumulator {
             .map_init(
                 || (Vec::new(), Vec::new(), GramExtractor::new()),
                 |(norm_buf, fold_buf, extractor), &(doc_id, raw)| {
-                    let len = normalize_and_fold(raw, norm_buf, fold_buf);
+                    let len = normalize_and_fold(raw.as_bytes(), norm_buf, fold_buf);
                     let mut grams = Vec::new();
                     extractor.unique_grams(&fold_buf[..len], &mut grams);
                     (doc_id, grams)
@@ -286,18 +259,18 @@ fn append_varint(out: &mut Vec<u8>, mut value: u64) {
 // ---------------------------------------------------------------------------
 
 /// A streaming varint reader with the codec's structural refusals.
-struct Varints<'a> {
+pub(crate) struct Varints<'a> {
     blob: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Varints<'a> {
-    fn new(blob: &'a [u8]) -> Self {
+    pub(crate) fn new(blob: &'a [u8]) -> Self {
         Self { blob, pos: 0 }
     }
 
     #[inline]
-    fn next(&mut self) -> Result<Option<u64>, PostingError> {
+    pub(crate) fn next(&mut self) -> Result<Option<u64>, PostingError> {
         if self.pos >= self.blob.len() {
             return Ok(None);
         }
@@ -321,6 +294,33 @@ impl<'a> Varints<'a> {
             }
             shift += 7;
         }
+    }
+
+    /// The next value, where the layout says that one follows.
+    #[inline]
+    pub(crate) fn required(&mut self) -> Result<u64, PostingError> {
+        self.next()?.ok_or(PostingError::Truncated)
+    }
+
+    /// The next *len* raw bytes.
+    #[inline]
+    pub(crate) fn take(&mut self, len: u64) -> Result<&'a [u8], PostingError> {
+        let left = &self.blob[self.pos..];
+        let taken = usize::try_from(len).ok().and_then(|len| left.get(..len)).ok_or(PostingError::Truncated)?;
+        self.pos += taken.len();
+        Ok(taken)
+    }
+
+    /// Step over *count* values: a value ends at its first byte under 0x80, so none is decoded.
+    #[inline]
+    pub(crate) fn skip(&mut self, count: u64) -> Result<(), PostingError> {
+        let mut left = count;
+        while left > 0 {
+            let byte = self.blob.get(self.pos).ok_or(PostingError::Truncated)?;
+            self.pos += 1;
+            left -= u64::from(*byte < 0x80);
+        }
+        Ok(())
     }
 }
 

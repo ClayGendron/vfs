@@ -68,6 +68,7 @@ from vfs.models import (
     encoded_at_creation,
     measure_body,
 )
+from vfs.models.fresh import FreshText
 from vfs.models.rows import ULIDKey, vid_at
 from vfs.offload import offloaded_per_call
 from vfs.results import ErrorKind, ResultError, Rows, classified, refused, stale_vid, wrong_kind
@@ -91,6 +92,7 @@ from vfs.storage.backends.database.dialects import (
     upsert_constructor,
 )
 from vfs.storage.backends.database.edges import insert_fs_rows
+from vfs.storage.backends.database.fresh import store_fresh
 from vfs.storage.backends.database.labels import labels_for
 from vfs.storage.backends.database.membership import locked_lookup, membership
 from vfs.storage.backends.database.seams import seam
@@ -129,6 +131,7 @@ if TYPE_CHECKING:
     from vfs.ops import Rung
     from vfs.paths import Path
     from vfs.storage.backends.database.dialects import DialectProfile
+    from vfs.storage.backends.database.fresh import Derived
     from vfs.storage.backends.database.integrity import BodyCheck
     from vfs.storage.replace import EditOperation
     from vfs.vid import Vid, VidMint, VidOrAbsent
@@ -213,6 +216,7 @@ async def write_rows(
     authority: Authority | None,
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
+    derived: Derived | None = None,
 ) -> Rows[Change]:
     """Adjudicate and apply a batch of entry writes as a set.
 
@@ -235,6 +239,10 @@ async def write_rows(
     judged from the snapshot at no statement; a marked file only
     creates; and a path with no key is replaced as a plain write
     replaces it.
+
+    *derived* holds what the entries' texts give their fresh rows, made
+    before the transaction opened; a text it does not cover is derived
+    where it is stored.
     """
     committed = await _fetch_committed(session, tables, profile, membership_budget, {entry.path for entry in entries})
     plan = WritePlan(
@@ -264,7 +272,15 @@ async def write_rows(
         if status is not None:
             plan.pending.append((entry.path, status))
     return await _finish(
-        session, tables, profile, parameter_budget, membership_budget, plan, op="write", overwrite=overwrite
+        session,
+        tables,
+        profile,
+        parameter_budget,
+        membership_budget,
+        plan,
+        op="write",
+        overwrite=overwrite,
+        derived=derived,
     )
 
 
@@ -537,6 +553,7 @@ async def _finish(
     op: Literal["write", "edit", "mkdir"],
     overwrite: bool,
     primary: Rung | None = None,
+    derived: Derived | None = None,
 ) -> Rows[Change]:
     """Execute an error-free plan and assemble the batch's rows.
 
@@ -553,7 +570,7 @@ async def _finish(
     # mutation statement run yet. Tests stage rival commits here.
     await seam("write:before-apply")
     late, warnings = await _apply(
-        session, tables, profile, parameter_budget, membership_budget, plan, overwrite=overwrite
+        session, tables, profile, parameter_budget, membership_budget, plan, overwrite=overwrite, derived=derived
     )
     if late:
         return refused(op, *late)
@@ -582,6 +599,7 @@ async def _apply(
     plan: WritePlan,
     *,
     overwrite: bool,
+    derived: Derived | None = None,
 ) -> tuple[list[ResultError], list[ResultError]]:
     """Run the pinned statement sequence; returns ``(fatal_errors, integrity_warnings)``."""
     if not plan.staged:
@@ -623,7 +641,9 @@ async def _apply(
             .values(body_version=tables.entry.c.version)
         )
     page = _BlobPage(BLOB_PAGE_BYTES, _blob_row_size)
-    await _replace_bodies(session, tables, profile, membership_budget, ordered, now, page, fresh_ids=fresh_ids)
+    await _replace_bodies(
+        session, tables, profile, membership_budget, ordered, now, page, fresh_ids=fresh_ids, derived=derived
+    )
     bump_errors = await _bump_parents(session, tables.entry, profile, parameter_budget, membership_budget, plan)
     return bump_errors, ([] if bump_errors else warnings)
 
@@ -1165,6 +1185,7 @@ async def _replace_bodies(
     page: _BlobPage,
     *,
     fresh_ids: frozenset[str],
+    derived: Derived | None = None,
 ) -> None:
     """Delete-then-insert the batch's body rows — portable, idempotent.
 
@@ -1176,7 +1197,10 @@ async def _replace_bodies(
     Text inserts page under the dialect's parameter budget inside
     ``bulk_insert``; blob inserts page by bytes in flight first, under
     *page* — the declared page metered raw, or the engine's packet
-    metered as the driver sends it when that is tighter.
+    metered as the driver sends it when that is tighter. Each text's
+    fresh row lands with it, from *derived* where the call made it before
+    its transaction; a bytes row holds no text yet, so it loses the row
+    the text before it left.
     """
     bearing = [s for s in staged if s.kind in CONTENT_KINDS and (s.content is not None or s.data is not None)]
     if not bearing:
@@ -1192,6 +1216,15 @@ async def _replace_bodies(
     blobs = [{"entry_id": s.entry_id, "created_at": now, "data": s.data} for s in bearing if s.data is not None]
     for rows in byte_chunked(blobs, page.size_of, page.budget):
         await bulk_insert(session, tables.blobs, rows)
+    held = {s.entry_id: _fresh_text(s) for s in bearing}
+    await store_fresh(session, tables, profile, membership_budget, held, derived, minted=fresh_ids)
+
+
+def _fresh_text(staged: StagedEntry) -> FreshText | None:
+    """The text *staged* leaves its entry holding, or ``None`` for bytes, whose text a later pass renders."""
+    if staged.data is not None or staged.content is None or staged.content_hash is None:
+        return None
+    return FreshText(staged.content_hash, None, staged.content)
 
 
 class _BlobPage(NamedTuple):

@@ -1,0 +1,67 @@
+{
+ "statement": {
+  "1 arms of 1: 3 terms": {
+   "expressions": 1.093,
+   "one text fragment": 0.091
+  },
+  "1 arms of 10: 30 terms": {
+   "expressions": 6.685,
+   "one text fragment": 0.184
+  },
+  "5 arms of 10: 150 terms": {
+   "expressions": 33.965,
+   "one text fragment": 0.744
+  },
+  "12 arms of 14: 504 terms": {
+   "expressions": 103.782,
+   "one text fragment": 1.38
+  },
+  "64 arms of 16: 3072 terms": {
+   "expressions": 1020.433,
+   "one text fragment": 8.976
+  }
+ },
+ "refused": {
+  "files": 27,
+  "body bytes": 62236448,
+  "patterns": 376,
+  "matching body bytes": 3164558,
+  "cap 32768": {
+   "signature bytes": 92800,
+   "largest": 4096,
+   "body bytes read": 10864063
+  },
+  "cap 65536": {
+   "signature bytes": 170624,
+   "largest": 8192,
+   "body bytes read": 9376282
+  },
+  "cap 131072": {
+   "signature bytes": 318848,
+   "largest": 16384,
+   "body bytes read": 8535495
+  },
+  "cap 262144": {
+   "signature bytes": 472312,
+   "largest": 32768,
+   "body bytes read": 8383037
+  },
+  "cap 67108864": {
+   "signature bytes": 544792,
+   "largest": 81600,
+   "body bytes read": 8355819
+  }
+ },
+ "build": {
+  "median file": {
+   "fold us": 4.4,
+   "build us": 25.6,
+   "distinct trigrams": 1142,
+   "signature bytes": 861
+  },
+  "any file": {
+   "fold us": 34.8,
+   "build us": 64.6
+  }
+ }
+}

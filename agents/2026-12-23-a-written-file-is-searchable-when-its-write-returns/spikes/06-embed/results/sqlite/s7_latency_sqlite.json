@@ -1,0 +1,322 @@
+{
+ "4 KB text, hash": {
+  "chunks": 4,
+  "requests": 1,
+  "today": {
+   "wall_ms": 29.7,
+   "cpu_ms": 9.6
+  },
+  "chunk": {
+   "wall_ms": 1.4,
+   "cpu_ms": 1.4
+  },
+  "grams and terms": {
+   "wall_ms": 0.3,
+   "cpu_ms": 0.3
+  },
+  "write with chunk rows": {
+   "wall_ms": 28.0,
+   "cpu_ms": 11.4
+  },
+  "embed": {
+   "wall_ms": 0.7,
+   "cpu_ms": 0.7
+  },
+  "land the vectors": {
+   "wall_ms": 14.1,
+   "cpu_ms": 3.7
+  }
+ },
+ "100 KB text, hash": {
+  "chunks": 63,
+  "requests": 1,
+  "today": {
+   "wall_ms": 35.0,
+   "cpu_ms": 13.0
+  },
+  "chunk": {
+   "wall_ms": 117.2,
+   "cpu_ms": 39.0
+  },
+  "grams and terms": {
+   "wall_ms": 10.2,
+   "cpu_ms": 3.2
+  },
+  "write with chunk rows": {
+   "wall_ms": 44.5,
+   "cpu_ms": 15.3
+  },
+  "embed": {
+   "wall_ms": 34.7,
+   "cpu_ms": 11.1
+  },
+  "land the vectors": {
+   "wall_ms": 22.6,
+   "cpu_ms": 7.3
+  }
+ },
+ "2 MB text, hash": {
+  "chunks": 1103,
+  "requests": 1,
+  "today": {
+   "wall_ms": 56.0,
+   "cpu_ms": 20.5
+  },
+  "chunk": {
+   "wall_ms": 1721.3,
+   "cpu_ms": 853.4
+  },
+  "grams and terms": {
+   "wall_ms": 122.0,
+   "cpu_ms": 59.0
+  },
+  "write with chunk rows": {
+   "wall_ms": 103.0,
+   "cpu_ms": 38.3
+  },
+  "embed": {
+   "wall_ms": 314.8,
+   "cpu_ms": 188.7
+  },
+  "land the vectors": {
+   "wall_ms": 123.2,
+   "cpu_ms": 40.3
+  }
+ },
+ "1 MB PDF, 20 pages with images, hash": {
+  "chunks": 59,
+  "requests": 1,
+  "render_status": "ok",
+  "bytes": 1114009,
+  "write of the bytes": {
+   "wall_ms": 26.2,
+   "cpu_ms": 15.4
+  },
+  "render": {
+   "wall_ms": 379.7,
+   "cpu_ms": 225.2
+  },
+  "chunk": {
+   "wall_ms": 4.2,
+   "cpu_ms": 4.0
+  },
+  "grams and terms": {
+   "wall_ms": 2.5,
+   "cpu_ms": 2.5
+  },
+  "text and chunk rows": {
+   "wall_ms": 15.8,
+   "cpu_ms": 5.3
+  },
+  "embed": {
+   "wall_ms": 9.0,
+   "cpu_ms": 5.6
+  },
+  "land the vectors": {
+   "wall_ms": 11.9,
+   "cpu_ms": 3.5
+  }
+ },
+ "0.3 MB PDF, 100 pages of text, hash": {
+  "chunks": 299,
+  "requests": 1,
+  "render_status": "ok",
+  "bytes": 309789,
+  "write of the bytes": {
+   "wall_ms": 21.1,
+   "cpu_ms": 9.3
+  },
+  "render": {
+   "wall_ms": 2208.1,
+   "cpu_ms": 1277.8
+  },
+  "chunk": {
+   "wall_ms": 79.4,
+   "cpu_ms": 17.8
+  },
+  "grams and terms": {
+   "wall_ms": 31.4,
+   "cpu_ms": 10.2
+  },
+  "text and chunk rows": {
+   "wall_ms": 11.2,
+   "cpu_ms": 7.9
+  },
+  "embed": {
+   "wall_ms": 46.9,
+   "cpu_ms": 28.2
+  },
+  "land the vectors": {
+   "wall_ms": 20.8,
+   "cpu_ms": 12.0
+  }
+ },
+ "an upload today": {
+  "write_errors": [],
+  "grep_records": [],
+  "search_records": [
+   [
+    "vfs.unavailable",
+    "warning",
+    "Unavailable: 1 binary in scope is still pending a rendering and not searched; run refresh",
+    {
+     "reason": "pending_rendering",
+     "unrendered": 1,
+     "exact": true
+    }
+   ]
+  ]
+ },
+ "4 KB text, remote 200 ms": {
+  "chunks": 4,
+  "requests": 1,
+  "today": {
+   "wall_ms": 35.9,
+   "cpu_ms": 14.5
+  },
+  "chunk": {
+   "wall_ms": 5.2,
+   "cpu_ms": 2.1
+  },
+  "grams and terms": {
+   "wall_ms": 0.5,
+   "cpu_ms": 0.5
+  },
+  "write with chunk rows": {
+   "wall_ms": 41.9,
+   "cpu_ms": 15.8
+  },
+  "embed": {
+   "wall_ms": 201.7,
+   "cpu_ms": 0.8
+  },
+  "land the vectors": {
+   "wall_ms": 13.6,
+   "cpu_ms": 5.3
+  }
+ },
+ "100 KB text, remote 200 ms": {
+  "chunks": 63,
+  "requests": 1,
+  "today": {
+   "wall_ms": 56.1,
+   "cpu_ms": 14.3
+  },
+  "chunk": {
+   "wall_ms": 107.0,
+   "cpu_ms": 37.4
+  },
+  "grams and terms": {
+   "wall_ms": 12.0,
+   "cpu_ms": 3.1
+  },
+  "write with chunk rows": {
+   "wall_ms": 43.2,
+   "cpu_ms": 16.5
+  },
+  "embed": {
+   "wall_ms": 225.9,
+   "cpu_ms": 10.3
+  },
+  "land the vectors": {
+   "wall_ms": 23.3,
+   "cpu_ms": 7.0
+  }
+ },
+ "2 MB text, remote 200 ms": {
+  "chunks": 1103,
+  "requests": 3,
+  "today": {
+   "wall_ms": 57.9,
+   "cpu_ms": 22.0
+  },
+  "chunk": {
+   "wall_ms": 1707.6,
+   "cpu_ms": 848.3
+  },
+  "grams and terms": {
+   "wall_ms": 98.7,
+   "cpu_ms": 50.6
+  },
+  "write with chunk rows": {
+   "wall_ms": 74.1,
+   "cpu_ms": 34.9
+  },
+  "embed": {
+   "wall_ms": 632.5,
+   "cpu_ms": 195.7
+  },
+  "land the vectors": {
+   "wall_ms": 199.5,
+   "cpu_ms": 41.8
+  }
+ },
+ "1 MB PDF, 20 pages with images, remote 200 ms": {
+  "chunks": 59,
+  "requests": 1,
+  "render_status": "ok",
+  "bytes": 1114009,
+  "write of the bytes": {
+   "wall_ms": 60.8,
+   "cpu_ms": 15.6
+  },
+  "render": {
+   "wall_ms": 894.0,
+   "cpu_ms": 349.2
+  },
+  "chunk": {
+   "wall_ms": 19.6,
+   "cpu_ms": 6.4
+  },
+  "grams and terms": {
+   "wall_ms": 8.0,
+   "cpu_ms": 3.7
+  },
+  "text and chunk rows": {
+   "wall_ms": 28.3,
+   "cpu_ms": 7.5
+  },
+  "embed": {
+   "wall_ms": 220.2,
+   "cpu_ms": 9.2
+  },
+  "land the vectors": {
+   "wall_ms": 20.0,
+   "cpu_ms": 6.0
+  }
+ },
+ "0.3 MB PDF, 100 pages of text, remote 200 ms": {
+  "chunks": 299,
+  "requests": 1,
+  "render_status": "ok",
+  "bytes": 309789,
+  "write of the bytes": {
+   "wall_ms": 58.3,
+   "cpu_ms": 14.7
+  },
+  "render": {
+   "wall_ms": 3560.6,
+   "cpu_ms": 1893.7
+  },
+  "chunk": {
+   "wall_ms": 63.3,
+   "cpu_ms": 29.5
+  },
+  "grams and terms": {
+   "wall_ms": 26.5,
+   "cpu_ms": 14.1
+  },
+  "text and chunk rows": {
+   "wall_ms": 46.9,
+   "cpu_ms": 12.9
+  },
+  "embed": {
+   "wall_ms": 275.0,
+   "cpu_ms": 37.6
+  },
+  "land the vectors": {
+   "wall_ms": 60.3,
+   "cpu_ms": 13.6
+  }
+ }
+}

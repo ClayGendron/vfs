@@ -1,0 +1,11 @@
+{"step":"extract","ns_a_file":32522,"grams":7848841}
+{"step":"bloom-k1-pow2-2.5-512-67108864-fib","build_ns_a_file":3858,"test_ns_a_row":38.2,"hits":327333}
+{"step":"bloom-k1-fixed-4096-fib","build_ns_a_file":3797,"test_ns_a_row":27.8,"hits":364495}
+{"step":"bloom-k1-fixed-8192-fib","build_ns_a_file":3189,"test_ns_a_row":29.1,"hits":307933}
+{"step":"bloom-k2-fine64-6-512-67108864-fib64","build_ns_a_file":6055,"test_ns_a_row":47.8,"hits":272177}
+{"step":"bloom-k3-fine64-8-512-67108864-fib64","build_ns_a_file":9056,"test_ns_a_row":45.7,"hits":257417}
+{"step":"bloom-k4-fine64-10-512-67108864-fib64","build_ns_a_file":9420,"test_ns_a_row":63.2,"hits":252900}
+{"step":"blocked512-k3-fine64-8-512-67108864","build_ns_a_file":7552,"test_ns_a_row":43.9,"hits":256612}
+{"step":"xor-8bit","build_ns_a_file":50221,"test_ns_a_row":57.6,"hits":251100}
+{"step":"fuse-8bit","build_ns_a_file":53007,"test_ns_a_row":59.6,"hits":251030}
+{"step":"golomb-6bit","build_ns_a_file":18652,"test_ns_a_row":139.0,"hits":254382}

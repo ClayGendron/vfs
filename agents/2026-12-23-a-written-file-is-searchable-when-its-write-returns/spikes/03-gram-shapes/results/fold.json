@@ -1,0 +1,8 @@
+{
+ "empty_builder_ms": 12.854,
+ "delta_from_bodies_100_ms": 30.427,
+ "delta_from_bodies_1000_ms": 111.63,
+ "delta_from_bodies_2500_ms": 194.452,
+ "extract_one_4KB_body_ms": 0.0146,
+ "signature_one_file_python_ms": 0.152
+}

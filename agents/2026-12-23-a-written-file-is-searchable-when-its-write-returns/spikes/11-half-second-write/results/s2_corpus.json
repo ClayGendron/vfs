@@ -1,0 +1,535 @@
+{
+ "files": 5000,
+ "uploads": 60,
+ "settle": {
+  "landed": 317,
+  "asked": 317,
+  "requests": 1,
+  "tokens": 88247,
+  "failure": null
+ },
+ "ranks": {
+  "zero (today)": {
+   "upload | its own word": {
+    "n": 60,
+    "first": 1.0,
+    "top 10": 1.0,
+    "median rank": 1.0,
+    "worst rank": 1
+   },
+   "upload | eleven of its lines": {
+    "n": 60,
+    "first": 0.033,
+    "top 10": 0.267,
+    "median rank": 43.0,
+    "worst rank": 92
+   },
+   "upload | one of its lines": {
+    "n": 60,
+    "first": 0.033,
+    "top 10": 0.183,
+    "median rank": 50.5,
+    "worst rank": 246
+   },
+   "upload | five of its words": {
+    "n": 60,
+    "first": 0.0,
+    "top 10": 0.15,
+    "median rank": 31.5,
+    "worst rank": 657
+   },
+   "standing | its own word": {
+    "n": 60,
+    "first": 1.0,
+    "top 10": 1.0,
+    "median rank": 1.0,
+    "worst rank": 1
+   },
+   "standing | eleven of its lines": {
+    "n": 60,
+    "first": 0.767,
+    "top 10": 0.967,
+    "median rank": 1.0,
+    "worst rank": 82
+   },
+   "standing | one of its lines": {
+    "n": 58,
+    "first": 0.603,
+    "top 10": 0.862,
+    "median rank": 1.0,
+    "worst rank": 66
+   },
+   "standing | five of its words": {
+    "n": 60,
+    "first": 0.117,
+    "top 10": 0.633,
+    "median rank": 8.0,
+    "worst rank": 73
+   }
+  },
+  "lexical alone": {
+   "upload | its own word": {
+    "n": 60,
+    "first": 1.0,
+    "top 10": 1.0,
+    "median rank": 1.0,
+    "worst rank": 1
+   },
+   "upload | eleven of its lines": {
+    "n": 60,
+    "first": 0.583,
+    "top 10": 0.9,
+    "median rank": 1.0,
+    "worst rank": 75
+   },
+   "upload | one of its lines": {
+    "n": 60,
+    "first": 0.583,
+    "top 10": 0.85,
+    "median rank": 1.0,
+    "worst rank": 88
+   },
+   "upload | five of its words": {
+    "n": 60,
+    "first": 0.7,
+    "top 10": 0.883,
+    "median rank": 1.0,
+    "worst rank": 161
+   },
+   "standing | its own word": {
+    "n": 60,
+    "first": 1.0,
+    "top 10": 1.0,
+    "median rank": 1.0,
+    "worst rank": 1
+   },
+   "standing | eleven of its lines": {
+    "n": 60,
+    "first": 0.767,
+    "top 10": 0.967,
+    "median rank": 1.0,
+    "worst rank": 82
+   },
+   "standing | one of its lines": {
+    "n": 58,
+    "first": 0.586,
+    "top 10": 0.862,
+    "median rank": 1.0,
+    "worst rank": 66
+   },
+   "standing | five of its words": {
+    "n": 60,
+    "first": 0.117,
+    "top 10": 0.617,
+    "median rank": 8.0,
+    "worst rank": 73
+   }
+  },
+  "leg floor": {
+   "upload | its own word": {
+    "n": 60,
+    "first": 1.0,
+    "top 10": 1.0,
+    "median rank": 1.0,
+    "worst rank": 1
+   },
+   "upload | eleven of its lines": {
+    "n": 60,
+    "first": 0.433,
+    "top 10": 0.95,
+    "median rank": 2.0,
+    "worst rank": 16
+   },
+   "upload | one of its lines": {
+    "n": 60,
+    "first": 0.45,
+    "top 10": 0.867,
+    "median rank": 2.0,
+    "worst rank": 52
+   },
+   "upload | five of its words": {
+    "n": 60,
+    "first": 0.483,
+    "top 10": 0.933,
+    "median rank": 2.0,
+    "worst rank": 49
+   },
+   "standing | its own word": {
+    "n": 60,
+    "first": 1.0,
+    "top 10": 1.0,
+    "median rank": 1.0,
+    "worst rank": 1
+   },
+   "standing | eleven of its lines": {
+    "n": 60,
+    "first": 0.767,
+    "top 10": 0.967,
+    "median rank": 1.0,
+    "worst rank": 91
+   },
+   "standing | one of its lines": {
+    "n": 58,
+    "first": 0.603,
+    "top 10": 0.862,
+    "median rank": 1.0,
+    "worst rank": 93
+   },
+   "standing | five of its words": {
+    "n": 60,
+    "first": 0.117,
+    "top 10": 0.6,
+    "median rank": 8.0,
+    "worst rank": 73
+   }
+  },
+  "leg median": {
+   "upload | its own word": {
+    "n": 60,
+    "first": 1.0,
+    "top 10": 1.0,
+    "median rank": 1.0,
+    "worst rank": 1
+   },
+   "upload | eleven of its lines": {
+    "n": 60,
+    "first": 0.45,
+    "top 10": 0.983,
+    "median rank": 2.0,
+    "worst rank": 12
+   },
+   "upload | one of its lines": {
+    "n": 60,
+    "first": 0.45,
+    "top 10": 0.9,
+    "median rank": 2.0,
+    "worst rank": 50
+   },
+   "upload | five of its words": {
+    "n": 60,
+    "first": 0.517,
+    "top 10": 0.933,
+    "median rank": 1.0,
+    "worst rank": 49
+   },
+   "standing | its own word": {
+    "n": 60,
+    "first": 1.0,
+    "top 10": 1.0,
+    "median rank": 1.0,
+    "worst rank": 1
+   },
+   "standing | eleven of its lines": {
+    "n": 60,
+    "first": 0.767,
+    "top 10": 0.967,
+    "median rank": 1.0,
+    "worst rank": 103
+   },
+   "standing | one of its lines": {
+    "n": 58,
+    "first": 0.603,
+    "top 10": 0.862,
+    "median rank": 1.0,
+    "worst rank": 93
+   },
+   "standing | five of its words": {
+    "n": 60,
+    "first": 0.117,
+    "top 10": 0.6,
+    "median rank": 8.0,
+    "worst rank": 73
+   }
+  },
+  "like its lexical peers": {
+   "upload | its own word": {
+    "n": 60,
+    "first": 1.0,
+    "top 10": 1.0,
+    "median rank": 1.0,
+    "worst rank": 1
+   },
+   "upload | eleven of its lines": {
+    "n": 60,
+    "first": 0.467,
+    "top 10": 0.983,
+    "median rank": 2.0,
+    "worst rank": 12
+   },
+   "upload | one of its lines": {
+    "n": 60,
+    "first": 0.467,
+    "top 10": 0.9,
+    "median rank": 2.0,
+    "worst rank": 50
+   },
+   "upload | five of its words": {
+    "n": 60,
+    "first": 0.517,
+    "top 10": 0.933,
+    "median rank": 1.0,
+    "worst rank": 49
+   },
+   "standing | its own word": {
+    "n": 60,
+    "first": 1.0,
+    "top 10": 1.0,
+    "median rank": 1.0,
+    "worst rank": 1
+   },
+   "standing | eleven of its lines": {
+    "n": 60,
+    "first": 0.767,
+    "top 10": 0.967,
+    "median rank": 1.0,
+    "worst rank": 100
+   },
+   "standing | one of its lines": {
+    "n": 58,
+    "first": 0.603,
+    "top 10": 0.862,
+    "median rank": 1.0,
+    "worst rank": 93
+   },
+   "standing | five of its words": {
+    "n": 60,
+    "first": 0.117,
+    "top 10": 0.6,
+    "median rank": 8.0,
+    "worst rank": 73
+   }
+  },
+  "same quantile": {
+   "upload | its own word": {
+    "n": 60,
+    "first": 1.0,
+    "top 10": 1.0,
+    "median rank": 1.0,
+    "worst rank": 1
+   },
+   "upload | eleven of its lines": {
+    "n": 60,
+    "first": 0.533,
+    "top 10": 0.983,
+    "median rank": 1.0,
+    "worst rank": 12
+   },
+   "upload | one of its lines": {
+    "n": 60,
+    "first": 0.533,
+    "top 10": 0.9,
+    "median rank": 1.0,
+    "worst rank": 51
+   },
+   "upload | five of its words": {
+    "n": 60,
+    "first": 0.567,
+    "top 10": 0.933,
+    "median rank": 1.0,
+    "worst rank": 49
+   },
+   "standing | its own word": {
+    "n": 60,
+    "first": 1.0,
+    "top 10": 1.0,
+    "median rank": 1.0,
+    "worst rank": 1
+   },
+   "standing | eleven of its lines": {
+    "n": 60,
+    "first": 0.767,
+    "top 10": 0.967,
+    "median rank": 1.0,
+    "worst rank": 91
+   },
+   "standing | one of its lines": {
+    "n": 58,
+    "first": 0.603,
+    "top 10": 0.862,
+    "median rank": 1.0,
+    "worst rank": 93
+   },
+   "standing | five of its words": {
+    "n": 60,
+    "first": 0.117,
+    "top 10": 0.6,
+    "median rank": 8.0,
+    "worst rank": 73
+   }
+  },
+  "floor for every absent": {
+   "upload | its own word": {
+    "n": 60,
+    "first": 1.0,
+    "top 10": 1.0,
+    "median rank": 1.0,
+    "worst rank": 1
+   },
+   "upload | eleven of its lines": {
+    "n": 60,
+    "first": 0.433,
+    "top 10": 0.95,
+    "median rank": 2.0,
+    "worst rank": 16
+   },
+   "upload | one of its lines": {
+    "n": 60,
+    "first": 0.383,
+    "top 10": 0.817,
+    "median rank": 2.0,
+    "worst rank": 185
+   },
+   "upload | five of its words": {
+    "n": 60,
+    "first": 0.167,
+    "top 10": 0.667,
+    "median rank": 3.5,
+    "worst rank": 604
+   },
+   "standing | its own word": {
+    "n": 60,
+    "first": 1.0,
+    "top 10": 1.0,
+    "median rank": 1.0,
+    "worst rank": 1
+   },
+   "standing | eleven of its lines": {
+    "n": 60,
+    "first": 0.783,
+    "top 10": 0.983,
+    "median rank": 1.0,
+    "worst rank": 67
+   },
+   "standing | one of its lines": {
+    "n": 58,
+    "first": 0.638,
+    "top 10": 0.966,
+    "median rank": 1.0,
+    "worst rank": 84
+   },
+   "standing | five of its words": {
+    "n": 60,
+    "first": 0.617,
+    "top 10": 0.933,
+    "median rank": 1.0,
+    "worst rank": 62
+   }
+  },
+  "settled": {
+   "upload | its own word": {
+    "n": 60,
+    "first": 1.0,
+    "top 10": 1.0,
+    "median rank": 1.0,
+    "worst rank": 1
+   },
+   "upload | eleven of its lines": {
+    "n": 60,
+    "first": 0.567,
+    "top 10": 0.983,
+    "median rank": 1.0,
+    "worst rank": 12
+   },
+   "upload | one of its lines": {
+    "n": 60,
+    "first": 0.433,
+    "top 10": 0.783,
+    "median rank": 2.0,
+    "worst rank": 246
+   },
+   "upload | five of its words": {
+    "n": 60,
+    "first": 0.033,
+    "top 10": 0.317,
+    "median rank": 25.0,
+    "worst rank": 657
+   },
+   "standing | its own word": {
+    "n": 60,
+    "first": 1.0,
+    "top 10": 1.0,
+    "median rank": 1.0,
+    "worst rank": 1
+   },
+   "standing | eleven of its lines": {
+    "n": 60,
+    "first": 0.767,
+    "top 10": 0.967,
+    "median rank": 1.0,
+    "worst rank": 81
+   },
+   "standing | one of its lines": {
+    "n": 58,
+    "first": 0.603,
+    "top 10": 0.862,
+    "median rank": 1.0,
+    "worst rank": 66
+   },
+   "standing | five of its words": {
+    "n": 60,
+    "first": 0.117,
+    "top 10": 0.633,
+    "median rank": 8.0,
+    "worst rank": 73
+   }
+  },
+  "settled, floor for every absent": {
+   "upload | its own word": {
+    "n": 60,
+    "first": 1.0,
+    "top 10": 1.0,
+    "median rank": 1.0,
+    "worst rank": 1
+   },
+   "upload | eleven of its lines": {
+    "n": 60,
+    "first": 0.567,
+    "top 10": 0.983,
+    "median rank": 1.0,
+    "worst rank": 12
+   },
+   "upload | one of its lines": {
+    "n": 60,
+    "first": 0.483,
+    "top 10": 0.833,
+    "median rank": 2.0,
+    "worst rank": 185
+   },
+   "upload | five of its words": {
+    "n": 60,
+    "first": 0.167,
+    "top 10": 0.683,
+    "median rank": 3.5,
+    "worst rank": 604
+   },
+   "standing | its own word": {
+    "n": 60,
+    "first": 1.0,
+    "top 10": 1.0,
+    "median rank": 1.0,
+    "worst rank": 1
+   },
+   "standing | eleven of its lines": {
+    "n": 60,
+    "first": 0.783,
+    "top 10": 0.983,
+    "median rank": 1.0,
+    "worst rank": 67
+   },
+   "standing | one of its lines": {
+    "n": 58,
+    "first": 0.638,
+    "top 10": 0.966,
+    "median rank": 1.0,
+    "worst rank": 84
+   },
+   "standing | five of its words": {
+    "n": 60,
+    "first": 0.617,
+    "top 10": 0.933,
+    "median rank": 1.0,
+    "worst rank": 62
+   }
+  }
+ }
+}

@@ -1,0 +1,369 @@
+{
+ "100": {
+  "engine": "postgresql",
+  "files": 100,
+  "base_files": 2000,
+  "chunk_pass": {
+   "seconds": 0.4769,
+   "client_cpu": 0.2388,
+   "statements": 9,
+   "copies": 1,
+   "rows_written": 535,
+   "widest_bind": 204,
+   "peak_mb": 0.0,
+   "wal_bytes": 1296024
+  },
+  "body_bytes": 851201,
+  "fill": {
+   "grams": 134616,
+   "terms": 49584,
+   "docs": 535,
+   "row_build_cpu": 0.11218998699999894,
+   "insert_seconds": 0.5226346729998568,
+   "wal_bytes": 19018704
+  },
+  "loose_stored": {
+   "fresh_grams": 10248192,
+   "fresh_terms": 4710400,
+   "fresh_docs": 106496
+  },
+  "loose_python": {
+   "rows_read": 184200,
+   "read_cpu": 0.437,
+   "encode_cpu": 0.158,
+   "seconds": 1.2651,
+   "client_cpu": 0.6679,
+   "statements": 8,
+   "copies": 4,
+   "rows_written": 59744,
+   "widest_bind": 5,
+   "peak_mb": 15.7,
+   "wal_bytes": 7051848
+  },
+  "loose_kernel": {
+   "rows_read": 184200,
+   "read_cpu": 0.293,
+   "encode_cpu": 0.003,
+   "seconds": 0.8753,
+   "client_cpu": 0.3457,
+   "statements": 7,
+   "copies": 4,
+   "rows_written": 59744,
+   "widest_bind": 0,
+   "peak_mb": 3.5,
+   "wal_bytes": 7052888
+  },
+  "loose_grouped": {
+   "rows_read": 45217,
+   "read_cpu": 0.156,
+   "encode_cpu": 0.0025,
+   "seconds": 0.4506,
+   "client_cpu": 0.2026,
+   "statements": 8,
+   "copies": 4,
+   "rows_written": 59744,
+   "widest_bind": 0,
+   "peak_mb": 0.0,
+   "wal_bytes": 7051968
+  },
+  "python_equals_kernel_grams": true,
+  "fold_delete": {
+   "seconds": 0.6108,
+   "client_cpu": 0.0138,
+   "statements": 3,
+   "copies": 0,
+   "rows_written": 0,
+   "widest_bind": 0,
+   "peak_mb": 0.0,
+   "wal_bytes": 28066992
+  },
+  "bodies": {
+   "seconds": 1.5007,
+   "client_cpu": 0.228,
+   "statements": 15,
+   "copies": 5,
+   "rows_written": 60279,
+   "widest_bind": 535,
+   "peak_mb": 67.2,
+   "wal_bytes": 29457320,
+   "bytes_read": 1702402,
+   "rows_read": 635
+  },
+  "segment": {
+   "gram_rows": 29651,
+   "gram_bytes": 193918,
+   "term_rows": 15031,
+   "block_rows": 15062,
+   "block_bytes": 227088
+  },
+  "bodies_equal_loose_grams": true
+ },
+ "1250": {
+  "engine": "postgresql",
+  "files": 1250,
+  "base_files": 2000,
+  "chunk_pass": {
+   "seconds": 14.1409,
+   "client_cpu": 4.7342,
+   "statements": 108,
+   "copies": 12,
+   "rows_written": 7558,
+   "widest_bind": 290,
+   "peak_mb": 7.2,
+   "wal_bytes": 184198472
+  },
+  "body_bytes": 12085926,
+  "fill": {
+   "grams": 1770653,
+   "terms": 723945,
+   "docs": 7558,
+   "row_build_cpu": 1.9429121299999998,
+   "insert_seconds": 38.426199878000034,
+   "wal_bytes": 1298531960
+  },
+  "loose_stored": {
+   "fresh_grams": 159277056,
+   "fresh_terms": 75464704,
+   "fresh_docs": 778240
+  },
+  "loose_python": {
+   "rows_read": 2494598,
+   "read_cpu": 7.015,
+   "encode_cpu": 1.569,
+   "seconds": 33.1595,
+   "client_cpu": 9.0749,
+   "statements": 20,
+   "copies": 16,
+   "rows_written": 289935,
+   "widest_bind": 5,
+   "peak_mb": 331.2,
+   "wal_bytes": 242920200
+  },
+  "loose_kernel": {
+   "rows_read": 2494598,
+   "read_cpu": 7.362,
+   "encode_cpu": 0.0405,
+   "seconds": 34.6708,
+   "client_cpu": 8.0182,
+   "statements": 19,
+   "copies": 16,
+   "rows_written": 289935,
+   "widest_bind": 0,
+   "peak_mb": 0.8,
+   "wal_bytes": 215680712
+  },
+  "loose_grouped": {
+   "rows_read": 196848,
+   "read_cpu": 1.615,
+   "encode_cpu": 0.0522,
+   "seconds": 17.2587,
+   "client_cpu": 2.3096,
+   "statements": 20,
+   "copies": 16,
+   "rows_written": 289935,
+   "widest_bind": 0,
+   "peak_mb": 0.0,
+   "wal_bytes": 80970784
+  },
+  "python_equals_kernel_grams": true,
+  "fold_delete": {
+   "seconds": 5.4539,
+   "client_cpu": 0.0855,
+   "statements": 3,
+   "copies": 0,
+   "rows_written": 0,
+   "widest_bind": 0,
+   "peak_mb": 0.1,
+   "wal_bytes": 261612656
+  },
+  "bodies": {
+   "seconds": 10.9527,
+   "client_cpu": 1.8776,
+   "statements": 32,
+   "copies": 20,
+   "rows_written": 297493,
+   "widest_bind": 7558,
+   "peak_mb": 66.1,
+   "wal_bytes": 49265704,
+   "bytes_read": 24171852,
+   "rows_read": 8808
+  },
+  "segment": {
+   "gram_rows": 91286,
+   "gram_bytes": 2048342,
+   "term_rows": 98004,
+   "block_rows": 100645,
+   "block_bytes": 3181662
+  },
+  "bodies_equal_loose_grams": true
+ },
+ "2500": {
+  "engine": "postgresql",
+  "files": 2500,
+  "base_files": 2000,
+  "chunk_pass": {
+   "seconds": 8.7873,
+   "client_cpu": 5.7677,
+   "statements": 223,
+   "copies": 25,
+   "rows_written": 15144,
+   "widest_bind": 290,
+   "peak_mb": 8.2,
+   "wal_bytes": 421653080
+  },
+  "body_bytes": 24389043,
+  "fill": {
+   "grams": 3470236,
+   "terms": 1429295,
+   "docs": 15144,
+   "row_build_cpu": 2.4337159109999966,
+   "insert_seconds": 15.044336468999973,
+   "wal_bytes": 1660709512
+  },
+  "loose_stored": {
+   "fresh_grams": 304799744,
+   "fresh_terms": 150609920,
+   "fresh_docs": 1441792
+  },
+  "loose_python": {
+   "rows_read": 4899531,
+   "read_cpu": 8.994,
+   "encode_cpu": 1.917,
+   "seconds": 14.7861,
+   "client_cpu": 11.4955,
+   "statements": 29,
+   "copies": 25,
+   "rows_written": 476588,
+   "widest_bind": 5,
+   "peak_mb": 661.0,
+   "wal_bytes": 811978840
+  },
+  "loose_kernel": {
+   "rows_read": 4899531,
+   "read_cpu": 8.106,
+   "encode_cpu": 0.0631,
+   "seconds": 13.3787,
+   "client_cpu": 8.6156,
+   "statements": 28,
+   "copies": 25,
+   "rows_written": 476588,
+   "widest_bind": 0,
+   "peak_mb": 59.7,
+   "wal_bytes": 671109072
+  },
+  "loose_grouped": {
+   "rows_read": 305841,
+   "read_cpu": 2.286,
+   "encode_cpu": 0.0642,
+   "seconds": 6.3561,
+   "client_cpu": 2.9927,
+   "statements": 29,
+   "copies": 25,
+   "rows_written": 476588,
+   "widest_bind": 0,
+   "peak_mb": 11.4,
+   "wal_bytes": 240675784
+  },
+  "python_equals_kernel_grams": true,
+  "fold_delete": {
+   "seconds": 3.0373,
+   "client_cpu": 0.0389,
+   "statements": 3,
+   "copies": 0,
+   "rows_written": 0,
+   "widest_bind": 0,
+   "peak_mb": 0.0,
+   "wal_bytes": 598741560
+  },
+  "bodies": {
+   "seconds": 4.2666,
+   "client_cpu": 1.9491,
+   "statements": 47,
+   "copies": 32,
+   "rows_written": 491732,
+   "widest_bind": 15144,
+   "peak_mb": 77.4,
+   "wal_bytes": 281935368,
+   "bytes_read": 48778086,
+   "rows_read": 17644
+  },
+  "segment": {
+   "gram_rows": 110830,
+   "gram_bytes": 3924511,
+   "term_rows": 179867,
+   "block_rows": 185891,
+   "block_bytes": 6334937
+  },
+  "bodies_equal_loose_grams": true
+ },
+ "10000": {
+  "engine": "postgresql",
+  "files": 10000,
+  "base_files": 2000,
+  "chunk_pass": {
+   "seconds": 19.5118,
+   "client_cpu": 24.2718,
+   "statements": 844,
+   "copies": 96,
+   "rows_written": 58694,
+   "widest_bind": 483,
+   "peak_mb": 9.1,
+   "wal_bytes": 1239716896
+  },
+  "body_bytes": 94284072,
+  "bodies": {
+   "seconds": 7.4804,
+   "client_cpu": 5.5483,
+   "statements": 115,
+   "copies": 90,
+   "rows_written": 1211659,
+   "widest_bind": 32668,
+   "peak_mb": 368.5,
+   "wal_bytes": 649214712,
+   "bytes_read": 188568144,
+   "rows_read": 68691
+  },
+  "segment": {
+   "gram_rows": 170413,
+   "gram_bytes": 15298687,
+   "term_rows": 476575,
+   "block_rows": 505980,
+   "block_bytes": 24463609
+  }
+ },
+ "25000": {
+  "engine": "postgresql",
+  "files": 25000,
+  "base_files": 2000,
+  "chunk_pass": {
+   "seconds": 39.9187,
+   "client_cpu": 60.5113,
+   "statements": 2129,
+   "copies": 239,
+   "rows_written": 148818,
+   "widest_bind": 674,
+   "peak_mb": 16.4,
+   "wal_bytes": 711045024
+  },
+  "body_bytes": 240056067,
+  "bodies": {
+   "seconds": 15.5043,
+   "client_cpu": 12.6224,
+   "statements": 225,
+   "copies": 186,
+   "rows_written": 2139614,
+   "widest_bind": 32668,
+   "peak_mb": 689.7,
+   "wal_bytes": 521061760,
+   "bytes_read": 480112134,
+   "rows_read": 173814
+  },
+  "segment": {
+   "gram_rows": 220285,
+   "gram_bytes": 38339979,
+   "term_rows": 844474,
+   "block_rows": 926040,
+   "block_bytes": 61338545
+  }
+ }
+}

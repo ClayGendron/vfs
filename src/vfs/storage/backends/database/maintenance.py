@@ -45,6 +45,7 @@ from vfs.storage.backends.database.embed import (
     write_vectors,
 )
 from vfs.storage.backends.database.flags import FlagRebuildState, collect_flag_drift, repair_flag_drift
+from vfs.storage.backends.database.fresh import derive, walk_fresh
 from vfs.storage.backends.database.indexing import (
     ChunkCursor,
     DeltaState,
@@ -67,6 +68,7 @@ from vfs.storage.backends.database.render import (
     RenderReport,
     cached_renderings,
     count_unrendered,
+    fresh_text,
     land_renderings,
     load_blobs,
     render_rows,
@@ -94,6 +96,7 @@ if TYPE_CHECKING:
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.embed import PassRows, RefusalKey
     from vfs.storage.backends.database.engine import EngineHost
+    from vfs.storage.backends.database.fresh import Derived
     from vfs.storage.ranking import Ranker
 
 T = TypeVar("T")
@@ -157,7 +160,9 @@ async def rebuild(context: MaintenanceContext) -> Maintenance:
     The answer holds what the render step did as ``rendering``, what the
     embed step did as ``embedding``, and what the sliced trash retention
     pass removed as ``retention``, each ``None`` when the step did not
-    run or touch anything.
+    run or touch anything. After its publish the pass walks the fresh rows
+    once, in short transactions, and leaves those of live files that still
+    await the index, a file no index takes among them.
     """
     tables = context.host.tables
     token = str(ULID())
@@ -195,9 +200,11 @@ async def refresh(context: MaintenanceContext) -> Maintenance:
     render step over the bytes rows a write changed, the chunk pass over the
     rows not yet chunked, the delta build of the dirty entries no live
     segment holds, its publish under the base and the lease holder, and the
-    vectors. Cost, O(dirty): every read that finds its work seeks an index
-    over live rows, so a pass costs what was written since the last one,
-    never the corpus; a new renderer, link or chunk generation is the next
+    vectors. The publish deletes the fresh rows of the entries it marks, by
+    key, and no other fresh row is visited: one whose file was deleted
+    waits for the next rebuild. Cost, O(dirty): every read that finds its
+    work seeks an index over live rows, so a pass costs what was written
+    since the last one, never the corpus; a new renderer, link or chunk generation is the next
     rebuild's work. No segment, edge, flag or signal pass runs. Every answer
     is under ``ops=("refresh",)``.
     """
@@ -385,6 +392,8 @@ async def _rebuild_phases(
     result = await _gram_phases(context, tables, lost, token)
     if not result.success:
         return result
+    if (stopped := await _walk_fresh_rows(context, tables, lost)) is not None:
+        return stopped
     warnings: list[ResultError] = []
     if report.unrendered:
         warnings.append(
@@ -509,10 +518,12 @@ async def _render_step(
             await seam(f"{verb}:before-render")
             work = partial(render_rows, cut, blobs, registry, limits, cached)
             rendered = await call_offloaded(offload_pool(), work)
+            texts = [text for item in rendered if (text := fresh_text(item)) is not None]
+            derived = await derive(profile, texts, words=False)
             await seam(f"{verb}:before-render-land")
             if lost.is_set():
                 return lease_lost_result(), report
-            failing = await _land(context, tables, rendered, report, token)
+            failing = await _land(context, tables, rendered, derived, report, token)
             if failing is not None:
                 return failing, report
     if regenerate:
@@ -523,7 +534,12 @@ async def _render_step(
 
 
 async def _land(
-    context: MaintenanceContext, tables: VFSTables, rendered: list[Rendered], report: RenderReport, token: str
+    context: MaintenanceContext,
+    tables: VFSTables,
+    rendered: list[Rendered],
+    derived: Derived,
+    report: RenderReport,
+    token: str,
 ) -> Maintenance | None:
     """Land one cut; a refused landing is retried row by row, and a row still refused lands as failed.
 
@@ -538,7 +554,7 @@ async def _land(
     land = partial(land_renderings, tables=tables, profile=host.profile, membership_budget=host.membership_budget)
 
     def fenced(batch: list[Rendered]) -> Awaitable[Maintenance]:
-        landing = partial(land, rendered=batch, report=report)
+        landing = partial(land, rendered=batch, report=report, derived=derived)
         return context.execute_leased(context.verb, lease_fenced(tables, token, landing), Maintenance)
 
     outcome = await fenced(rendered)
@@ -599,6 +615,34 @@ async def _gram_phases(context: MaintenanceContext, tables: VFSTables, lost: asy
     await seam("rebuild:before-reclaim")
     reclaimed = await context.execute_maintenance("rebuild", partial(reclaim_epochs, tables=tables), Maintenance)
     return with_notes(reclaimed, notes)
+
+
+async def _walk_fresh_rows(context: MaintenanceContext, tables: VFSTables, lost: asyncio.Event) -> Maintenance | None:
+    """Remove every fresh row no pending file needs: the table once by primary key, a transaction a slice.
+
+    It runs in every rebuild, one that published nothing among them, since rows are orphaned by deletes as well as
+    by a publish. Nothing it holds outlives a slice, and a run whose lease was taken stops between two of them.
+    """
+    host = context.host
+    if not host.profile.bit_test:
+        return None
+    after: str | None = None
+    reached: str | None = None
+
+    async def walk_on(session: AsyncSession) -> Maintenance:
+        nonlocal reached
+        reached = await walk_fresh(session, tables, host.profile, after)
+        return Maintenance(ops=("rebuild",))
+
+    while True:
+        walked = await context.execute_maintenance("rebuild", walk_on, Maintenance)
+        if not walked.success:
+            return walked
+        if reached is None:
+            return None
+        if lost.is_set():
+            return lease_lost_result()
+        after = reached
 
 
 async def _refresh_phases(
