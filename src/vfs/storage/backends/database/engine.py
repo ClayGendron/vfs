@@ -460,6 +460,9 @@ class EngineHost(EngineCore):
             self._gate.enter()
             try:
                 async with self.engine.connect() as conn:
+                    # One that waited for its connection while the gate was shut is refused as one that came after.
+                    if self._gate.is_shut:
+                        raise StorageClosed
                     settled = await conn.execution_options(isolation_level="AUTOCOMMIT", vfs_no_begin=True)
                     for statement in statements:
                         await settled.exec_driver_sql(statement)

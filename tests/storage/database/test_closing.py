@@ -197,6 +197,29 @@ class TestACloseBesideARebuildsSettling:
         assert unsettled is not None and unsettled.severity == Severity.warning
         assert "the storage is closed" in unsettled.message
 
+    async def test_a_settling_overtaken_as_it_waits_for_a_connection_sends_nothing(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        """Guards a close held for a whole settling statement that had not begun when the gate was shut."""
+        storage = _settling(tmp_path)
+        assert (await _write(storage, "/warm.txt")).success is True
+        await storage._host.settle_statistics()
+        sent: list[str] = []
+
+        def shut(conn: Any, record: Any, proxy: Any) -> None:
+            storage._host._gate.shut()
+
+        def grab(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+            sent.append(statement)
+
+        event.listen(storage.engine.sync_engine, "checkout", shut)
+        event.listen(storage.engine.sync_engine, "before_cursor_execute", grab)
+        unsettled = await storage._host.settle_rebuilt()
+        assert sent == []
+        assert unsettled is not None and "the storage is closed" in unsettled.message
+        await storage.close()
+        assert _beside(tmp_path) == []
+
     async def test_a_close_waits_for_a_settling_in_hand(
         self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
