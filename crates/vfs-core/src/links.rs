@@ -1,43 +1,35 @@
 //! Markdown references off the tree-sitter-markdown trees.
 //!
-//! One batch entry point: UTF-8 document bodies in, per-body references
-//! out, parsed in parallel with one `RefParser` per worker. The crate
-//! splices the two grammars itself: the block grammar parses the body,
+//! One entry point: a UTF-8 document body in, the places of its references
+//! out. The grammar worker alone calls it, and keeps one `RefParser` from
+//! body to body. The crate splices the two grammars itself: the block grammar parses the body,
 //! and the inline grammar parses each `inline` or `pipe_table_cell` node
 //! over the node's range minus its block continuation markers, one inline
 //! tree at a time, walked and dropped before the next. A reference is a
 //! link destination — an inline link, an image, or a reference
-//! definition — or a code span shaped like a path. Each carries the
-//! referring line, folded to one bounded line.
+//! definition — or a code span shaped like a path. It is given as the bytes
+//! its destination starts and ends at; the host reads the destination and
+//! the line that holds it off its own copy of the body. An empty destination
+//! is left out.
 //! Fenced code, indented code and HTML blocks hold no references by
 //! construction: the tree never yields link nodes inside them. The
-//! engine returns raw destination text; the host decides what is an
+//! destination is the text as written; the host decides what is an
 //! in-mount reference (schemes, anchors, fragments) and resolves it.
 //!
 //! The walk is linear in the body: the block tree and each inline tree
-//! are walked with their own cursors, whose steps cost constant time;
-//! only reference nodes are decoded; and each reference finds its line by
-//! bisection over the body's newline offsets, a line holding many
-//! references folded once.
+//! are walked with their own cursors, whose steps cost constant time, and
+//! only reference nodes are read.
 
-use memchr::memchr_iter;
 use rayon::prelude::*;
 use tree_sitter::{Node, Parser, Range, Tree};
 
-/// The folded referring line is bounded to this many characters.
-pub const MAX_CONTEXT_CHARS: usize = 256;
+use crate::cuts::Place;
+use crate::worker::{Meter, parse};
 
 /// The longest extension a bare file name may carry to count as a path.
 const MAX_EXTENSION_CHARS: usize = 8;
 
-/// One reference: the destination text as written and the line holding it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MarkdownRef {
-    pub dest: String,
-    pub context: String,
-}
-
-/// The two Markdown grammars, one parser each; build one per worker.
+/// The two Markdown grammars, one parser each; a worker keeps one.
 pub struct RefParser {
     block: Parser,
     inline: Parser,
@@ -54,80 +46,45 @@ impl Default for RefParser {
     }
 }
 
-/// References per body, in document order, parsed in parallel.
-pub fn markdown_refs_batch(bodies: &[&[u8]]) -> Vec<Vec<MarkdownRef>> {
-    bodies
-        .par_iter()
-        .map_init(RefParser::default, |parser, body| markdown_refs(parser, body))
-        .collect()
+/// Where each reference of a body stands, in document order; a parse that stopped at its reads gives what it had.
+pub fn markdown_refs(parser: &mut RefParser, body: &[u8], meter: &Meter) -> Vec<Place> {
+    walk(parser, body, meter).0
 }
 
-/// References in one body; an unparseable body (a cancelled parse) yields none.
-pub fn markdown_refs(parser: &mut RefParser, body: &[u8]) -> Vec<MarkdownRef> {
-    walk(parser, body).0
-}
-
-/// Collapse whitespace runs to one space, trim, and cap the character count.
-///
-/// Whitespace is Unicode `White_Space`, as `char::is_whitespace` reads it, so
-/// the separators U+001C to U+001F are kept as written.
-pub fn fold_line(line: &str) -> String {
-    let mut folded = String::with_capacity(line.len().min(MAX_CONTEXT_CHARS));
-    let mut kept = 0usize;
-    let mut pending_space = false;
-    for ch in line.chars() {
-        if ch.is_whitespace() {
-            pending_space = kept > 0;
-            continue;
-        }
-        if pending_space {
-            if kept == MAX_CONTEXT_CHARS {
-                break;
-            }
-            folded.push(' ');
-            kept += 1;
-            pending_space = false;
-        }
-        if kept == MAX_CONTEXT_CHARS {
-            break;
-        }
-        folded.push(ch);
-        kept += 1;
-    }
-    folded
+/// References per body parsed in the calling process, in parallel: destinations with their folded lines.
+pub fn markdown_refs_batch(bodies: &[&[u8]]) -> Vec<Vec<(String, String)>> {
+    let read = |parser: &mut RefParser, body: &&[u8]| {
+        let mut answer = vec![crate::cuts::ROWS];
+        crate::cuts::write_places(&mut answer, &markdown_refs(parser, body, &Meter::new(usize::MAX)));
+        let found = crate::cuts::references(body, &answer).unwrap_or_default();
+        found.rows.iter().map(|(dest, line)| (dest.to_string(), found.lines[*line].clone())).collect()
+    };
+    bodies.par_iter().map_init(RefParser::default, read).collect()
 }
 
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-/// What one walk cost: lines folded, and bytes handed to the decoder.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct WalkCost {
-    folds: usize,
-    decoded_bytes: usize,
-}
-
-/// The references of one body with the walk's cost.
+/// The references of one body, and the bytes read off it to find them.
 ///
 /// The block tree is walked with a `TreeCursor`; at an inline node, its
 /// inline tree is parsed, walked in place of the node's block children,
 /// and dropped. A failed inline parse skips that node. No step calls
 /// `Node::parent`, which walks down from the root.
-fn walk(parser: &mut RefParser, body: &[u8]) -> (Vec<MarkdownRef>, WalkCost) {
+fn walk(parser: &mut RefParser, body: &[u8], meter: &Meter) -> (Vec<Place>, usize) {
     let mut refs = Vec::new();
-    let mut cost = WalkCost::default();
-    let Some(tree) = parser.block.parse(body, None) else {
-        return (refs, cost);
+    let mut decoded = 0;
+    let Some(tree) = parse(&mut parser.block, body, meter) else {
+        return (refs, decoded);
     };
-    let mut lines = LineContexts::new(body);
     let mut cursor = tree.walk();
     loop {
         let node = cursor.node();
-        visit(node, body, &mut lines, &mut refs, &mut cost);
+        visit(node, body, &mut refs, &mut decoded);
         let descended = if matches!(node.kind(), "inline" | "pipe_table_cell") {
-            if let Some(inline) = parse_inline(&mut parser.inline, node, body) {
-                walk_inline(&inline, body, &mut lines, &mut refs, &mut cost);
+            if let Some(inline) = parse_inline(&mut parser.inline, node, body, meter) {
+                walk_inline(&inline, body, &mut refs, &mut decoded);
             }
             false
         } else {
@@ -141,16 +98,16 @@ fn walk(parser: &mut RefParser, body: &[u8]) -> (Vec<MarkdownRef>, WalkCost) {
                 break;
             }
             if !cursor.goto_parent() {
-                return (refs, cost);
+                return (refs, decoded);
             }
         }
     }
 }
 
 /// The inline grammar's tree of one inline node, over its inline ranges.
-fn parse_inline(inline: &mut Parser, node: Node<'_>, body: &[u8]) -> Option<Tree> {
+fn parse_inline(inline: &mut Parser, node: Node<'_>, body: &[u8], meter: &Meter) -> Option<Tree> {
     inline.set_included_ranges(&inline_ranges(node)).ok()?;
-    inline.parse(body, None)
+    parse(inline, body, meter)
 }
 
 /// An inline node's range minus the range of every named child, in order.
@@ -177,7 +134,7 @@ fn inline_ranges(node: Node<'_>) -> Vec<Range> {
 }
 
 /// One inline tree's nodes below its root, in document order.
-fn walk_inline(tree: &Tree, body: &[u8], lines: &mut LineContexts<'_>, refs: &mut Vec<MarkdownRef>, cost: &mut WalkCost) {
+fn walk_inline(tree: &Tree, body: &[u8], refs: &mut Vec<Place>, decoded: &mut usize) {
     let mut cursor = tree.walk();
     if !cursor.goto_first_child() {
         return;
@@ -185,7 +142,7 @@ fn walk_inline(tree: &Tree, body: &[u8], lines: &mut LineContexts<'_>, refs: &mu
     // Our own depth: TreeCursor::depth and Node::parent both cost the node's depth.
     let mut depth = 1usize;
     loop {
-        visit(cursor.node(), body, lines, refs, cost);
+        visit(cursor.node(), body, refs, decoded);
         if cursor.goto_first_child() {
             depth += 1;
             continue;
@@ -203,52 +160,23 @@ fn walk_inline(tree: &Tree, body: &[u8], lines: &mut LineContexts<'_>, refs: &mu
     }
 }
 
-/// Record *node* when it is a reference; only reference nodes are decoded.
-fn visit(node: Node<'_>, body: &[u8], lines: &mut LineContexts<'_>, refs: &mut Vec<MarkdownRef>, cost: &mut WalkCost) {
+/// Record *node*'s destination when it is a reference; only reference nodes are read.
+fn visit(node: Node<'_>, body: &[u8], refs: &mut Vec<Place>, decoded: &mut usize) {
     let kind = node.kind();
     if kind != "link_destination" && kind != "code_span" {
         return;
     }
     let range = node.byte_range();
-    cost.decoded_bytes += range.len();
-    let text = String::from_utf8_lossy(&body[range]);
-    let dest = if kind == "link_destination" {
-        Some(strip_angles(&text).to_string())
-    } else {
-        path_shaped(&text)
-    };
-    if let Some(dest) = dest {
-        refs.push(MarkdownRef { dest, context: lines.context_at(node.start_byte(), cost) });
-    }
-}
-
-/// A body's newline offsets, found once, and the last line folded.
-struct LineContexts<'a> {
-    body: &'a [u8],
-    newlines: Vec<usize>,
-    last: Option<(usize, String)>,
-}
-
-impl<'a> LineContexts<'a> {
-    fn new(body: &'a [u8]) -> Self {
-        Self { body, newlines: memchr_iter(b'\n', body).collect(), last: None }
-    }
-
-    /// The folded line holding byte `at`, found by bisection, folded once per line.
-    fn context_at(&mut self, at: usize, cost: &mut WalkCost) -> String {
-        let index = self.newlines.partition_point(|&newline| newline < at);
-        let start = if index == 0 { 0 } else { self.newlines[index - 1] + 1 };
-        if let Some((cached, folded)) = &self.last
-            && *cached == start
-        {
-            return folded.clone();
-        }
-        let end = self.newlines.get(index).copied().unwrap_or(self.body.len());
-        cost.folds += 1;
-        cost.decoded_bytes += end - start;
-        let folded = fold_line(&String::from_utf8_lossy(&self.body[start..end]));
-        self.last = Some((start, folded.clone()));
-        folded
+    *decoded += range.len();
+    let start = range.start;
+    let Ok(text) = std::str::from_utf8(&body[range]) else { return };
+    let dest = if kind == "link_destination" { Some(strip_angles(text)) } else { path_shaped(text) };
+    // An empty destination names nothing, and holds no byte for a place to stand on.
+    let Some(dest) = dest.filter(|dest| !dest.is_empty()) else { return };
+    let start = start + (dest.as_ptr() as usize - text.as_ptr() as usize);
+    // The host reads places in order; a grammar that gives one out of order loses that one alone.
+    if refs.last().is_none_or(|last| last.end as usize <= start) {
+        refs.push(Place::new(start, start + dest.len()));
     }
 }
 
@@ -263,7 +191,7 @@ fn strip_angles(dest: &str) -> &str {
 /// side is stripped as CommonMark reads it. What remains counts as a
 /// path when it has no whitespace, only path characters, and either a
 /// `/` or a short file extension.
-fn path_shaped(span: &str) -> Option<String> {
+fn path_shaped(span: &str) -> Option<&str> {
     let inner = span.trim_matches('`');
     let inner = match inner.strip_prefix(' ').and_then(|s| s.strip_suffix(' ')) {
         Some(stripped) if !stripped.trim().is_empty() => stripped,
@@ -276,7 +204,7 @@ fn path_shaped(span: &str) -> Option<String> {
     if !(text.contains('/') || has_extension(text)) {
         return None;
     }
-    Some(text.to_string())
+    Some(text)
 }
 
 fn is_path_char(ch: char) -> bool {
@@ -296,9 +224,22 @@ fn has_extension(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cuts::{MAX_CONTEXT_CHARS, ROWS, fold_line, references, write_places};
 
-    fn dests(body: &str) -> Vec<String> {
-        markdown_refs(&mut RefParser::default(), body.as_bytes()).into_iter().map(|r| r.dest).collect()
+    fn costed(body: &str) -> (Vec<Place>, usize) {
+        walk(&mut RefParser::default(), body.as_bytes(), &Meter::new(usize::MAX))
+    }
+
+    fn dests(body: &str) -> Vec<&str> {
+        costed(body).0.iter().map(|place| &body[place.start as usize..place.end as usize]).collect()
+    }
+
+    /// Each reference of a body with its folded line, through the wire and the host's check.
+    fn read(body: &str) -> (Vec<String>, Vec<String>) {
+        let mut answer = vec![ROWS];
+        write_places(&mut answer, &costed(body).0);
+        let found = references(body.as_bytes(), &answer).expect("sound places");
+        (found.rows.iter().map(|(dest, _)| dest.to_string()).collect(), found.lines)
     }
 
     #[test]
@@ -317,7 +258,7 @@ mod tests {
     #[test]
     fn code_holds_no_references() {
         let body = "```\n[in fence](a.md)\n`b.md`\n```\n\n    [indented](c.md)\n\n`[code](d.md)` ok\n\n<a href=\"e.md\">raw</a>\n";
-        assert_eq!(dests(body), Vec::<String>::new());
+        assert_eq!(dests(body), Vec::<&str>::new());
     }
 
     #[test]
@@ -327,18 +268,10 @@ mod tests {
     }
 
     #[test]
-    fn the_fold_keeps_characters_outside_white_space() {
-        assert_eq!(fold_line("a \u{1c}\u{1f} b\u{a0}\u{3000}c"), "a \u{1c}\u{1f} b c");
-    }
-
-    #[test]
     fn context_is_the_folded_referring_line() {
-        let body = "\n\n  a   [x](y.md)\t\tb  \n";
-        let refs = markdown_refs(&mut RefParser::default(), body.as_bytes());
-        assert_eq!(refs[0].context, "a [x](y.md) b");
+        assert_eq!(read("\n\n  a   [x](y.md)\t\tb  \n").1, ["a [x](y.md) b"]);
         let long = format!("[x](y.md) {}", "z".repeat(400));
-        let refs = markdown_refs(&mut RefParser::default(), long.as_bytes());
-        assert_eq!(refs[0].context.chars().count(), MAX_CONTEXT_CHARS);
+        assert_eq!(read(&long).1[0].chars().count(), MAX_CONTEXT_CHARS);
     }
 
     #[test]
@@ -348,9 +281,22 @@ mod tests {
     }
 
     #[test]
-    fn batches_align_with_their_bodies() {
-        let out = markdown_refs_batch(&[b"[a](a.md)".as_slice(), b"plain".as_slice(), b"`b.md`".as_slice()]);
-        assert_eq!(out.iter().map(Vec::len).collect::<Vec<_>>(), [1, 0, 1]);
+    fn an_empty_destination_is_left_out() {
+        assert_eq!(dests("[a]() [b](<>) [c](d.md)\n"), ["d.md"]);
+    }
+
+    /// The line is the one the path stands on, and never the one its backtick opens on.
+    #[test]
+    fn a_code_span_over_two_lines_gives_the_line_of_its_path() {
+        assert_eq!(read("one `\na/b.md` two\n"), (vec!["a/b.md".to_string()], vec!["a/b.md` two".to_string()]));
+    }
+
+    #[test]
+    fn a_body_past_its_reads_ends_its_inline_parses() {
+        let body = "[a](b.md)\n\n".repeat(200);
+        let meter = Meter::new(4);
+        assert!(markdown_refs(&mut RefParser::default(), body.as_bytes(), &meter).len() < 200);
+        assert!(meter.spent_out());
     }
 
     #[test]
@@ -383,71 +329,41 @@ mod tests {
 
     #[test]
     fn nested_list_markers_past_the_cap_parse() {
-        let refs = markdown_refs(&mut RefParser::default(), format!("{}x\n", "- ".repeat(2000)).as_bytes());
-        assert!(refs.is_empty());
-    }
-
-    fn costed(body: &str) -> (Vec<MarkdownRef>, WalkCost) {
-        walk(&mut RefParser::default(), body.as_bytes())
+        assert!(dests(&format!("{}x\n", "- ".repeat(2000))).is_empty());
     }
 
     #[test]
     fn one_line_of_many_references_folds_once() {
         for count in [2_000, 4_000] {
             let body = "[x](a.md) ".repeat(count);
-            let (refs, cost) = costed(&body);
+            let (refs, lines) = read(&body);
             assert_eq!(refs.len(), count);
-            let folded = fold_line(&body);
-            assert!(refs.iter().all(|r| r.dest == "a.md" && r.context == folded));
-            assert_eq!(cost.folds, 1);
+            assert!(refs.iter().all(|dest| dest == "a.md"));
+            assert_eq!(lines, [fold_line(&body)]);
         }
     }
 
     #[test]
     fn nested_blocks_decode_only_reference_nodes() {
         let body = format!("{}[x](a.md)\n", "> ".repeat(200));
-        let (refs, cost) = costed(&body);
+        let (refs, decoded) = costed(&body);
         assert_eq!(refs.len(), 1);
-        assert!(cost.decoded_bytes <= 2 * body.len(), "{} decoded of {}", cost.decoded_bytes, body.len());
+        assert!(decoded <= 2 * body.len(), "{decoded} read of {}", body.len());
     }
 
     #[test]
     fn nested_images_yield_every_destination() {
         let body = format!("{}x{}", "![".repeat(4_000), "](a.md)".repeat(4_000));
-        let (refs, cost) = costed(&body);
+        let (refs, decoded) = costed(&body);
         assert_eq!(refs.len(), 4_000);
-        assert!(refs.iter().all(|r| r.dest == "a.md"));
-        assert!(cost.decoded_bytes <= 2 * body.len(), "{} decoded of {}", cost.decoded_bytes, body.len());
+        assert!(dests(&body).iter().all(|dest| *dest == "a.md"));
+        assert!(decoded <= 2 * body.len(), "{decoded} read of {}", body.len());
     }
 
     #[test]
     fn references_on_separate_lines_fold_each_line() {
-        let (refs, cost) = costed("one [a](a.md)\ntwo [b](b.md)\nthree [c](c.md)\n");
-        let contexts: Vec<&str> = refs.iter().map(|r| r.context.as_str()).collect();
-        assert_eq!(contexts, ["one [a](a.md)", "two [b](b.md)", "three [c](c.md)"]);
-        assert_eq!(cost.folds, 3);
-    }
-
-    /// Today's fold: collapse, trim, then keep the first MAX_CONTEXT_CHARS characters.
-    fn fold_then_take(line: &str) -> String {
-        let collapsed: Vec<&str> = line.split_whitespace().collect();
-        collapsed.join(" ").chars().take(MAX_CONTEXT_CHARS).collect()
-    }
-
-    #[test]
-    fn fold_line_keeps_the_first_256_characters() {
-        let alphabet = [' ', '\t', 'a', 'Z', 'é', '漢', '\u{3000}'];
-        let mut state: u64 = 20_261_107;
-        for _ in 0..200 {
-            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-            let length = (state >> 33) as usize % 1_001;
-            let line: String = (0..length)
-                .map(|_| {
-                    state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-                    alphabet[(state >> 33) as usize % alphabet.len()]
-                })
-                .collect();
-            assert_eq!(fold_line(&line), fold_then_take(&line), "{line:?}");
-        }
+        let (refs, lines) = read("one [a](a.md)\ntwo [b](b.md)\nthree [c](c.md)\n");
+        assert_eq!(refs, ["a.md", "b.md", "c.md"]);
+        assert_eq!(lines, ["one [a](a.md)", "two [b](b.md)", "three [c](c.md)"]);
     }
 }

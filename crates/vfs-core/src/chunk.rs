@@ -2,28 +2,19 @@
 //!
 //! One grammar registry (grammar crates pinned by Cargo.lock: all from
 //! crates.io but SCSS, which comes from its project's repository at a
-//! fixed commit) and one batch entry point: UTF-8 bodies in, per-body
-//! chunk spans out, parsed in parallel with one `Parser` per worker. The
-//! engine returns
-//! **byte spans with line ranges**, never text: the host slices content,
-//! filters whitespace-only chunks, and re-splits oversized leaves with
-//! its character splitter. A body whose grammar is unknown or whose
-//! parse fails returns `None`, and the host falls back wholesale.
+//! fixed commit) and one entry point: a UTF-8 body in, the places of its
+//! chunk spans out. The grammar worker alone calls it, with one `Parser` it
+//! keeps from body to body. The engine returns **byte spans**, never text:
+//! the host reads the text and its lines off its own copy of the body,
+//! filters whitespace-only chunks, and re-splits oversized leaves with its
+//! character splitter. A body whose grammar is unknown returns `None`, and
+//! the host falls back wholesale.
 
 use rayon::prelude::*;
 use tree_sitter::{Language, Node, Parser};
 
-/// One merged chunk span: byte offsets into the body, 1-indexed line
-/// range, and whether the span is an indivisible leaf over the budget
-/// (the host re-splits those with its character splitter).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SpanRow {
-    pub start: u32,
-    pub end: u32,
-    pub line_start: u32,
-    pub line_end: u32,
-    pub oversized: bool,
-}
+use crate::cuts::{Place, SpanRow};
+use crate::worker::{Meter, parse};
 
 /// Grammar names the registry serves, sorted; the host's coverage
 /// contract pins its extension map against this list.
@@ -36,15 +27,29 @@ pub const GRAMMAR_NAMES: &[&str] = &[
     "xml", "yaml", "zig",
 ];
 
-/// Split every `(body, grammar)` pair into merged chunk spans, in
-/// parallel. Results are index-aligned with the input; `None` marks a
-/// body the structure path could not serve (unknown grammar, language
-/// load failure, or a body over `u32` range).
+/// The merged chunk spans of one body, in order and end to end; `None` where the grammar is unknown or gave no tree.
+pub fn spans(parser: &mut Parser, body: &[u8], grammar: &str, chunk_size: usize, meter: &Meter) -> Option<Vec<Place>> {
+    parser.set_language(&language(grammar)?).ok()?;
+    let tree = parse(parser, body, meter)?;
+    let merged = merge_spans(&atomic_spans(tree.root_node(), chunk_size), chunk_size);
+    Some(merged.into_iter().map(|(start, end)| Place::new(start, end)).collect())
+}
+
+/// Split every `(body, grammar)` pair in the calling process, in parallel, each span with its lines.
 pub fn split_batch(bodies: &[(&[u8], &str)], chunk_size: usize) -> Vec<Option<Vec<SpanRow>>> {
-    bodies
-        .par_iter()
-        .map_init(Parser::new, |parser, (body, grammar)| split_one(parser, body, grammar, chunk_size))
-        .collect()
+    let split = |parser: &mut Parser, (body, grammar): &(&[u8], &str)| {
+        let places = spans(parser, body, grammar, chunk_size, &Meter::new(usize::MAX))?;
+        let line_at = |byte: u32| memchr::memchr_iter(b'\n', &body[..byte as usize]).count() as u32 + 1;
+        let row = |Place { start, end }: Place| SpanRow {
+            start,
+            end,
+            line_start: line_at(start),
+            line_end: line_at(start.max(end.saturating_sub(1))),
+            oversized: (end - start) as usize > chunk_size,
+        };
+        Some(places.into_iter().map(row).collect())
+    };
+    bodies.par_iter().map_init(Parser::new, split).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -114,33 +119,6 @@ fn language(name: &str) -> Option<Language> {
     })
 }
 
-fn split_one(parser: &mut Parser, body: &[u8], grammar: &str, chunk_size: usize) -> Option<Vec<SpanRow>> {
-    if body.len() > u32::MAX as usize {
-        return None;
-    }
-    parser.set_language(&language(grammar)?).ok()?;
-    let tree = parser.parse(body, None)?;
-    let merged = merge_spans(&atomic_spans(tree.root_node(), chunk_size), chunk_size);
-
-    let newlines: Vec<u32> = memchr::memchr_iter(b'\n', body).map(|i| i as u32).collect();
-    let line_at = |byte: u32| newlines.partition_point(|&p| p < byte) as u32 + 1;
-    Some(
-        merged
-            .into_iter()
-            .map(|(start, end)| {
-                let (start, end) = (start as u32, end as u32);
-                SpanRow {
-                    start,
-                    end,
-                    line_start: line_at(start),
-                    line_end: if end > start { line_at(end - 1) } else { line_at(start) },
-                    oversized: (end - start) as usize > chunk_size,
-                }
-            })
-            .collect(),
-    )
-}
-
 /// Contiguous, body-covering byte spans, each as coarse as fits budget:
 /// iterative in-order descent — a node is emitted whole if it fits or
 /// has no named children, otherwise its named children are walked with
@@ -205,11 +183,19 @@ fn merge_spans(spans: &[(usize, usize)], chunk_size: usize) -> Vec<(usize, usize
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cuts::{self, ROWS, write_places};
 
     const PY: &str = "def f(x):\n    return x + 1\n\n\ndef g(y):\n    return y * 2\n";
 
+    fn places(body: &str, grammar: &str, chunk_size: usize) -> Option<Vec<Place>> {
+        spans(&mut Parser::new(), body.as_bytes(), grammar, chunk_size, &Meter::new(usize::MAX))
+    }
+
+    /// The rows of a body as the host reads them, through the wire and its check.
     fn rows(body: &str, grammar: &str, chunk_size: usize) -> Vec<SpanRow> {
-        split_batch(&[(body.as_bytes(), grammar)], chunk_size)[0].clone().expect("splits")
+        let mut answer = vec![ROWS];
+        write_places(&mut answer, &places(body, grammar, chunk_size).expect("a known grammar"));
+        cuts::spans(&[body.as_bytes()], &answer, chunk_size).expect("sound places").remove(0).expect("a known grammar")
     }
 
     #[test]
@@ -230,7 +216,7 @@ mod tests {
 
     #[test]
     fn unknown_grammar_is_none() {
-        assert_eq!(split_batch(&[(b"x", "no-such-grammar")], 2048), vec![None]);
+        assert_eq!(places("x", "no-such-grammar", 2048), None);
     }
 
     #[test]
@@ -268,9 +254,11 @@ mod tests {
     }
 
     #[test]
-    fn batch_results_align_with_inputs() {
-        let out = split_batch(&[(PY.as_bytes(), "python"), (b"body", "no-such"), (PY.as_bytes(), "python")], 2048);
-        assert!(out[0].is_some() && out[1].is_none() && out[2].is_some());
-        assert_eq!(out[0], out[2]);
+    fn a_parser_kept_from_body_to_body_cuts_each_as_alone() {
+        let (mut kept, meter) = (Parser::new(), Meter::new(usize::MAX));
+        let mut cut = |body: &str, grammar| spans(&mut kept, body.as_bytes(), grammar, 16, &meter);
+        for (body, grammar) in [(PY, "python"), ("[1, 2]", "json"), ("x", "no-such"), (PY, "python")] {
+            assert_eq!(cut(body, grammar), places(body, grammar, 16));
+        }
     }
 }

@@ -74,6 +74,7 @@ ADAPTER_IMPORTERS = frozenset(
 LAYERS: Ladder = (
     ("vfs.native",),
     ("vfs.deadline", "vfs.batching", "vfs.binding", "vfs.ops", "vfs.paths", "vfs.vid", "vfs.call_ids", "vfs.turns"),
+    ("vfs.grammar",),
     ("vfs.result_errors",),
     ("vfs.authority",),
     ("vfs.models", "vfs.credentials"),
