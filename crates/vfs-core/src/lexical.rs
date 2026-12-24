@@ -436,7 +436,7 @@ pub fn casefolds() -> &'static [(u32, &'static str)] {
 // Codec and formula
 // ---------------------------------------------------------------------------
 
-fn append_varint(out: &mut Vec<u8>, mut value: u64) {
+pub(crate) fn append_varint(out: &mut Vec<u8>, mut value: u64) {
     while value >= 0x80 {
         out.push((value & 0x7F) as u8 | 0x80);
         value >>= 7;

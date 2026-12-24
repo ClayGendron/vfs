@@ -31,6 +31,7 @@ mod signals;
 mod signature;
 mod vectors;
 mod verify;
+mod words;
 
 #[cfg(feature = "python")]
 mod python;
@@ -62,3 +63,4 @@ pub use signature::{
 };
 pub use vectors::{VectorError, cosine_topk};
 pub use verify::{Hit, Matcher, PatternError, count_batch, hits_batch};
+pub use words::{FileWords, WordsError, WordsRow, chunk_words, overlay_words};

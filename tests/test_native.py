@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 import unicodedata
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,7 @@ from tests.support.oracles.signature import admits as oracle_admits
 from tests.support.oracles.signature import position as oracle_position
 from tests.support.oracles.signature import signature as oracle_signature
 from tests.support.oracles.signature import tested as oracle_tested
+from tests.support.oracles.words import pure_chunk_words, pure_overlay_words, read_words
 from vfs import _native, native
 from vfs.models.code_grams import (
     distinct_gram_count,
@@ -290,6 +292,120 @@ class TestGramSignature:
         assert asked == [hashes[turn] for turn in range(3) for hashes in each]
 
 
+# One file's chunks each: no chunk, empty chunks, a term in some chunks only, runs that split, other scripts, a NUL.
+WORDED_FILES: dict[str, list[str]] = {
+    "no-chunk": [],
+    "no-term": ["", " \n ", "a"],
+    "one-chunk": ["alpha beta alpha"],
+    "gaps": ["alpha beta", "gamma", "beta HTTPServer beta", "", "alpha http_server"],
+    "scripts": ["café CAFÉ κόσμε", "日本語 naïve\x00two", "Straße STRASSE"],
+    "long-terms": ["x" * 64 + " " + "y" * 65, "x" * 64],
+    "wide": [" ".join(["word"] * 300), *["filler"] * 200, "word"],
+}
+
+
+class TestWords:
+    """The words kernels are their oracles: a file's counts byte for byte, and a query's postings row for row."""
+
+    @skip_on_drift
+    @pytest.mark.parametrize("name", sorted(WORDED_FILES))
+    def test_the_bytes_of_a_file_are_the_oracles(self, name: str) -> None:
+        chunks = WORDED_FILES[name]
+        assert _native.chunk_words([chunks]) == [pure_chunk_words(chunks)]
+
+    def test_the_formats_own_bytes(self) -> None:
+        """Guards: the byte order of the terms, the step between two chunks, or the length kept beside each count."""
+        ((lengths, words),) = _native.chunk_words([["beta alpha beta", "gamma", "beta"]])
+        assert lengths == bytes([3, 3, 1, 1])
+        assert words == b"\x05alpha\x01\x00\x01" + b"\x04beta\x02\x00\x02\x02\x01" + b"\x05gamma\x01\x01\x01"
+
+    def test_a_row_read_back_gives_what_tokenizing_each_chunk_gives(self) -> None:
+        for chunks, (lengths, words) in zip(
+            WORDED_FILES.values(), _native.chunk_words(list(WORDED_FILES.values())), strict=True
+        ):
+            counts = [Counter(tokenize(chunk)) for chunk in chunks]
+            read_lengths, held = read_words(lengths, words)
+            assert read_lengths == [sum(count.values()) for count in counts]
+            assert {(term, at): tf for term, by_chunk in held.items() for at, tf in by_chunk.items()} == {
+                (term, at): tf for at, count in enumerate(counts) for term, tf in count.items()
+            }
+
+    @skip_on_drift
+    def test_a_batch_of_generated_files_is_made_as_one_by_one(self) -> None:
+        files = _generated_files(random.Random(88))
+        assert _native.chunk_words(files) == [pure_chunk_words(chunks) for chunks in files]
+
+    def test_a_querys_postings_are_the_oracles_and_a_count_of_the_chunks(self) -> None:
+        """Guards: a chunk numbered or measured as another, a term taken for one it begins, a repeated term left out."""
+        rng = random.Random(89)
+        files = [*WORDED_FILES.values(), *_generated_files(rng)]
+        rows, texts, first = [], [], 1
+        for chunks, (lengths, words) in zip(files, _native.chunk_words(files), strict=True):
+            rows.append((first, lengths, words))
+            texts += [(first + at, chunk) for at, chunk in enumerate(chunks)]
+            first += len(chunks) + rng.randrange(3)
+        vocabulary = [
+            "alpha",
+            "alph",
+            "alphabet",
+            "beta",
+            "http",
+            "server",
+            "café",
+            "日本語",
+            "word",
+            "absent",
+            "zz",
+            "a",
+        ]
+        for size in (1, 3, 12):
+            terms = [*rng.sample(vocabulary, size), "beta"]
+            answer = _native.overlay_words(rows, terms, budget=None)
+            assert answer == tuple(pure_overlay_words(rows, terms))
+            assert answer == _native.overlay_postings(texts, terms, budget=None)
+        assert _native.overlay_words([], ["alpha"], budget=None) == ([[]], 0, 0, True)
+        assert _native.overlay_words(rows, [], budget=None)[0] == []
+
+    def test_a_spent_budget_counts_no_row(self) -> None:
+        ((lengths, words),) = _native.chunk_words([["alpha", "alpha"]])
+        rows = [(at * 2 + 1, lengths, words) for at in range(100)]
+        assert _native.overlay_words(rows, ["alpha"], budget=0.0) == ([[]], 0, 0, False)
+        assert _native.overlay_words(rows, ["alpha"], budget=60.0)[1:] == (200, 200, True)
+
+    @pytest.mark.parametrize(
+        ("lengths", "words"),
+        [
+            (b"", b""),
+            (b"\x02\x01", b""),
+            (b"\x01\x01\x01", b""),
+            (b"\x81", b""),
+            (b"\xff\xff\xff\xff\xff\xff\xff\xff\x7f", b""),
+            (b"\x01\xff\xff\xff\xff\x7f", b""),
+            (b"\x01\x01", b"\x05alp"),
+            (b"\x01\x01", b"\x05alpha"),
+            (b"\x01\x01", b"\x05alpha\x01"),
+            (b"\x01\x01", b"\x05alpha\x01\x00"),
+            (b"\x01\x01", b"\x05alpha\x01\x01\x01"),
+            (b"\x02\x01\x01", b"\x05alpha\x02\x00\x01\x00\x01"),
+            (b"\x01\x01", b"\x05alpha\x01\x00\xff\xff\xff\xff\x7f"),
+            (b"\x01\x01", b"\x03aaa\x01\x00"),
+            (b"\x01\x01", b"\x03aaa\xff\xff\xff\xff\xff\xff\xff\xff\x7f"),
+            (b"\x01\x01", b"\xff\xff\xff\xff\xff\xff\xff\xff\x7faaa"),
+        ],
+    )
+    def test_a_torn_row_is_refused(self, lengths: bytes, words: bytes) -> None:
+        """Guards: a read past the value, a count that is trusted for a size, or a posting for a chunk that is not."""
+        ((good_lengths, good_words),) = _native.chunk_words([["alpha"]])
+        with pytest.raises(ValueError, match="words of the row at document 7"):
+            _native.overlay_words([(1, good_lengths, good_words), (7, lengths, words)], ["alpha"], budget=None)
+
+
+def _generated_files(rng: random.Random) -> list[list[str]]:
+    """Files of random chunks over a small vocabulary, so that terms repeat within a chunk and across chunks."""
+    words = ["alpha", "alphabet", "beta", "HTTPServer", "http_server", "café", "日本語", "x1", "word", "a", "\n"]
+    return [[" ".join(rng.choices(words, k=rng.randrange(40))) for _ in range(rng.randrange(8))] for _ in range(60)]
+
+
 class TestBuilderContract:
     """Contract behaviors both engines must share, run against each."""
 
@@ -359,7 +475,7 @@ class TestSeamGate:
         """Guards: a binding surface added without bumping the seam. The version and the surface it names are
         pinned side by side, so a new surface is added to this list in the same change that bumps the version.
         """
-        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 26
+        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 27
         assert callable(_native.hash_embedding) and callable(_native.hash_embedding_batch)
         assert callable(_native.line_diff_stats) and callable(_native.line_diff_stats_batch)
         assert _native.DIFF_MAX_EDIT_DISTANCE == 4_096 and _native.DIFF_MAX_CHANGED_BYTES == 2 * 1024 * 1024
@@ -372,6 +488,7 @@ class TestSeamGate:
         assert callable(_native.shell_parse_find) and bool(_native.SHELL_GREP_LONG_NAMES)
         assert callable(_native.gram_signatures) and callable(_native.signature_tests)
         assert callable(_native.SignatureFilter)
+        assert callable(_native.chunk_words) and callable(_native.overlay_words)
         assert callable(_native.overlay_postings) and callable(_native.python_imports)
         assert callable(_native.ContentMatcher("abc", False).gram_plan)
         assert _native.GRAM_MAX_CLASS_MEMBERS == 8 and _native.GRAM_MAX_VARIANT_WIDTH == 64

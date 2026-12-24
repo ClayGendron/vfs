@@ -38,10 +38,11 @@ use crate::signature::{
 };
 use crate::vectors::cosine_topk;
 use crate::verify::{Matcher, count_batch, hits_batch};
+use crate::words::{self, WordsRow};
 
 /// Bumped on any change to the seam's shapes or semantics; the Python side
 /// refuses to import on a mismatch rather than guessing.
-const PROTOCOL_VERSION: u32 = 26;
+const PROTOCOL_VERSION: u32 = 27;
 
 static GATE: OnceLock<Mutex<GramExtractor>> = OnceLock::new();
 
@@ -606,6 +607,36 @@ fn overlay_postings(
     (outcome.postings, outcome.reached, outcome.total_dl, outcome.completed)
 }
 
+/// One file's words as they are stored: `(chunk_lengths, words)`.
+type WordsPair<'py> = (Bound<'py, PyBytes>, Bound<'py, PyBytes>);
+
+/// Each file's words from the texts of its chunks, in order; off the GIL, on the calling thread alone.
+#[pyfunction]
+fn chunk_words<'py>(py: Python<'py>, files: Vec<Vec<PyBackedStr>>) -> Vec<WordsPair<'py>> {
+    let views: Vec<Vec<&str>> = files.iter().map(|chunks| chunks.iter().map(|chunk| &**chunk).collect()).collect();
+    let made = py.detach(|| words::chunk_words(&views));
+    made.iter().map(|file| (PyBytes::new(py, &file.chunk_lengths), PyBytes::new(py, &file.words))).collect()
+}
+
+/// The overlay's count over stored words, off the GIL: rows of `(first document, chunk_lengths, words)`,
+/// a chunk a document, answered as `overlay_postings` answers. A damaged row raises `ValueError`.
+#[pyfunction]
+#[pyo3(signature = (rows, terms, *, budget))]
+fn overlay_words(
+    py: Python<'_>,
+    rows: Vec<(i64, PyBackedBytes, PyBackedBytes)>,
+    terms: Vec<String>,
+    budget: Option<f64>,
+) -> PyResult<(Vec<Vec<(i64, u32, u32)>>, u64, u64, bool)> {
+    let deadline = Deadline::after(budget);
+    let views: Vec<WordsRow> =
+        rows.iter().map(|(first, chunk_lengths, words)| WordsRow { first: *first, chunk_lengths, words }).collect();
+    let queries: Vec<&str> = terms.iter().map(String::as_str).collect();
+    let counted = py.detach(|| words::overlay_words(&views, &queries, deadline));
+    let outcome = counted.map_err(|err| PyValueError::new_err(err.to_string()))?;
+    Ok((outcome.postings, outcome.reached, outcome.total_dl, outcome.completed))
+}
+
 /// One byte of class flags per code point (word 1, upper 2, lower 4,
 /// digit 8, assigned 16) from the generated tables, for the parity check.
 #[pyfunction]
@@ -1010,6 +1041,8 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(python_imports, m)?)?;
     m.add_function(wrap_pyfunction!(tokenize, m)?)?;
     m.add_function(wrap_pyfunction!(overlay_postings, m)?)?;
+    m.add_function(wrap_pyfunction!(chunk_words, m)?)?;
+    m.add_function(wrap_pyfunction!(overlay_words, m)?)?;
     m.add_function(wrap_pyfunction!(lexical_char_classes, m)?)?;
     m.add_function(wrap_pyfunction!(lexical_casefolds, m)?)?;
     m.add_function(wrap_pyfunction!(lexical_score, m)?)?;

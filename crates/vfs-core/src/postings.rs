@@ -259,18 +259,18 @@ fn append_varint(out: &mut Vec<u8>, mut value: u64) {
 // ---------------------------------------------------------------------------
 
 /// A streaming varint reader with the codec's structural refusals.
-struct Varints<'a> {
+pub(crate) struct Varints<'a> {
     blob: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Varints<'a> {
-    fn new(blob: &'a [u8]) -> Self {
+    pub(crate) fn new(blob: &'a [u8]) -> Self {
         Self { blob, pos: 0 }
     }
 
     #[inline]
-    fn next(&mut self) -> Result<Option<u64>, PostingError> {
+    pub(crate) fn next(&mut self) -> Result<Option<u64>, PostingError> {
         if self.pos >= self.blob.len() {
             return Ok(None);
         }
@@ -294,6 +294,33 @@ impl<'a> Varints<'a> {
             }
             shift += 7;
         }
+    }
+
+    /// The next value, where the layout says that one follows.
+    #[inline]
+    pub(crate) fn required(&mut self) -> Result<u64, PostingError> {
+        self.next()?.ok_or(PostingError::Truncated)
+    }
+
+    /// The next *len* raw bytes.
+    #[inline]
+    pub(crate) fn take(&mut self, len: u64) -> Result<&'a [u8], PostingError> {
+        let left = &self.blob[self.pos..];
+        let taken = usize::try_from(len).ok().and_then(|len| left.get(..len)).ok_or(PostingError::Truncated)?;
+        self.pos += taken.len();
+        Ok(taken)
+    }
+
+    /// Step over *count* values: a value ends at its first byte under 0x80, so none is decoded.
+    #[inline]
+    pub(crate) fn skip(&mut self, count: u64) -> Result<(), PostingError> {
+        let mut left = count;
+        while left > 0 {
+            let byte = self.blob.get(self.pos).ok_or(PostingError::Truncated)?;
+            self.pos += 1;
+            left -= u64::from(*byte < 0x80);
+        }
+        Ok(())
     }
 }
 
