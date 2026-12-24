@@ -1,0 +1,131 @@
+diff -ru a/binding_rust/bindings.rs b/binding_rust/bindings.rs
+--- a/binding_rust/bindings.rs	2026-12-24 16:01:33.811991519 +0000
++++ b/binding_rust/bindings.rs	2026-12-24 16:01:33.815329642 +0000
+@@ -83,6 +83,8 @@
+     pub payload: *mut ::core::ffi::c_void,
+     pub current_byte_offset: u32,
+     pub has_error: bool,
++    pub recovery_count: u32,
++    pub scanner_byte_count: u64,
+ }
+ #[repr(C)]
+ #[derive(Debug, Copy, Clone)]
+diff -ru a/binding_rust/lib.rs b/binding_rust/lib.rs
+--- a/binding_rust/lib.rs	2026-12-24 16:01:33.812065834 +0000
++++ b/binding_rust/lib.rs	2026-12-24 16:01:33.815388710 +0000
+@@ -193,6 +193,16 @@
+     pub const fn has_error(&self) -> bool {
+         unsafe { self.0.as_ref() }.has_error
+     }
++
++    #[must_use]
++    pub const fn recovery_count(&self) -> u32 {
++        unsafe { self.0.as_ref() }.recovery_count
++    }
++
++    #[must_use]
++    pub const fn scanner_byte_count(&self) -> u64 {
++        unsafe { self.0.as_ref() }.scanner_byte_count
++    }
+ }
+ 
+ /// A stateful object that is passed into a [`QueryProgressCallback`]
+diff -ru a/include/tree_sitter/api.h b/include/tree_sitter/api.h
+--- a/include/tree_sitter/api.h	2026-12-24 16:01:33.812195718 +0000
++++ b/include/tree_sitter/api.h	2026-12-24 16:01:33.815560655 +0000
+@@ -97,6 +97,8 @@
+   void *payload;
+   uint32_t current_byte_offset;
+   bool has_error;
++  uint32_t recovery_count;
++  uint64_t scanner_byte_count;
+ } TSParseState;
+ 
+ typedef struct TSParseOptions {
+diff -ru a/src/lexer.c b/src/lexer.c
+--- a/src/lexer.c	2026-12-24 16:01:33.812437389 +0000
++++ b/src/lexer.c	2026-12-24 16:01:33.815805377 +0000
+@@ -127,6 +127,11 @@
+     ts_lexer__get_chunk(self);
+     chunk = (const uint8_t *)self->chunk;
+     size = self->chunk_size;
++    if (size == 0) {
++      self->lookahead_size = 1;
++      self->data.lookahead = '\0';
++      return;
++    }
+     self->lookahead_size = decode(chunk, size, &self->data.lookahead);
+   }
+ 
+diff -ru a/src/lexer.h b/src/lexer.h
+--- a/src/lexer.h	2026-12-24 16:01:33.812455373 +0000
++++ b/src/lexer.h	2026-12-24 16:01:33.815827609 +0000
+@@ -34,7 +34,7 @@
+   bool did_get_column;
+   ColumnData column_data;
+ 
+-  char debug_buffer[TREE_SITTER_SERIALIZATION_BUFFER_SIZE];
++  char debug_buffer[4 * TREE_SITTER_SERIALIZATION_BUFFER_SIZE];
+ } Lexer;
+ 
+ void ts_lexer_init(Lexer *self);
+diff -ru a/src/parser.c b/src/parser.c
+--- a/src/parser.c	2026-12-24 16:01:33.812545397 +0000
++++ b/src/parser.c	2026-12-24 16:01:33.815890593 +0000
+@@ -406,7 +406,11 @@
+       self->lexer.debug_buffer
+     );
+   }
+-  ts_assert(length <= TREE_SITTER_SERIALIZATION_BUFFER_SIZE);
++  self->parse_state.scanner_byte_count += length;
++  if (length > TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
++    self->has_scanner_error = true;
++    length = 0;
++  }
+   return length;
+ }
+ 
+@@ -420,6 +424,7 @@
+     data = ts_external_scanner_state_data(&external_token.ptr->external_scanner_state);
+     length = external_token.ptr->external_scanner_state.length;
+   }
++  self->parse_state.scanner_byte_count += length;
+ 
+   if (ts_language_is_wasm(self->language)) {
+     ts_wasm_store_call_scanner_deserialize(
+@@ -548,6 +553,7 @@
+ 
+       if (found_token) {
+         external_scanner_state_len = ts_parser__external_scanner_serialize(self);
++        if (self->has_scanner_error) return NULL_SUBTREE;
+         external_scanner_state_changed = !ts_external_scanner_state_eq(
+           ts_subtree_external_scanner_state(external_token),
+           self->lexer.debug_buffer,
+@@ -1455,6 +1461,7 @@
+   Subtree lookahead
+ ) {
+   uint32_t previous_version_count = ts_stack_version_count(self->stack);
++  self->parse_state.recovery_count++;
+ 
+   // Perform any reductions that can happen in this state, regardless of the lookahead. After
+   // skipping one or more invalid tokens, the parser might find a token that would have allowed
+diff -ru a/src/stack.c b/src/stack.c
+--- a/src/stack.c	2026-12-24 16:01:33.812807433 +0000
++++ b/src/stack.c	2026-12-24 16:01:33.816124349 +0000
+@@ -340,6 +340,7 @@
+   };
+ 
+   bool include_subtrees = false;
++  uint64_t copied = 0;
+   if (goal_subtree_count >= 0) {
+     include_subtrees = true;
+     array_reserve(&new_iterator.subtrees, (uint32_t)ts_subtree_alloc_size(goal_subtree_count) / sizeof(Subtree));
+@@ -387,6 +388,8 @@
+           next_iterator = array_get(&self->iterators, i);
+         } else {
+           if (self->iterators.size >= MAX_ITERATOR_COUNT) continue;
++          copied += array_get(&self->iterators, i)->subtrees.size;
++          if (copied > 1048576) continue;
+           link = node->links[j];
+           StackIterator current_iterator = *array_get(&self->iterators, i);
+           array_push(&self->iterators, current_iterator);
