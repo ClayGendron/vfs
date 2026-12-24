@@ -99,7 +99,7 @@ pub async fn ls(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut dirs = Vec::new();
     for operand in &operands {
         match prog.stat_mode(operand).await? {
-            None => {
+            Ok(None) => {
                 prog.err(&format!(
                     "cannot access '{}': {}",
                     operand,
@@ -108,10 +108,15 @@ pub async fn ls(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
                 .await?;
                 status = 2;
             }
-            Some((mode, _)) if mode.kind == EntryKind::Directory && !directory => {
+            Err(error) => {
+                prog.err(&format!("cannot access '{}': {}", operand, describe(error)))
+                    .await?;
+                status = 2;
+            }
+            Ok(Some((mode, _))) if mode.kind == EntryKind::Directory && !directory => {
                 dirs.push((operand.clone(), mode));
             }
-            Some((mode, _)) => files.push((operand.clone(), mode)),
+            Ok(Some((mode, _))) => files.push((operand.clone(), mode)),
         }
     }
     let decorate = |name: &str, mode: Mode| -> String {
@@ -275,6 +280,8 @@ async fn parent_mode(
     Ok(prog
         .stat_mode(parent)
         .await?
+        .ok()
+        .flatten()
         .map_or(unshown, |(mode, _)| mode))
 }
 

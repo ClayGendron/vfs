@@ -277,7 +277,7 @@ class TestSeamGate:
         """Guards: a binding surface added without bumping the seam. The version and the surface it names are
         pinned side by side, so a new surface is added to this list in the same change that bumps the version.
         """
-        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 24
+        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 25
         assert callable(_native.hash_embedding) and callable(_native.hash_embedding_batch)
         assert callable(_native.line_diff_stats) and callable(_native.line_diff_stats_batch)
         assert _native.DIFF_MAX_EDIT_DISTANCE == 4_096 and _native.DIFF_MAX_CHANGED_BYTES == 2 * 1024 * 1024

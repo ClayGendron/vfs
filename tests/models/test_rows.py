@@ -271,9 +271,9 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
         assert keys["ix_vfs_entries_owner_id"] == ["owner_id", "path"]
 
-    def test_the_schema_format_is_43(self) -> None:
-        # Adds the tool column: the mark only the system's write of tools sets.
-        assert SCHEMA_FORMAT_VERSION == 43
+    def test_the_schema_format_is_44(self) -> None:
+        # Gives the live-name index Postgres's pattern operators, so ls never ties onto it.
+        assert SCHEMA_FORMAT_VERSION == 44
 
     def test_the_grants_key_carries_the_level_on_postgres_alone(self, tables: VFSTables) -> None:
         """Guards: a statement reading a caller's grants at a level visiting the table for each row's level."""

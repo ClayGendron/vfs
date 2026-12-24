@@ -38,6 +38,7 @@ from vfs.turns import NO_TURN
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
+    from collections.abc import Set as AbstractSet
 
     from vfs.authority import Authority
     from vfs.kernel_store.stamps import StampMeter
@@ -75,7 +76,7 @@ class GuardedVerbs(Router, Protocol):
         path: str | None = ...,
         paths: Sequence[str] | None = ...,
         *,
-        columns: frozenset[str] | None = ...,
+        columns: AbstractSet[str] | Sequence[str] | None = ...,
         authority: Authority | None = ...,
         verify: bool = ...,
         range: ByteRange | tuple[int, int] | list[int] | None = ...,
@@ -289,7 +290,7 @@ class SessionGuard:
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
         verify: bool = True,
         range: ByteRange | tuple[int, int] | list[int] | None = None,

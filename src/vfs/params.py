@@ -12,8 +12,9 @@ signature drift test, and the wire dialect's schema projection.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import TYPE_CHECKING, Final, NamedTuple, cast, get_args
+from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
+from typing import TYPE_CHECKING, Final, NamedTuple, TypeGuard, cast, get_args
 
 from vfs.authority import Authority
 from vfs.models.entry import APPEND_STATES_NO_BIT
@@ -366,6 +367,13 @@ def param_violation(op: Op, params: Mapping[str, object]) -> str | None:
     return None
 
 
+def normalize_columns(columns: AbstractSet[str] | Sequence[str] | None) -> frozenset[str] | None:
+    """Return *columns* as a ``frozenset`` (or ``None`` when omitted), preserving an existing ``frozenset``."""
+    if columns is None or isinstance(columns, frozenset):
+        return columns
+    return frozenset(columns)
+
+
 # ---------------------------------------------------------------------------
 # Kind coverage
 # ---------------------------------------------------------------------------
@@ -472,9 +480,16 @@ def _check_str_seq(op: Op, spec: ParamSpec, value: object) -> str | None:
     return _check_items(op, spec, value)
 
 
+def _is_str_set_container(value: object) -> TypeGuard[AbstractSet[object] | Sequence[object]]:
+    """Whether *value* is a set or non-string/bytes sequence admitted for a ``str_set`` parameter."""
+    return isinstance(value, AbstractSet) or (
+        isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray, memoryview))
+    )
+
+
 def _check_str_set(op: Op, spec: ParamSpec, value: object) -> str | None:
-    if not isinstance(value, (frozenset, set, tuple, list)):
-        return f"{op} {spec.name} must be a set of strings, got {type(value).__name__}"
+    if not _is_str_set_container(value):
+        return f"{op} {spec.name} must be a set or sequence of strings, got {type(value).__name__}"
     return _check_items(op, spec, value)
 
 
@@ -599,7 +614,7 @@ def _check_value_rule(op: Op, rule: ValueRule, params: Mapping[str, object]) -> 
         return rule.msg if params.get(rule.left) is True and params.get(rule.right) is True else None
     if isinstance(rule, OneBody):
         columns = params.get(rule.columns)
-        if params.get(rule.param) is None or not isinstance(columns, (frozenset, set, tuple, list)):
+        if params.get(rule.param) is None or not _is_str_set_container(columns):
             return None
         problem = one_body_violation(columns)
         return None if problem is None else f"{op} {rule.param}: {problem}"

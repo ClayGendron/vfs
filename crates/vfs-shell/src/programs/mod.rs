@@ -269,7 +269,7 @@ impl Prog<'_> {
     /// Read one plain file with `Request::Read.terminal = true`, copy it to terminal stdout,
     /// and commit its byte span iff no competing stdout write overlapped.
     pub async fn cat_terminal_file(&mut self, path: &str) -> Result<Result<(), HostError>, Flow> {
-        if let Some((crate::machine::EntryKind::Directory, _, _)) = self.stat(path).await? {
+        if let Ok(Some((crate::machine::EntryKind::Directory, _, _))) = self.stat(path).await? {
             return Ok(Err(HostError::IsADirectory));
         }
         let absolute = self.abs(path);
@@ -456,27 +456,34 @@ impl Prog<'_> {
     }
 
     /// The kind, the size and the executable bit of what stands at `path`, after the line's
-    /// pending writes to it land; `None` where nothing stands.
+    /// pending writes to it land; `Ok(None)` where nothing stands, `Err(error)` where `stat`
+    /// itself was refused.
     pub async fn stat(
         &mut self,
         path: &str,
-    ) -> Result<Option<(crate::machine::EntryKind, u64, bool)>, Flow> {
+    ) -> Result<Result<Option<(crate::machine::EntryKind, u64, bool)>, HostError>, Flow> {
         Ok(self
             .stat_mode(path)
             .await?
-            .map(|(mode, size)| (mode.kind, size, mode.executable)))
+            .map(|found| found.map(|(mode, size)| (mode.kind, size, mode.executable))))
     }
 
     /// The mode and the size of what stands at `path`, as [`Prog::stat`] reads it.
-    pub async fn stat_mode(&mut self, path: &str) -> Result<Option<(modes::Mode, u64)>, Flow> {
+    pub async fn stat_mode(
+        &mut self,
+        path: &str,
+    ) -> Result<Result<Option<(modes::Mode, u64)>, HostError>, Flow> {
         Ok(self
             .stat_entry(path)
             .await?
-            .map(|entry| (entry.mode, entry.size)))
+            .map(|found| found.map(|entry| (entry.mode, entry.size))))
     }
 
     /// Everything the host's stat says of `path`, its modified time included.
-    pub async fn stat_entry(&mut self, path: &str) -> Result<Option<Stat>, Flow> {
+    pub async fn stat_entry(
+        &mut self,
+        path: &str,
+    ) -> Result<Result<Option<Stat>, HostError>, Flow> {
         let absolute = self.abs(path);
         Ok(match self.sh.stat_path(&absolute).await? {
             Reply::Stat {
@@ -486,7 +493,7 @@ impl Prog<'_> {
                 readable,
                 writable,
                 modified,
-            } => Some(Stat {
+            } => Ok(Some(Stat {
                 mode: modes::Mode {
                     kind,
                     executable,
@@ -495,8 +502,10 @@ impl Prog<'_> {
                 },
                 size,
                 modified,
-            }),
-            _ => None,
+            })),
+            Reply::Error(HostError::NotFound) => Ok(None),
+            Reply::Error(error) => Err(error),
+            _ => Ok(None),
         })
     }
 
@@ -715,7 +724,7 @@ async fn sed_failed(prog: &mut Prog<'_>, output: &sed::SedOutput) -> Result<i32,
 /// One file `sed` reads, or the error text GNU sed prints for it.
 async fn sed_input(prog: &mut Prog<'_>, name: &str) -> Result<Result<Vec<u8>, String>, Flow> {
     Ok(match prog.stat(name).await? {
-        Some((crate::machine::EntryKind::Directory, _, _)) => Err("Is a directory".to_owned()),
+        Ok(Some((crate::machine::EntryKind::Directory, _, _))) => Err("Is a directory".to_owned()),
         _ => prog.file(name).await?.map_err(|e| describe(e).to_owned()),
     })
 }

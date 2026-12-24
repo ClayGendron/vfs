@@ -44,7 +44,7 @@ Where no posture was set, every caller holds every tool. Close the tool with a p
 - `"list"` lets a caller see the tool's name in `ls /bin` and `stat /bin/<name>` as a bare file row, without reading its manual.
 - `"read"` lets a caller read the tool's manual at `/bin/<name>` and run the tool; the entry carries the executable bit (`x`) as stored. No caller other than the system holds above `"read"` beneath `/bin`.
 
-A caller who holds `"none"` sees the exact same result as if the tool were never registered.
+A named caller who holds `"none"` and lists, reads or runs the tool gets the same answer as if it were never registered. A caller with no name gets Unauthenticated from a call such as `exec` or `stat`, which shows that the path is set apart.
 
 ```python
 system = Authority.system()

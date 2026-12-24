@@ -190,7 +190,7 @@ from vfs.ops import (
     TwoPathOperation,
 )
 from vfs.pairs import coerce_pairs, cross_copy_refusal, plan_two_path, run_cross_groups
-from vfs.params import param_violation
+from vfs.params import normalize_columns, param_violation
 from vfs.paths import (
     DESTROY_ADDRESS,
     MAX_STORED_PATH_LENGTH,
@@ -341,6 +341,7 @@ from vfs.views import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Generator, Sequence
+    from collections.abc import Set as AbstractSet
     from datetime import timedelta
 
     from vfs.call_ids import SessionLabel
@@ -2063,7 +2064,7 @@ class AsyncVirtualFileSystem(Kernel):
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
         verify: bool = True,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
@@ -2109,6 +2110,8 @@ class AsyncVirtualFileSystem(Kernel):
         }
         if (wrong := self._gate_params("read", **call)) is not None:
             return refused("read", wrong)
+        columns = normalize_columns(columns)
+        call["columns"] = columns
         byte_range = None if range is None else ByteRange(*range)
         asked: dict[str, Any] = {"columns": columns, "authority": authority, "range": byte_range}
         if not verify:
@@ -2127,7 +2130,7 @@ class AsyncVirtualFileSystem(Kernel):
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
         """Return what is stored about one :term:`entry`, or about each entry in ``paths``.
@@ -2143,6 +2146,8 @@ class AsyncVirtualFileSystem(Kernel):
         wrong = self._gate_params("stat", **call)
         if wrong is not None:
             return refused("stat", wrong)
+        columns = normalize_columns(columns)
+        call["columns"] = columns
         stated = await self._route_single(
             "stat", Rows[EntryRow], path, paths, call=call, columns=columns, authority=authority
         )
@@ -2202,7 +2207,7 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
         """List what is directly inside one directory, or inside each directory in ``paths``.
@@ -2236,6 +2241,8 @@ class AsyncVirtualFileSystem(Kernel):
         wrong = self._gate_params("ls", **call)
         if wrong is not None:
             return refused("ls", wrong)
+        columns = normalize_columns(columns)
+        call["columns"] = columns
         cursor = Cursor.opened("ls", after, limit)
         listed = await self._route_single(
             "ls", Rows[EntryRow], path, paths, call=call, cursor=cursor, columns=columns, authority=authority
@@ -2250,7 +2257,7 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
         """List every :term:`entry` beneath ``path``, down to ``max_depth`` levels.
@@ -2281,6 +2288,8 @@ class AsyncVirtualFileSystem(Kernel):
         wrong = self._gate_params("tree", **call)
         if wrong is not None:
             return refused("tree", wrong)
+        columns = normalize_columns(columns)
+        call["columns"] = columns
         cursor = Cursor.opened("tree", after, limit)
         listed = await self._route_single(
             "tree",
@@ -3160,7 +3169,7 @@ class AsyncVirtualFileSystem(Kernel):
         max_count: int | None = None,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
         """Find entries whose path matches ``pattern``. A call that leaves ``paths`` out reaches every :term:`mount`.
@@ -3220,6 +3229,8 @@ class AsyncVirtualFileSystem(Kernel):
         wrong = self._gate_params("glob", **call)
         if wrong is not None:
             return refused("glob", wrong)
+        columns = normalize_columns(columns)
+        call["columns"] = columns
         if max_count is not None and (cap := current_verb_ceilings().glob_max_count) is not None and max_count > cap:
             return refused("glob", classified(ErrorKind.invalid, detail=f"glob.max_count: must be <= {cap}"))
         fold = folds(case_mode, pattern)
@@ -3270,7 +3281,7 @@ class AsyncVirtualFileSystem(Kernel):
         output_mode: GrepOutputMode = "lines",
         max_count: int | None = None,
         allow_scan: bool = False,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[GrepHit]:
         """Search the content of files for ``pattern``. A call that leaves ``paths`` out reaches every :term:`mount`.
@@ -3322,6 +3333,8 @@ class AsyncVirtualFileSystem(Kernel):
         wrong = self._gate_params("grep", **call)
         if wrong is not None:
             return refused("grep", wrong)
+        columns = normalize_columns(columns)
+        call["columns"] = columns
         try:
             globs = expand_channel("globs", globs)
             globs_not = expand_channel("globs_not", globs_not)
@@ -3380,7 +3393,7 @@ class AsyncVirtualFileSystem(Kernel):
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Ranking:
         """Search for ``query`` and return one ranked list of entries.
@@ -3433,6 +3446,8 @@ class AsyncVirtualFileSystem(Kernel):
         wrong = self._gate_params("search", **call)
         if wrong is not None:
             return refused("search", wrong)
+        columns = normalize_columns(columns)
+        call["columns"] = columns
         if (cap := current_verb_ceilings().search_limit) is not None and limit > cap:
             return refused("search", classified(ErrorKind.invalid, detail=f"search.limit: must be <= {cap}"))
         try:
@@ -3473,7 +3488,7 @@ class AsyncVirtualFileSystem(Kernel):
         edge_types_not: tuple[str, ...] = (),
         minimal: bool = False,
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         authority: Authority | None = None,
     ) -> Graph:
         """Walk the edges from one or more starting entries.
@@ -3514,6 +3529,9 @@ class AsyncVirtualFileSystem(Kernel):
         wrong = self._gate_params("traverse", **call)
         if wrong is not None:
             return refused("traverse", wrong)
+        columns = normalize_columns(columns)
+        kwargs["columns"] = columns
+        call["columns"] = columns
         ceilings = current_verb_ceilings()
         if ceilings.traverse_depth is not None and (depth is None or depth > ceilings.traverse_depth):
             detail = (
@@ -5376,7 +5394,7 @@ class AsyncVirtualFileSystem(Kernel):
             kwargs = {**kwargs, "limit": depth}
         capable = {**plan.unscoped, **{key: mount for key, (mount, _rels) in plan.scoped.items()}}
         raw_columns = kwargs.get("columns")
-        view_columns = frozenset(raw_columns) if isinstance(raw_columns, (frozenset, set, tuple, list)) else None
+        view_columns = raw_columns if isinstance(raw_columns, frozenset) else None
         static_views = tuple(root for root in plan.views if not heads or _head_of(root) is None)
         vectors = self._tool_vectors
         shared = QueryVector(vectors.provider, str(kwargs["query"])) if vectors is not None and heads else None

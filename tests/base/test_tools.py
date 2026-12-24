@@ -959,16 +959,14 @@ async def test_wire_ceilings_glob_point_roots_locate_posture_and_columns(tmp_pat
     loc_tool = await fs.locate("/bin/alpha", exists=True, authority=ANON)
     assert (loc_tool.exists, loc_tool.kind) == (True, "file")
 
-    # 4. grep/stat take set columns on /bin; search on absent tool returns not_found.
+    # 4. grep/stat accept set and sequence columns on /bin; search on absent tool returns not_found.
     assert (await fs.grant("/bin/alpha", "ann", "read", authority=SYSTEM)).success
-    # Columns are a set at /bin as at any stored path; a list or a tuple is outside the verb's type.
-    col_set: Any = {"content"}
-    for cols in (col_set, frozenset(col_set)):
+    for cols in (["content"], ("content",), {"content"}, frozenset({"content"})):
         g_col = await fs.grep("needle", paths=["/bin"], columns=cols, authority=ANN)
         assert g_col.success and g_col.paths == ("/bin/alpha",) and g_col.one().content is not None
-    stat_list_cols: Any = {"can_read"}
-    st_list = await fs.stat("/bin/alpha", columns=stat_list_cols, authority=ANN)
-    assert st_list.success and st_list.one().can_read is True
+    for cols in (["can_read"], ("can_read",), {"can_read"}, frozenset({"can_read"})):
+        st_col = await fs.stat("/bin/alpha", columns=cols, authority=ANN)
+        assert st_col.success and st_col.one().can_read is True
     sr_absent = await fs.search("needle", paths=["/bin/does_not_exist"], authority=ANN)
     # The SQLite storage's search also names its vector leg, which this file system has no embedder for.
     assert not sr_absent.success and sr_absent.errors[0].kind == ErrorKind.not_found

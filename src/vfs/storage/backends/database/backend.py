@@ -1447,7 +1447,14 @@ class DatabaseStorage:
         )
 
     async def holds(self, *, path: Path, level: Rung, authority: Authority | None = None) -> Outcome:
-        """Say whether ``authority`` holds ``level`` at ``path``. Nothing is written. A failed answer says why not."""
+        """Say whether ``authority`` holds ``level`` at ``path``. Nothing is written. A failed answer says why not.
+
+        Asked for ``none`` on a ready storage, every caller succeeds at every path.
+        """
+        if level == "none":
+            if (refusal := await self._host.ensure_ready()) is not None:
+                return refused(HOLDS, refusal, answer=Outcome)
+            return Outcome(ops=(HOLDS,))
         who = self._named(authority)
         return await self._execute_as(
             HOLDS, lambda session: held(session, self._host, self._gate, who, path, level), Outcome

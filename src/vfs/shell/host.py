@@ -135,6 +135,7 @@ from vfs.shell.host_components import (
     ProgramRunner,
     RefusalLog,
 )
+from vfs.shell.invocation import is_stat_miss
 from vfs.shell.line_turns import line_on_a_turn, runs_inside, take_turn
 from vfs.shell.manuals import DOT, DOT_HELD_AT, HOST_MANUALS, HOST_SPELLINGS, SHELL_BRAND
 from vfs.shell.programs import PROGRAMS
@@ -1058,7 +1059,8 @@ class _Host:
 
     async def _stat(self, path: str) -> tuple[str, object]:
         result = await self._fs.stat(path, columns=STAT_COLUMNS, authority=self._authority)
-        refusal = self._refusal(result, keep=False)
+        keep = bool(result.failures) and not is_stat_miss(result.failures[0].kind)
+        refusal = self._refusal(result, keep=keep)
         if refusal is not None:
             return refusal
         row = result.rows[0]
