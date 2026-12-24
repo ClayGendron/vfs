@@ -1,0 +1,54 @@
+diff -ru a/src/lexer.c b/src/lexer.c
+--- a/src/lexer.c	2026-12-24 17:08:49.656446996 +0000
++++ b/src/lexer.c	2026-12-24 17:08:49.660022125 +0000
+@@ -26,6 +26,7 @@
+ 
+ static const int32_t BYTE_ORDER_MARK = 0xFEFF;
+ 
++extern unsigned long vfs_scan_bytes;
+ static const uintptr_t MAX_SCANNER_STACK_BYTES = 256 * 1024;
+ 
+ static const TSRange DEFAULT_RANGE = {
+@@ -262,6 +263,7 @@
+     volatile char here = 0;
+     uintptr_t at = (uintptr_t)&here;
+     uintptr_t used = at < self->scan_base ? self->scan_base - at : at - self->scan_base;
++    if (used > vfs_scan_bytes) vfs_scan_bytes = used;
+     if (used > MAX_SCANNER_STACK_BYTES) self->scan_too_deep = true;
+     if (self->scan_too_deep) {
+       self->current_included_range_index = self->included_range_count;
+diff -ru a/src/stack.c b/src/stack.c
+--- a/src/stack.c	2026-12-24 17:08:49.656893257 +0000
++++ b/src/stack.c	2026-12-24 17:08:49.660331720 +0000
+@@ -70,6 +70,13 @@
+   SubtreePool *subtree_pool;
+ };
+ 
++#include <stdio.h>
++unsigned vfs_merge_depth = 0;
++unsigned long vfs_scan_bytes = 0;
++__attribute__((destructor)) static void vfs_report(void) {
++  fprintf(stderr, "merge depth %u scanner stack %lu\n", vfs_merge_depth, vfs_scan_bytes);
++}
++
+ typedef unsigned StackAction;
+ enum {
+   StackActionNone,
+@@ -196,6 +203,7 @@
+   StackLink link,
+   SubtreePool *subtree_pool
+ ) {
++  static unsigned depth = 0;
+   if (link.node == self) return;
+ 
+   for (int i = 0; i < self->link_count; i++) {
+@@ -226,7 +234,9 @@
+         existing_link->node->error_cost == link.node->error_cost
+       ) {
+         for (int j = 0; j < link.node->link_count; j++) {
++          if (++depth > vfs_merge_depth) vfs_merge_depth = depth;
+           stack_node_add_link(existing_link->node, link.node->links[j], subtree_pool);
++          depth--;
+         }
+         int32_t dynamic_precedence = link.node->dynamic_precedence;
+         if (link.subtree.ptr) {
