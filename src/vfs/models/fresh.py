@@ -150,7 +150,8 @@ def words_fit(texts: Sequence[FreshText]) -> bool:
 def fresh_values(texts: Sequence[FreshText], *, words: bool) -> list[FreshValues | None]:
     """Each text's fresh values, in order; ``None`` for a text with no trigram, which costs less to read than a row.
 
-    With *words*, each text that is valid UTF-8 has its words too, counted over the plain splitter's chunks of it.
+    With *words*, each text has its words too, counted over the plain splitter's chunks of it, unless it is not
+    valid UTF-8 or the splitter cuts it inside a run.
     """
     tag = signature_tag()
     bodies = [item.text.encode() if isinstance(item.text, str) else item.text for item in texts]
