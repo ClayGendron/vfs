@@ -52,6 +52,8 @@ from vfs.storage.backends.database.indexing import (
     build_delta,
     build_epoch,
     chunk_dirty,
+    ordinary_stamps,
+    plain_stamps,
     publish_delta,
     publish_epoch,
     reclaim_built_epoch,
@@ -681,8 +683,10 @@ async def _chunk_slices(
     host = context.host
     regenerate = cursor is None
     if cursor is None:
-        stale = await context.rows(context.verb, partial(stale_generation, tables=tables))
-        cursor = ChunkCursor(stale=stale)
+        cursor = ChunkCursor(stale=await context.rows(context.verb, partial(stale_generation, tables=tables)))
+        # A worker is asked for only where a stamp says so: on a host with none, a plain stamp is a current one.
+        if cursor.stale and not await call_offloaded(offload_pool(), grammars.able):
+            cursor.accepted = (ordinary_stamps(), plain_stamps())
     while not cursor.done:
         if lost.is_set():
             return with_notes(lease_lost_result(), cursor.records())
@@ -704,6 +708,8 @@ async def _chunk_slices(
         if not sliced.success:
             return with_notes(sliced, cursor.records())
         cursor.adopt()
+        if cursor.reason is not None:
+            host.warn_of_no_grammar_worker(cursor.reason)
         if cursor.next_slow:
             await asyncio.sleep(WRITER_TURN)
     return Maintenance(ops=(context.verb,), errors=cursor.records())

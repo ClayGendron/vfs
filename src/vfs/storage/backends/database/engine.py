@@ -119,6 +119,12 @@ if TYPE_CHECKING:
 
 _log: Final = logging.getLogger(__name__)
 
+# The one warning a storage logs when an index pass first finds that this host can start no grammar worker.
+_NO_GRAMMAR_WORKER: Final = (
+    "no grammar worker can be started: %s. Files are split as plain text, without their references,"
+    " until a rebuild on a host that can start one."
+)
+
 # The one warning a storage logs when it is built on a dialect no tuned profile serves.
 _UNSUPPORTED_DIALECT: Final = (
     "vfs does not support the %r SQL dialect: it is served the generic floor, without search,"
@@ -212,6 +218,7 @@ class EngineHost(EngineCore):
         self.history_days: int = history
         self._stored_history_days: int = history
         self._warned_history_days = False
+        self._warned_no_grammar_worker = False
         # The space the stored vectors live in, adopted at first touch and
         # moved by the embed step; ``None`` until the first embedding lands.
         self.embedding_identity: tuple[str, int] | None = None
@@ -293,6 +300,12 @@ class EngineHost(EngineCore):
     def kept_apart(self) -> KeptApart:
         """The directories this root storage keeps, which a named caller's retention pass leaves alone."""
         return KeptApart(folders=self.keeps_folders, homes=self.keeps_homes, tools=self.keeps_tools)
+
+    def warn_of_no_grammar_worker(self, reason: str) -> None:
+        """Log once a storage that this host can start no grammar worker, and *reason*, a sentence with no path."""
+        if not self._warned_no_grammar_worker:
+            self._warned_no_grammar_worker = True
+            _log.warning(_NO_GRAMMAR_WORKER, reason)
 
     @property
     def mint(self) -> VidMint:

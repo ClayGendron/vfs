@@ -70,12 +70,12 @@ from sqlalchemy.exc import IntegrityError
 
 from vfs.batching import ByteBatcher
 from vfs.deadline import Deadline
-from vfs.grammar import Fault, WorkerShortage
+from vfs.grammar import Fault, NoWorker, WorkerShortage
 from vfs.models.chunk import Chunk
-from vfs.models.chunking import chunk_generation
+from vfs.models.chunking import chunk_generation, plain_chunk_generation
 from vfs.models.code_grams import GRAM_SIZE, distinct_gram_count, folded_bytes, gram_fold_digest, normalize_content
 from vfs.models.lexical import options_fingerprint
-from vfs.models.links import link_generation, plan_links
+from vfs.models.links import MARKDOWN_EXTENSIONS, link_generation, plain_link_generation, plan_links
 from vfs.models.postings import postings_builder
 from vfs.models.rows import ENCODING_DELTA_VARINT
 from vfs.native import extension
@@ -98,7 +98,7 @@ from vfs.storage.backends.database.reads import kind_membership
 from vfs.storage.backends.database.seams import seam
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
     from concurrent.futures import Executor
 
     from sqlalchemy import ColumnElement, Row, Select, Table, Update
@@ -211,21 +211,48 @@ class DeltaState:
 # ---------------------------------------------------------------------------
 
 
-class _ChunkWork(NamedTuple):
-    """One slice's CPU product: flag pairs, resplit ids, fresh rows, and what its parses met.
+class Stamps(NamedTuple):
+    """The pair of generations an entry is stamped with: its chunks' and its references'."""
 
-    ``cut`` is the row id of the first entry whose bodies were not all handed out, which with every entry past it
-    waits for the next slice. ``slow`` is whether the parses outlasted :data:`SLICE_SECONDS`.
+    chunks: str
+    links: str
+
+
+def ordinary_stamps() -> Stamps:
+    """The stamps of an entry whose parses were done, failed by a fault, or not needed."""
+    return Stamps(chunk_generation(), link_generation())
+
+
+def plain_stamps() -> Stamps:
+    """The stamps of an entry split plainly, and read for no reference, because the host could start no worker."""
+    return Stamps(plain_chunk_generation(), plain_link_generation())
+
+
+class _Flip(NamedTuple):
+    """What one group of a slice's entries is stamped with: gram eligibility, and plain or ordinary stamps."""
+
+    indexable: bool
+    plain: bool
+
+
+@dataclass
+class _ChunkWork:
+    """One slice's CPU product: flag pairs by their stamps, resplit ids, fresh rows, and what its parses met.
+
+    ``unparsed`` counts the entries no worker could be started for, and ``reason`` says why. ``cut`` is the row id
+    of the first entry whose bodies were not all handed out, which with every entry past it waits for the next
+    slice. ``slow`` is whether the parses outlasted :data:`SLICE_SECONDS`.
     """
 
-    eligible: list[tuple[str, int]]
-    ineligible: list[tuple[str, int]]
-    resplit_ids: list[str]
-    chunk_rows: list[dict[str, object]]
-    links: list[LinkWork]
-    faults: Counter[str]
-    cut: int | None
     slow: bool
+    flips: dict[_Flip, list[tuple[str, int]]] = field(default_factory=dict)
+    resplit_ids: list[str] = field(default_factory=list)
+    chunk_rows: list[dict[str, object]] = field(default_factory=list)
+    links: list[LinkWork] = field(default_factory=list)
+    faults: Counter[str] = field(default_factory=Counter)
+    unparsed: int = 0
+    reason: str | None = None
+    cut: int | None = None
 
 
 # A pass's link counts before its first slice commits.
@@ -238,7 +265,9 @@ class ChunkCursor:
 
     ``pending`` carries the candidates an earlier slice left, cut by its bytes or by its second, with their
     meters, at most one read's worth (fewer than :data:`CHUNK_SLICE_ENTRIES`), so each is measured once a pass;
-    ``links`` sums the committed slices' link counts and ``faults`` their failed parses, by grammar and kind. A
+    ``links`` sums the committed slices' link counts, ``faults`` their failed parses, by grammar and kind, and
+    ``unparsed`` the entries no worker could be started for. ``accepted`` holds the stamps the pass reads as
+    current: the ordinary ones, and on a host found to have no worker the plain ones beside them. A
     slice writes the ``next_*`` values, adopted once it commits, so a redrive re-reads from the same place.
     ``resplit`` holds every entry a committed slice split, a new file's first chunking among them: one
     26-character id a split entry, held until the embed step, so it grows with the pass's dirty set; the direction
@@ -246,16 +275,21 @@ class ChunkCursor:
     """
 
     stale: bool = False
+    accepted: tuple[Stamps, ...] = field(default_factory=lambda: (ordinary_stamps(),))
     after: int = 0
     pending: list[Row[Any]] = field(default_factory=list)
     links: LinkOutcome = _NO_LINKS
     faults: Counter[str] = field(default_factory=Counter)
+    unparsed: int = 0
+    reason: str | None = None
     resplit: list[str] = field(default_factory=list)
     done: bool = False
     next_after: int = 0
     next_pending: list[Row[Any]] = field(default_factory=list)
     next_links: LinkOutcome = _NO_LINKS
     next_faults: Counter[str] = field(default_factory=Counter)
+    next_unparsed: int = 0
+    next_reason: str | None = None
     next_resplit: list[str] = field(default_factory=list)
     next_slow: bool = False
 
@@ -263,6 +297,8 @@ class ChunkCursor:
         """Take the committed slice's place, carried candidates, counts and split entries as the pass's own."""
         self.after, self.pending, self.links = self.next_after, self.next_pending, self.next_links
         self.faults.update(self.next_faults)
+        self.unparsed += self.next_unparsed
+        self.reason = self.reason or self.next_reason
         self.resplit.extend(self.next_resplit)
 
     def records(self) -> list[ResultError]:
@@ -279,7 +315,18 @@ class ChunkCursor:
         return [classified(ErrorKind.not_found, severity=Severity.info, detail=detail, data=data)]
 
     def grammar_record(self) -> list[ResultError]:
-        """The pass's one info record of the parses that failed, by ``grammar:kind``, when there are any."""
+        """The pass's one record of what its parses met, when they met anything.
+
+        It is a warning that no worker could be started, with why and how many
+        files that left unparsed, or a note of the parses that failed, by
+        ``grammar:kind``. A pass meets one of the two at most: its pool finds
+        out that it can start no worker before any worker has read a body.
+        """
+        if self.unparsed:
+            files = "file was" if self.unparsed == 1 else "files were"
+            detail = f"{self.unparsed} {files} split as plain text without references: {self.reason}"
+            data = {"leg": "grammar", "unparsed": self.unparsed, "reason": self.reason}
+            return [classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail, data=data)]
         failed = self.faults.total()
         if not failed:
             return []
@@ -290,10 +337,10 @@ class ChunkCursor:
 
 
 async def stale_generation(session: AsyncSession, tables: VFSTables) -> bool:
-    """Whether any chunked row derives from another chunk or link generation — the generation law's probe, a
+    """Whether any chunked row bears stamps other than the ordinary ones — the generation law's probe, a
     lock-free read once a run, so a steady state's slices carry no generation term, which no index supports."""
     entry = tables.entry
-    probe = select(literal(1)).where(entry.c.chunked, _stale_generation(entry)).limit(1)
+    probe = select(literal(1)).where(entry.c.chunked, _stale_generation(entry, (ordinary_stamps(),))).limit(1)
     return (await session.execute(probe)).first() is not None
 
 
@@ -353,7 +400,11 @@ async def chunk_dirty(
     slice moves the pass on. A body whose parse failed is split plainly, or
     gives no reference, under the ordinary stamps, so it is not tried again
     until it changes. A pool that had a worker and can start no other
-    answers ``unavailable``, retryable, and the slice rolls back.
+    answers ``unavailable``, retryable, and the slice rolls back. A pool that
+    never had one leaves the entries that asked it for a parse split plainly
+    under the plain stamps, which a host that can start a worker reads as
+    stale. An entry that keeps chunks or references so stamped keeps the
+    stamps with them.
 
     The CPU runs on the offload pool (:func:`~vfs.offload.call_offloaded`),
     inline only across a shutdown of the captured pool. Residency,
@@ -365,9 +416,7 @@ async def chunk_dirty(
     the same ``content_hash``.
     """
     entry, content, chunks = tables.entry, tables.content, tables.chunks
-    generation = chunk_generation()
-    links_generation = link_generation()
-    awaiting = or_(~entry.c.chunked, _stale_generation(entry)) if cursor.stale else ~entry.c.chunked
+    awaiting = or_(~entry.c.chunked, _stale_generation(entry, cursor.accepted)) if cursor.stale else ~entry.c.chunked
     terms = [kind_membership(entry).predicate, entry.c.deleted_at.is_(None), awaiting]
     wanted = min(membership_budget, CHUNK_SLICE_ENTRIES) - len(cursor.pending)
     past = cursor.pending[-1].id if cursor.pending else cursor.after
@@ -375,6 +424,7 @@ async def chunk_dirty(
     candidates = [*cursor.pending, *fresh]
     kept = _slice_ids(candidates)
     cursor.next_links, cursor.next_faults, cursor.next_resplit, cursor.next_slow = cursor.links, Counter(), [], False
+    cursor.next_unparsed, cursor.next_reason = 0, None
     if not kept:
         cursor.next_after, cursor.next_pending, cursor.done = cursor.after, [], True
         return Maintenance(ops=(verb,))
@@ -401,7 +451,7 @@ async def chunk_dirty(
     # A keeper's rows beneath /tmp are stamped as bodies the index does not take, and are never parsed.
     kept_out = [row for row in rows if beneath_tmp(row.path)] if keeps_folders else []
     taken = [row for row in rows if not beneath_tmp(row.path)] if kept_out else rows
-    split = partial(_assess_and_split, taken, generation, links_generation, grammars)
+    split = partial(_assess_and_split, taken, cursor.accepted, grammars)
     try:
         with ended_with_the_caller(grammars.stop):
             work = await call_offloaded(executor, split)
@@ -413,18 +463,11 @@ async def chunk_dirty(
     cursor.done = len(fresh) < wanted and not cursor.next_pending
     left_out = [(row.entry_id, row.version) for row in kept_out if row.id <= cursor.next_after]
     await seam(f"{verb}:before-chunk-flip")
-    provenance = {
-        "chunk_source_hash": entry.c.content_hash,
-        "chunk_generation": generation,
-        "link_source_hash": entry.c.content_hash,
-        "link_generation": links_generation,
-    }
-    stamp = {"chunked": True, "indexable": True, **provenance}
-    await _flip_flags(session, entry, profile, parameter_budget, membership_budget, work.eligible, assignments=stamp)
-    stamp = {"chunked": True, "indexable": False, **provenance}
-    await _flip_flags(session, entry, profile, parameter_budget, membership_budget, work.ineligible, assignments=stamp)
+    for flip, pairs in sorted(work.flips.items(), reverse=True):
+        stamp = _assignments(entry, flip)
+        await _flip_flags(session, entry, profile, parameter_budget, membership_budget, pairs, assignments=stamp)
     # A row the index never takes awaits nothing, so it leaves the side every grep scans.
-    stamp = {**stamp, "encoded": True}
+    stamp = {**_assignments(entry, _Flip(indexable=False, plain=False)), "encoded": True}
     await _flip_flags(session, entry, profile, parameter_budget, membership_budget, left_out, assignments=stamp)
     # A re-split entry's stamp goes before its rows do, keyed by the primary key the flips hold:
     # a seek of the entry_id index here would wait on a relabel that holds it and waits on us.
@@ -446,6 +489,7 @@ async def chunk_dirty(
     links = await publish_links(session, tables, profile, membership_budget, work.links)
     cursor.next_links = LinkOutcome(*(total + count for total, count in zip(cursor.links, links, strict=True)))
     cursor.next_faults, cursor.next_resplit, cursor.next_slow = work.faults, work.resplit_ids, work.slow
+    cursor.next_unparsed, cursor.next_reason = work.unparsed, work.reason
     return Maintenance(ops=(verb,))
 
 
@@ -746,15 +790,27 @@ async def reclaim_built_epoch(session: AsyncSession, tables: VFSTables, built: E
 # ---------------------------------------------------------------------------
 
 
-def _stale_generation(entry: Table) -> ColumnElement[bool]:
-    """A row's stored chunks or links derive from another generation than the running engine's."""
-    generation, links_generation = chunk_generation(), link_generation()
+def _stale_generation(entry: Table, accepted: Sequence[Stamps]) -> ColumnElement[bool]:
+    """A row's stored chunks or links bear a generation that none of the *accepted* stamps holds."""
     return or_(
         entry.c.chunk_generation.is_(None),
-        entry.c.chunk_generation != generation,
+        and_(*(entry.c.chunk_generation != stamps.chunks for stamps in accepted)),
         entry.c.link_generation.is_(None),
-        entry.c.link_generation != links_generation,
+        and_(*(entry.c.link_generation != stamps.links for stamps in accepted)),
     )
+
+
+def _assignments(entry: Table, flip: _Flip) -> dict[str, Any]:
+    """The columns a chunked entry's flip sets: its flags, and the text its chunks and references derive from."""
+    stamps = plain_stamps() if flip.plain else ordinary_stamps()
+    return {
+        "chunked": True,
+        "indexable": flip.indexable,
+        "chunk_source_hash": entry.c.content_hash,
+        "chunk_generation": stamps.chunks,
+        "link_source_hash": entry.c.content_hash,
+        "link_generation": stamps.links,
+    }
 
 
 def _size_read(
@@ -787,11 +843,13 @@ def _slice_ids(candidates: Sequence[Any]) -> list[int]:
 
 
 class _PlannedEntry(NamedTuple):
-    """One entry of a slice before its parses: what it asks for, and whether its chunk rows are replaced."""
+    """One entry of a slice before its parses: what it asks for, whether its chunk rows are replaced, and whether
+    what it keeps bears a plain stamp."""
 
     row: Any
     indexable: bool
     resplit: bool
+    keeps_plain: bool
     split: SplitPlan | None
     links: ReferencePlan | None
 
@@ -801,44 +859,58 @@ class _PlannedEntry(NamedTuple):
         return [plan.request for plan in (self.split, self.links) if plan is not None and plan.request is not None]
 
 
-def _assess_and_split(rows: Sequence[Any], generation: str, links_generation: str, grammars: GrammarPool) -> _ChunkWork:
+def _assess_and_split(rows: Sequence[Any], accepted: Sequence[Stamps], grammars: GrammarPool) -> _ChunkWork:
     """The chunk pass's CPU pipeline, whole — runs on the offload pool.
 
     Assess eligibility and the fingerprint skip per row, ask *grammars* once
     for every parse the slice needs, and assemble the fresh chunk rows and
     the references the link stamps do not cover, up to the first entry
-    whose bodies were not all handed out. It holds no session and no state
-    but the pool's.
+    whose bodies were not all handed out. Where a row bears a plain stamp the
+    pool is asked whether this host can start a worker, which decides whether
+    that stamp is read as current beside the *accepted* ones. It holds no
+    session and no state but the pool's.
     """
-    planned = [_plan_entry(row, generation, links_generation) for row in rows]
+    ordinary, plain = ordinary_stamps(), plain_stamps()
+    if any(row.chunk_generation == plain.chunks or row.link_generation == plain.links for row in rows):
+        accepted = (ordinary,) if grammars.able() else (ordinary, plain)
+    planned = [_plan_entry(row, accepted, plain) for row in rows]
     asked = [entry.requests for entry in planned]
     first = next((len(requests) for requests in asked if requests), 0)
     second = Deadline.after(SLICE_SECONDS)
     answers = iter(grammars.ask([each for requests in asked for each in requests], seconds=SLICE_SECONDS, first=first))
     slow = second.remaining() == 0.0
-    work = _ChunkWork([], [], [], [], [], Counter(), None, slow)
+    work = _ChunkWork(slow=slow)
     for entry, requests in zip(planned, asked, strict=True):
         given = [next(answers) for _request in requests]
         if any(answer is None for answer in given):
-            return work._replace(cut=entry.row.id)
+            work.cut = entry.row.id
+            break
         _gather(work, entry, given)
     return work
 
 
-def _plan_entry(row: Any, generation: str, links_generation: str) -> _PlannedEntry:
+def _plan_entry(row: Any, accepted: Sequence[Stamps], plain: Stamps) -> _PlannedEntry:
     """Assess *row* and plan its parses: none for chunks its stamps cover, nor for a body the index never takes."""
+    current: Collection[str] = {stamps.chunks for stamps in accepted}
     indexable = row.content is not None and _indexable(row.content)
     same = row.content_hash is not None and row.content_hash == row.chunk_source_hash
-    resplit = not (same and row.chunk_generation == generation)
+    resplit = not (same and row.chunk_generation in current)
     split = Chunk.plan(row.content, row.ext) if resplit and indexable else None
-    links = plan_links(row.content) if needs_links(row, links_generation) else None
-    return _PlannedEntry(row, indexable, resplit, split, links)
+    links = plan_links(row.content) if needs_links(row, {stamps.links for stamps in accepted}) else None
+    keeps_chunks = not resplit and row.chunk_generation == plain.chunks
+    keeps_links = links is None and row.ext in MARKDOWN_EXTENSIONS and row.link_generation == plain.links
+    return _PlannedEntry(row, indexable, resplit, keeps_chunks or keeps_links, split, links)
 
 
 def _gather(work: _ChunkWork, entry: _PlannedEntry, given: list[Any]) -> None:
     """Add *entry*'s share to *work* from the answers its requests were given, in their order."""
     row = entry.row
-    (work.eligible if entry.indexable else work.ineligible).append((row.entry_id, row.version))
+    refusals = [answer.reason for answer in given if isinstance(answer, NoWorker)]
+    if refusals:
+        work.unparsed += 1
+        work.reason = refusals[0]
+    flip = _Flip(entry.indexable, plain=entry.keeps_plain or bool(refusals))
+    work.flips.setdefault(flip, []).append((row.entry_id, row.version))
     if entry.resplit:
         work.resplit_ids.append(row.entry_id)
     if entry.split is not None:
@@ -933,14 +1005,18 @@ def _indexable(content: str) -> bool:
 async def _work_pending(
     session: AsyncSession, tables: VFSTables, current: Epoch | None, index_bounds: Sequence[ColumnElement[bool]] = ()
 ) -> bool:
-    """A dirty live entry, fingerprint drift, or live deltas to fold back into one epoch."""
+    """A dirty live entry, fingerprint drift, live deltas to fold back into one epoch, or a re-split entry no
+    epoch holds: the chunks of an entry whose text did not change can be cut again, and its ``encoded`` then stands
+    while the index still names the rows that went. That read is made last, since no index serves it."""
     if current is None or not await _fingerprint_matches(session, tables, current):
         return True
     epochs = tables.gram_epochs
     deltas = select(literal(1)).where(epochs.c.base_epoch == current, epochs.c.published_at.isnot(None)).limit(1)
     if (await session.execute(deltas)).first() is not None:
         return True
-    return (await session.execute(_pending_probe(tables.entry).where(*index_bounds))).first() is not None
+    if (await session.execute(_pending_probe(tables.entry).where(*index_bounds))).first() is not None:
+        return True
+    return (await session.execute(_unpublished_probe(tables.entry).where(*index_bounds))).first() is not None
 
 
 async def _fingerprint_matches(session: AsyncSession, tables: VFSTables, epoch: Epoch) -> bool:
@@ -1083,5 +1159,20 @@ def _pending_probe(entry: Table) -> Select[tuple[int]]:
     return (
         select(literal(1))
         .where(entry.c.chunked, ~entry.c.encoded, entry.c.indexable, entry.c.deleted_at.is_(None))
+        .limit(1)
+    )
+
+
+def _unpublished_probe(entry: Table) -> Select[tuple[int]]:
+    """Row-presence probe for entries split again since the epoch that holds them was published."""
+    return (
+        select(literal(1))
+        .where(
+            entry.c.encoded,
+            entry.c.chunked,
+            entry.c.indexable,
+            entry.c.indexed_epoch.is_(None),
+            entry.c.deleted_at.is_(None),
+        )
         .limit(1)
     )

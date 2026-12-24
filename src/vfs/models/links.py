@@ -67,6 +67,11 @@ def link_generation() -> str:
     return f"md:{LINK_GENERATION}"
 
 
+def plain_link_generation() -> str:
+    """The stamp of a file whose references were not read, since the host could start no worker to parse for them."""
+    return f"{link_generation()}:plain"
+
+
 # ---------------------------------------------------------------------------
 # Extraction
 # ---------------------------------------------------------------------------

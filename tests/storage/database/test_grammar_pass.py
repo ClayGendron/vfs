@@ -16,20 +16,22 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Final
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
 from tests.support.database_helpers import _url
 from tests.support.hostile_bodies import ABORTS, FILLS_THE_HEAP, LINKS_FILL_THE_HEAP, OVERFLOWS, READS_ON
+from tests.support.statements import recorded
 from tests.test_grammar import NEVER_ANSWERS, stand_in
 from vfs import deadline as deadline_module
 from vfs.grammar import Bounds, GrammarPool
 from vfs.models import Entry
-from vfs.models.chunking import chunk_generation
-from vfs.models.links import link_generation
+from vfs.models.chunking import chunk_generation, plain_chunk_generation, split_with_line_ranges
+from vfs.models.links import link_generation, plain_link_generation
 from vfs.paths import Path
 from vfs.results import ErrorKind, Maintenance, Severity
 from vfs.storage.backends.database import DatabaseStorage, indexing
 from vfs.storage.backends.database import maintenance as maintenance_module
+from vfs.storage.backends.database.seams import installed
 from vfs.sync import VirtualFileSystem
 
 if TYPE_CHECKING:
@@ -372,6 +374,206 @@ async def test_a_shortage_fails_the_pass_and_keeps_what_was_done(tmp_path, monke
 
 
 # ---------------------------------------------------------------------------
+# A host that can start no worker
+# ---------------------------------------------------------------------------
+
+ORDINARY_STAMPS: Final = (True, chunk_generation(), link_generation())
+PLAIN_STAMPS: Final = (True, plain_chunk_generation(), plain_link_generation())
+
+# Two files with a parse to ask for, and three with none: one of one chunk, one of no grammar, one blank.
+MIXED: Final = {
+    "/code.py": _big("codeword"),
+    "/notes.md": "# Title\n\nSee [the code](code.py) here.\n\n" * 60 + "noteword\n",
+    "/small.py": "smallword = 1\n",
+    "/words.txt": "textword\n" * 400,
+    "/blank.md": "\n",
+}
+# The statements of a rebuild that finds nothing to do, the read of the mark left out.
+STEADY_STATEMENTS: Final = 39
+
+PARSED: Final = {"/code.py", "/notes.md"}
+
+
+def _no_worker(patch: pytest.MonkeyPatch) -> None:
+    """The system refuses every process from here on."""
+
+    def refused(*_args: Any, **_options: Any) -> Any:
+        raise OSError(errno.EAGAIN, "no more processes")
+
+    patch.setattr(subprocess, "Popen", refused)
+
+
+async def _split_by(storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch, verb: str = "rebuild") -> set[str]:
+    """The files that *verb* split, by path."""
+    split: list[str] = []
+    adopt = indexing.ChunkCursor.adopt
+
+    def counted(self: indexing.ChunkCursor) -> None:
+        split.extend(self.next_resplit)
+        adopt(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(indexing.ChunkCursor, "adopt", counted)
+        result = await getattr(storage, verb)()
+    assert result.success is True, result.errors
+    entry = storage._host.tables.entry
+    async with storage._host.engine.connect() as conn:
+        return set((await conn.execute(select(entry.c.path).where(entry.c.entry_id.in_(split)))).scalars())
+
+
+async def _unsettled(storage: DatabaseStorage) -> tuple[int, int]:
+    """How many files the scan side holds, and how many the index holds under no epoch."""
+    entry = storage._host.tables.entry
+    files = select(func.count()).where(entry.c.kind == "file", entry.c.indexable)
+    async with storage._host.engine.connect() as conn:
+        scanned = (await conn.execute(files.where(~entry.c.encoded))).scalar_one()
+        return scanned, (await conn.execute(files.where(entry.c.indexed_epoch.is_(None)))).scalar_one()
+
+
+async def _dead_chunks(storage: DatabaseStorage) -> tuple[int, int]:
+    """How many chunks the published index names, and how many of them no longer stand."""
+    tables = storage._host.tables
+    docs, live = tables.lex_docs, select(tables.chunks.c.id)
+    current = select(tables.index_state.c.current_gram_epoch).scalar_subquery()
+    named = select(func.count()).select_from(docs).where(docs.c.epoch == current)
+    async with storage._host.engine.connect() as conn:
+        return (await conn.execute(named)).scalar_one(), (
+            await conn.execute(named.where(docs.c.chunk_id.not_in(live)))
+        ).scalar_one()
+
+
+async def test_a_pass_with_no_worker_splits_plainly_and_says_so(tmp_path, monkeypatch, pools, caplog) -> None:
+    storage = await _store(tmp_path, MIXED)
+    with monkeypatch.context() as patch:
+        _no_worker(patch)
+        first = await storage.rebuild()
+        await _write(storage, {"/more.py": _big("moreword")})
+        second = await storage.refresh()
+    assert first.success is True and second.success is True, (first.errors, second.errors)
+    for path in PARSED:
+        stored = [(text, start, end) for start, end, text in await _pieces(storage, path)]
+        assert stored == split_with_line_ranges(MIXED[path]), path
+    assert await _edges(storage) == set()
+    expected = {
+        path: PLAIN_STAMPS if path in {*PARSED, "/more.py"} else ORDINARY_STAMPS for path in (*MIXED, "/more.py")
+    }
+    assert await _stamps(storage) == expected
+    for word, path in {"codeword": "/code.py", "noteword": "/notes.md", "moreword": "/more.py"}.items():
+        assert await _found(storage, word) == ([path], [path])
+    reason = pools[0].refusal
+    for result, unparsed in ((first, 2), (second, 1)):
+        [record] = _grammar_records(result)
+        assert (record.kind, record.severity) == (ErrorKind.unavailable, Severity.warning)
+        assert record.data == {"leg": "grammar", "unparsed": unparsed, "reason": reason}
+        assert reason in record.message
+    assert reason and "/" not in reason
+    warnings = [logged for logged in caplog.records if "grammar worker" in logged.getMessage()]
+    assert [(logged.name, logged.levelname) for logged in warnings] == [
+        ("vfs.storage.backends.database.engine", "WARNING")
+    ]
+    assert reason in warnings[0].getMessage() and "rebuild" in warnings[0].getMessage()
+
+
+async def test_an_able_host_repairs_plain_chunks_once(tmp_path, monkeypatch, pools) -> None:
+    """Guards a repair no index is built for, which leaves the index naming rows that are gone."""
+    storage = await _store(tmp_path, MIXED)
+    with monkeypatch.context() as patch:
+        _no_worker(patch)
+        assert await _split_by(storage, monkeypatch) == set(MIXED)
+        assert await _split_by(storage, monkeypatch) == set()
+    before: list[tuple[int, int]] = []
+
+    async def observe() -> None:
+        before.append(await _unsettled(storage))
+        assert await _found(storage, "codeword") == (["/code.py"], ["/code.py"])
+
+    with installed("rebuild:before-publish", observe):
+        assert await _split_by(storage, monkeypatch) == PARSED
+    assert before == [(0, len(PARSED))]
+    assert await _unsettled(storage) == (0, 0)
+    named, dead = await _dead_chunks(storage)
+    assert named and dead == 0
+    assert set((await _stamps(storage)).values()) == {ORDINARY_STAMPS}
+    assert await _edges(storage) == {("/notes.md", "/code.py", 60.0)}
+    assert await _split_by(storage, monkeypatch) == set()
+    with monkeypatch.context() as patch:
+        _no_worker(patch)
+        assert await _split_by(storage, monkeypatch) == set()
+
+
+async def test_a_repair_that_dies_before_its_publish_is_finished_by_the_next(tmp_path, monkeypatch, pools) -> None:
+    storage = await _store(tmp_path, MIXED)
+    with monkeypatch.context() as patch:
+        _no_worker(patch)
+        assert (await storage.rebuild()).success is True
+
+    async def dies() -> None:
+        raise RuntimeError("the host went away")
+
+    with installed("rebuild:before-publish", dies), pytest.raises(RuntimeError, match="went away"):
+        await storage.rebuild()
+    assert await _unsettled(storage) == (0, len(PARSED))
+    assert await _split_by(storage, monkeypatch) == set()
+    assert await _unsettled(storage) == (0, 0)
+    named, dead = await _dead_chunks(storage)
+    assert named and dead == 0
+    assert await _found(storage, "codeword") == (["/code.py"], ["/code.py"])
+
+
+@pytest.mark.parametrize("able", [True, False])
+async def test_a_file_that_waits_again_is_read_by_its_plain_stamp(tmp_path, monkeypatch, pools, able: bool) -> None:
+    """A row put back to wait, its text unchanged: an able host parses it, and a host with no worker leaves it plain.
+
+    A refresh looks for no stale stamp in the store, so its slice alone meets the plain one.
+    """
+    storage = await _store(tmp_path, MIXED)
+    entry = storage._host.tables.entry
+    with monkeypatch.context() as patch:
+        _no_worker(patch)
+        assert (await storage.rebuild()).success is True
+    waits = update(entry).where(entry.c.path.in_(PARSED)).values(chunked=False, encoded=False, indexable=False)
+    async with storage._host.engine.begin() as conn:
+        await conn.execute(waits)
+    with monkeypatch.context() as patch:
+        if not able:
+            _no_worker(patch)
+        split = await _split_by(storage, monkeypatch, "refresh")
+    stamps = await _stamps(storage)
+    assert split == (PARSED if able else set())
+    assert {stamps[path] for path in PARSED} == {ORDINARY_STAMPS if able else PLAIN_STAMPS}
+    assert stamps["/small.py"] == ORDINARY_STAMPS
+
+
+async def test_references_left_unread_keep_an_entry_plain(tmp_path, monkeypatch, pools) -> None:
+    """Guards a short Markdown file whose chunks need no parse, stamped as if its references had been read."""
+    storage = await _store(tmp_path, {"/code.py": "x = 1\n", "/short.md": "[code](code.py)\n"})
+    entry = storage._host.tables.entry
+    with monkeypatch.context() as patch:
+        _no_worker(patch)
+        assert (await storage.rebuild()).success is True
+        assert (await _stamps(storage))["/short.md"] == PLAIN_STAMPS
+        due = update(entry).where(entry.c.path == "/short.md").values(chunk_generation=None)
+        async with storage._host.engine.begin() as conn:
+            await conn.execute(due)
+        assert await _split_by(storage, monkeypatch) == {"/short.md"}
+        assert (await _stamps(storage))["/short.md"] == PLAIN_STAMPS
+    assert (await storage.rebuild()).success is True
+    assert await _edges(storage) == {("/short.md", "/code.py", 1.0)}
+
+
+async def test_a_steady_rebuild_does_not_ask_for_a_worker(tmp_path, pools) -> None:
+    """It starts no process, and sends the statements it sent before plain stamps existed and one read of the mark."""
+    storage = await _store(tmp_path, MIXED)
+    assert (await storage.rebuild()).success is True
+    statements = recorded(storage)
+    assert (await storage.rebuild()).success is True
+    sent = statements.verbs()
+    assert pools[1].counts.started == 0
+    marks = [sql for sql in statements if "indexed_epoch IS NULL" in sql]
+    assert len(marks) == 1 and len(sent) == STEADY_STATEMENTS + 1
+
+
+# ---------------------------------------------------------------------------
 # The generation
 # ---------------------------------------------------------------------------
 
@@ -391,7 +593,8 @@ async def test_a_file_of_generation_2_is_split_again_and_holds_all_its_text(tmp_
             rows = [row for row in work.chunk_rows if owner[row["entry_id"]] != "/t.yaml"]
             digest = Entry(path=Path("/x"), content="{{").content_hash
             stub = {**first, "line_start": 1, "line_end": 1, "content": "{{", "content_hash": digest}
-            return work._replace(chunk_rows=[*rows, stub])
+            work.chunk_rows = [*rows, stub]
+            return work
 
         patch.setattr(indexing, "_assess_and_split", as_shipped)
         assert (await storage.rebuild()).success is True

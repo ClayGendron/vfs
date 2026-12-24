@@ -27,7 +27,7 @@ from vfs.storage.backends.database.edges import insert_arbitrated
 from vfs.storage.backends.database.membership import membership
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
     from typing import Any
 
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -59,9 +59,10 @@ class LinkOutcome(NamedTuple):
 # ---------------------------------------------------------------------------
 
 
-def needs_links(row: Any, generation: str) -> bool:
+def needs_links(row: Any, current: Collection[str]) -> bool:
     """Whether *row* is a markdown body whose references its stamp pair does not already cover.
 
+    *current* holds the generations the running pass reads as its own.
     Every such row becomes a :class:`LinkWork`, references or none: a
     document whose links were all removed must still have its old out-edges
     deleted.
@@ -69,7 +70,7 @@ def needs_links(row: Any, generation: str) -> bool:
     if row.ext not in MARKDOWN_EXTENSIONS or row.content is None:
         return False
     same = row.content_hash is not None and row.content_hash == row.link_source_hash
-    return not (same and row.link_generation == generation)
+    return not (same and row.link_generation in current)
 
 
 # ---------------------------------------------------------------------------

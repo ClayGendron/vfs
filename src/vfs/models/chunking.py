@@ -211,6 +211,16 @@ def chunk_generation() -> str:
     return f"rust:{CHUNK_GENERATION}"
 
 
+def plain_chunk_generation() -> str:
+    """The stamp of chunks cut by the plain splitter where the host could start no worker to parse for them.
+
+    A host that can start one reads it as stale, and a host that cannot
+    reads it as current. So the file is split again by the first rebuild
+    that can parse it, and never undone by one that cannot.
+    """
+    return f"{chunk_generation()}:plain"
+
+
 # ---------------------------------------------------------------------------
 # Grammar resolution
 # ---------------------------------------------------------------------------
@@ -597,6 +607,7 @@ __all__ = [
     "SplitPlan",
     "chunk_generation",
     "grammar_for_extension",
+    "plain_chunk_generation",
     "plan_code",
     "plan_notebook",
     "plan_plain",
