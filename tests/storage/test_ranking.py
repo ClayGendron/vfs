@@ -3,6 +3,8 @@ its definition, the one-leg identity, determinism, value identity, and the refus
 
 from __future__ import annotations
 
+import math
+import random
 from typing import Any, cast
 
 import pytest
@@ -23,6 +25,7 @@ from vfs.storage.ranking import (
     Saturation,
     Sigmoid,
     Signal,
+    chunks_within,
     min_max,
     unit_cosine,
 )
@@ -95,20 +98,62 @@ class TestRRF:
 class TestRanker:
     def test_defaults_identity_and_repr(self) -> None:
         ranker = Ranker()
-        assert ranker.fusion == Convex() and ranker.aggregate == MaxP(3)
+        assert ranker.fusion == Convex() and ranker.aggregate == MaxP(None)
         assert ranker == Ranker(fusion=Convex(), aggregate=MaxP()) and hash(ranker) == hash(Ranker())
         assert Ranker(fusion=RRF()) != ranker
-        assert repr(MaxP()) == "MaxP(chunks_per_entry=3)"
+        assert repr(MaxP()) == "MaxP(chunks_per_entry=None)"
         expected = (
-            "Ranker(signals=(), fusion=Convex({'vector': 0.5, 'lexical': 0.5}), aggregate=MaxP(chunks_per_entry=3))"
+            "Ranker(signals=(), fusion=Convex({'vector': 0.5, 'lexical': 0.5}), aggregate=MaxP(chunks_per_entry=None))"
         )
         assert repr(ranker) == expected
+
+    def test_maxp_refuses_a_cap_below_one_and_takes_none_for_no_cap(self) -> None:
+        for refused in (0, -1):
+            with pytest.raises(ValueError, match="at least 1"):
+                MaxP(refused)
+        assert MaxP(None) == MaxP() and MaxP().chunks_per_entry is None
+        assert MaxP(2) != MaxP(3) and MaxP(2) != MaxP() and hash(MaxP(2)) == hash(MaxP(2))
 
     def test_signals_are_part_of_identity_and_names_are_unique(self) -> None:
         one = Ranker(signals=(Signal("centrality"),))
         assert one != Ranker() and one == Ranker(signals=(Signal("centrality"),)) and hash(one) == hash(one)
         with pytest.raises(ValueError, match="repeat"):
             Ranker(signals=(Signal("centrality"), Signal("centrality", weight=0.3)))
+
+
+class TestChunksWithin:
+    def test_every_file_keeps_its_best_when_the_total_is_smaller_than_the_files(self) -> None:
+        """Guards: a file left with no chunk because the total ran out before it."""
+        scores = [[0.9, 0.8], [0.5], [], [0.0, 0.0]]
+        assert chunks_within(scores, 2) == chunks_within(scores, 3) == chunks_within(scores, 0) == [1, 1, 0, 1]
+
+    def test_the_rest_of_the_total_goes_to_the_highest_scores_of_the_whole_answer(self) -> None:
+        """Guards: the total spent from the first file down, or shared evenly, in place of by score."""
+        draw = random.Random(7)
+        for _ in range(200):
+            scores = [
+                sorted((draw.random() for _ in range(draw.randrange(1, 12))), reverse=True)
+                for _ in range(draw.randrange(1, 9))
+            ]
+            total = draw.randrange(len(scores), 60)
+            kept = chunks_within(scores, total)
+            assert sum(kept) == min(total, sum(map(len, scores))) and min(kept) >= 1
+            lowest_kept = min((score for held, n in zip(scores, kept, strict=True) for score in held[1:n]), default=1.0)
+            assert all(score <= lowest_kept for held, n in zip(scores, kept, strict=True) for score in held[n:])
+
+    def test_equal_scores_go_to_the_higher_file_then_the_earlier_chunk(self) -> None:
+        """Guards: ties settled by any other order, so one answer could be cut two ways."""
+        level = [[0.5, 0.5, 0.5], [0.5, 0.5, 0.5]]
+        assert [chunks_within(level, total) for total in (2, 3, 4, 5)] == [[1, 1], [2, 1], [3, 1], [3, 2]]
+
+    def test_a_total_that_holds_everything_keeps_everything(self) -> None:
+        assert chunks_within([[0.9, 0.1], [], [0.4]], 3) == [2, 0, 1]
+        assert chunks_within([], 6) == []
+
+    def test_a_score_that_is_not_a_number_is_kept_last(self) -> None:
+        """Guards: a not-a-number compared as a number, which leaves the sort in no order."""
+        scores = [[0.9, math.nan, math.nan], [0.8, -math.inf]]
+        assert [chunks_within(scores, total) for total in (3, 4)] == [[1, 2], [2, 2]]
 
 
 class TestSignal:
@@ -160,8 +205,3 @@ class TestSignal:
         with pytest.raises(ValueError, match="pivot"):
             Sigmoid(exponent=0.0)
         assert Linear().apply(0.25) == 0.25
-
-    def test_maxp_refuses_zero_chunks(self) -> None:
-        with pytest.raises(ValueError, match="at least 1"):
-            MaxP(0)
-        assert MaxP(2) != MaxP(3) and hash(MaxP(2)) == hash(MaxP(2))

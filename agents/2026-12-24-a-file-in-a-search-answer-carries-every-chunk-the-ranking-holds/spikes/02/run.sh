@@ -1,0 +1,1 @@
+cd /home/user/vfs && PYTHONPATH=/tmp/claude-0/s/006390282487/scratchpad/chunks timeout ${T:-300} uv run --no-sync python /tmp/claude-0/s/006390282487/scratchpad/chunks/$1 2>&1 | grep -v UV_NATIVE | tee /tmp/claude-0/s/006390282487/scratchpad/chunks/${1%.py}.out

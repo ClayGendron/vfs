@@ -261,6 +261,8 @@ class FittedAnswer(NamedTuple):
     """Whether the body was cut by the text budget or the incremental *accept* predicate."""
     hint: str | None
     """The narrowing hint for the verb, or ``None`` when the verb has none."""
+    drawn: int = 0
+    """The length of the whole text before any cut, errors and note included: what the budget was held against."""
 
 
 class FileKeys(NamedTuple):
@@ -645,10 +647,12 @@ class _WireFitter:
 
     def _whole_answer(self) -> FittedAnswer:
         prim, sec = _all_block_indices(self._body.blocks)
-        return FittedAnswer(self._whole, prim, sec, self._next_after, False, self._hint)
+        return FittedAnswer(self._whole, prim, sec, self._next_after, False, self._hint, len(self._whole))
 
     def _cut_answer(self, text: str, cut: Cut, out_next: str | None) -> FittedAnswer:
-        return FittedAnswer(text, cut.kept_indices, cut.kept_secondary_indices, out_next, True, self._hint)
+        return FittedAnswer(
+            text, cut.kept_indices, cut.kept_secondary_indices, out_next, True, self._hint, len(self._whole)
+        )
 
     def _reservation(self) -> int:
         widths = [len(part) for part in (self._note, self._errors) if part]
@@ -740,7 +744,8 @@ class _WireFitter:
             floor_overhead = min(len(whole_head), len(cut_head)) + 2
             if len(self._errors) + floor_overhead > self._budget:
                 if self._budget <= floor_overhead:
-                    return FittedAnswer(self._clip_errors(self._errors, self._budget), (), (), None, True, self._hint)
+                    clipped = self._clip_errors(self._errors, self._budget)
+                    return FittedAnswer(clipped, (), (), None, True, self._hint, len(self._whole))
                 self._errors = self._clip_errors(self._errors, self._budget - floor_overhead)
                 self._whole = _joined(self._drawn, self._all_fallback, self._note, self._more, self._errors)
 
@@ -1061,7 +1066,7 @@ def _format_field(name: str, value: Any) -> str:
 
 
 _RIGHT_ALIGN_FIELDS: frozenset[str] = frozenset(
-    {"size_bytes", "score", "count", "rank", "depth", "version"},
+    {"size_bytes", "score", "count", "rank", "depth", "version", "region_count"},
 )
 """Projection fields that render right-aligned in Markdown tables — numeric values."""
 
@@ -1344,6 +1349,11 @@ _SEARCH_LINE_LEVEL_FIELDS: frozenset[str] = frozenset({"path", "rank", "score", 
 """Fields search prints as ranked lines; anything else switches to the table."""
 
 
+def draws_search_lines(projection: tuple[str, ...]) -> bool:
+    """Whether ``search`` prints *projection*, already resolved, as ranked lines and not as the table."""
+    return set(projection).issubset(_SEARCH_LINE_LEVEL_FIELDS)
+
+
 def _render_search(result: Rows[SearchHit], projection: tuple[str, ...]) -> Body:
     """Rank-ordered output — a ranked list never renders path-sorted.
 
@@ -1351,7 +1361,8 @@ def _render_search(result: Rows[SearchHit], projection: tuple[str, ...]) -> Body
     ``regions``) each entry prints in rank order: a header line, the path
     then ``#N`` when ``rank`` is projected then ``score=0.8731`` when the
     scaled score is projected, as ``path  #1  score=0.8731``,
-    then per region a ``path:start-end`` locator and the preview as
+    then ``regions=5/12`` when the hit carries 5 of the 12 regions that
+    were ranked, then per region a ``path:start-end`` locator and the preview as
     quoted lines (``> …``) — quoted, never fenced, so the bold markers
     style. A region without a preview but with text shows the head of
     that text; one with neither shows the locator alone.
@@ -1360,7 +1371,7 @@ def _render_search(result: Rows[SearchHit], projection: tuple[str, ...]) -> Body
     Markdown table, still in rank order, with ``regions`` as ``start-end``
     spans. The lines of one hit are one block.
     """
-    if not set(projection).issubset(_SEARCH_LINE_LEVEL_FIELDS):
+    if not draws_search_lines(projection):
         return _render_rows(result.rows, projection, ranked=True)
     include_rank = "rank" in projection
     include_score = "score" in projection
@@ -1370,6 +1381,8 @@ def _render_search(result: Rows[SearchHit], projection: tuple[str, ...]) -> Body
         header = f"{o.path}  #{orig_idx + 1}" if include_rank else str(o.path)
         if include_score:
             header = f"{header}  score={_format_field('score', o.score)}"
+        if include_regions and o.region_count is not None and o.region_count > len(o.regions):
+            header = f"{header}  regions={len(o.regions)}/{o.region_count}"
         lines_out = [header]
         for region in o.regions if include_regions else ():
             lines_out.append(f"{o.path}:{region.start}-{region.end}")

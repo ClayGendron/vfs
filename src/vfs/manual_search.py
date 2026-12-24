@@ -78,7 +78,7 @@ _FUSION: Final = Convex()
 _log: Final = logging.getLogger(__name__)
 _INPUT_REFUSAL_STATUSES: Final = frozenset({400, 413, 422})
 _META_FIELDS: Final[frozenset[str]] = frozenset({"source", "mime_type", "size_bytes", "executable"})
-_HIT_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind", "score", "regions"})
+_HIT_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind", "score", "regions", "region_count"})
 
 
 class ManualFacts(NamedTuple):
@@ -272,9 +272,8 @@ def manual_hit(
     }
     chosen = available if columns is None else {name: value for name, value in available.items() if name in columns}
     populated = _HIT_FIELDS | frozenset(chosen)
-    return SearchHit.model_validate(
-        {"path": path, "kind": "file", **chosen, "score": score, "regions": (region,), "populated": populated}
-    )
+    ranked = {"score": score, "regions": (region,), "region_count": 1}
+    return SearchHit.model_validate({"path": path, "kind": "file", **chosen, **ranked, "populated": populated})
 
 
 # ---------------------------------------------------------------------------

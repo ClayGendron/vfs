@@ -23,6 +23,7 @@ from sqlalchemy import event, func, select, true
 from sqlalchemy.dialects import sqlite
 
 from tests.support.database_helpers import AllowListSpy, _url, purge, writer_engine
+from tests.support.lantern_files import lantern_body, one_large_file
 from tests.support.oracles.lexical import pure_overlay_postings, pure_score_blocks
 from tests.support.oracles.postings import decode_postings, decode_varints
 from tests.support.oracles.words import pure_overlay_words
@@ -66,6 +67,7 @@ from vfs.storage.backends.database.rights import (
 from vfs.storage.backends.database.seams import installed
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.grants import GrantRow
+from vfs.storage.ranking import MaxP, Ranker, chunks_within
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Generator, Sequence
@@ -126,6 +128,17 @@ async def _indexed(tmp_path: Any, files: dict[str, str] | None = None, **kwargs:
     storage = await _fresh(tmp_path, files, **kwargs)
     assert (await storage.rebuild()).success is True
     return storage
+
+
+def _graded() -> dict[str, str]:
+    """Four long files whose chunks hold the query's two words more or less often, so their scores spread."""
+    return {
+        f"/g{seed}.md": "".join(
+            f"{part}{'harbour ' * ((seed + at) % 5)}\n\n"
+            for at, part in enumerate(lantern_body(24_000, seed=seed, width=1_900).split("\n\n"))
+        )
+        for seed in range(1, 5)
+    }
 
 
 def _paths(result: Rows[Any]) -> list[str]:
@@ -333,11 +346,12 @@ class TestRanking:
         [row] = (await storage.search(query="lantern", limit=1)).rows
         assert str(row.path) == "/doc/big.md"
         regions = row.regions
-        assert len(regions) == search_module.TOP_CHUNKS
+        assert len(regions) == 5  # every chunk of the body, under the six that one file asked for allows
         bounds = [(region.start, region.end) for region in regions]
-        assert len(set(bounds)) == len(bounds) and bounds == sorted(bounds)
+        assert len(set(bounds)) == len(bounds)
         assert regions[0].score == row.score == 1.0
-        assert all(0.0 < region.score <= 1.0 for region in regions)
+        # A chunk that scores no higher than the lowest file of the ranking shows 0.
+        assert all(0.0 <= region.score <= 1.0 for region in regions)
         await storage.close()
 
     async def test_the_limit_counts_entries_and_ties_break_by_path(self, tmp_path: Any) -> None:
@@ -351,7 +365,7 @@ class TestRanking:
     async def test_columns_narrow_the_mask_and_identity_stays(self, tmp_path: Any) -> None:
         storage = await _indexed(tmp_path)
         [row] = (await storage.search(query="dispatches", limit=1, columns=frozenset({"path"}))).rows
-        assert row.populated == {"path", "kind", "version", "vid", "score", "regions"}
+        assert row.populated == {"path", "kind", "version", "vid", "score", "regions", "region_count"}
         assert row.size_bytes is None
         await storage.close()
 
@@ -664,6 +678,95 @@ class TestProbes:
         assert sum(binds) == 96 * 2 * 42 and all(count <= budget for count in binds), (budget, binds)
 
 
+class TestTheTotal:
+    async def test_a_file_with_five_strong_chunks_carries_five(self, tmp_path: Any) -> None:
+        """Guards: a number of chunks set for each file, which drops a chunk that outranks one kept elsewhere."""
+        storage = await _indexed(tmp_path, {"/five.md": lantern_body(10_500), "/one.md": "a lantern\n"})
+        by_path = {str(row.path): row.regions for row in (await storage.search(query="lantern")).rows}
+        assert {path: len(regions) for path, regions in by_path.items()} == {"/five.md": 5, "/one.md": 1}
+        await storage.close()
+
+    async def test_a_declared_cap_is_the_only_cut_for_each_file(self, tmp_path: Any) -> None:
+        """Guards: the lexical leg cutting to a number of its own before the mount's setting is read."""
+        storage = await _indexed(
+            tmp_path, {"/long.md": lantern_body(16_500)}, ranker=Ranker(aggregate=MaxP(chunks_per_entry=5))
+        )
+        [row] = (await storage.search(query="lantern")).rows
+        assert len(row.regions) == 5
+        await storage.close()
+
+    async def test_one_large_file_that_holds_every_top_chunk_leaves_each_other_file_its_best(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: the texts of every ranked chunk read before the cut, or a small file left with no region."""
+        storage = await _indexed(tmp_path, one_large_file())
+        asked: list[int] = []
+        real = search_module._chunk_texts
+
+        async def counted(session: Any, tables: Any, chunk_ids: Any, profile: Any, budget: int) -> Any:
+            asked.append(len(chunk_ids))
+            return await real(session, tables, chunk_ids, profile, budget)
+
+        monkeypatch.setattr(search_module, "_chunk_texts", counted)
+        found = await storage.search(query="lantern", limit=10)
+        held = {str(row.path): len(row.regions) for row in found.rows}
+        assert len(held) == 10 and held.pop("/big.md") == 51 and set(held.values()) == {1}
+        assert asked == [60]
+        await storage.close()
+
+    async def test_the_kept_regions_are_the_best_of_the_same_search_with_no_binding_total(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: the cut made on scores that are not the ones the regions show."""
+        storage = await _indexed(tmp_path, _graded(), embedder=HashEmbeddingProvider(32))
+        cut = await storage.search(query="lantern harbour", limit=4)
+        monkeypatch.setattr(search_module, "CHUNK_FACTOR", 10_000)
+        whole = await storage.search(query="lantern harbour", limit=4)
+        kept = chunks_within([[region.score for region in row.regions] for row in whole.rows], 24)
+        assert sum(kept) == 24 < sum(len(row.regions) for row in whole.rows)
+        assert [row.regions for row in cut.rows] == [
+            row.regions[:count] for row, count in zip(whole.rows, kept, strict=True)
+        ]
+        await storage.close()
+
+    async def test_region_count_is_the_chunks_ranked_before_any_cut(self, tmp_path: Any) -> None:
+        """Guards: the count taken after the total's cut, or after the mount's own setting."""
+        files = {"/long.md": lantern_body(24_500), "/one.md": "a lantern\n"}
+        storage = await _indexed(tmp_path, files)
+        rows = (await storage.search(query="lantern", limit=2)).rows
+        assert {str(row.path): (len(row.regions), row.region_count) for row in rows} == {
+            "/long.md": (11, 12),
+            "/one.md": (1, 1),
+        }
+        assert all("region_count" in row.populated for row in rows)
+        storage.ranker = Ranker(aggregate=MaxP(chunks_per_entry=2))
+        [long] = [row for row in (await storage.search(query="lantern")).rows if str(row.path) == "/long.md"]
+        assert (len(long.regions), long.region_count) == (2, 12)
+        await storage.close()
+
+    async def test_an_entry_answered_whole_counts_one_region(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: a whole document shown as one region of the many chunks it no longer has."""
+        storage = await _indexed(tmp_path, {"/long.md": lantern_body(24_500)})
+        _text_reads(monkeypatch, lose="first")
+        [row] = (await storage.search(query="lantern")).rows
+        assert row.regions[0].content is None and (len(row.regions), row.region_count) == (1, 1)
+        await storage.close()
+
+    async def test_the_order_and_scores_of_files_do_not_depend_on_the_total(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        storage = await _indexed(tmp_path, _graded())
+        answers = []
+        for factor in (1, 6, 10_000):
+            monkeypatch.setattr(search_module, "CHUNK_FACTOR", factor)
+            answers.append(await storage.search(query="lantern harbour", limit=4))
+        assert _ranked(answers[0]) == _ranked(answers[1]) == _ranked(answers[2])
+        assert [sum(len(row.regions) for row in answer.rows) for answer in answers[:2]] == [4, 24]
+        await storage.close()
+
+
 class TestOverlay:
     async def test_a_never_indexed_store_serves_from_live_text(self, tmp_path: Any) -> None:
         storage = await _fresh(tmp_path)
@@ -671,8 +774,8 @@ class TestOverlay:
         assert result.success is True, result.errors
         assert _paths(result)[0] == "/notes.txt"
         [region] = result.rows[0].regions
-        assert (region.start, region.end, region.content) == (1, 1, None)
-        # The overlay's preview is cut from the live body, read once more for the entries that answer — no chunk row.
+        # The region is the live body's one chunk: the body is read once more for the entries that answer.
+        assert (region.start, region.end, region.content) == (1, 1, CORPUS["/notes.txt"])
         assert region.preview == "A stream of **tokens**, **tokens**, **tokens**."
         assert (region.preview_start, region.preview_end) == (1, 1)
         assert result.lexical_stats is not None and result.lexical_stats["n_docs"] == 0
@@ -1050,12 +1153,12 @@ class TestOverlay:
         blocks, idfs, avg_dl = search_module._overlay_blocks(nothing, ["beta"], stats)
         assert blocks == [] and avg_dl == 0.0 and len(idfs) == 1
 
-    async def test_an_overlay_hit_spans_its_whole_body_and_previews_the_best_window(self, tmp_path: Any) -> None:
+    async def test_an_overlay_hit_of_one_chunk_carries_it_and_previews_the_best_window(self, tmp_path: Any) -> None:
         body = "".join(f"line {i} of prose\n" for i in range(1, 9)) + "the lantern line\nlast line\n"
         storage = await _fresh(tmp_path, {"/fresh.md": body})
         [row] = (await storage.search(query="lantern")).rows
         [region] = row.regions
-        assert (region.start, region.end, region.content) == (1, 10, None)
+        assert (region.start, region.end, region.content) == (1, 10, body)
         assert region.preview is not None and region.preview.endswith("line 8 of prose\nthe **lantern** line")
         assert (region.preview_start, region.preview_end) == (6, 9)  # the earliest window holding the hit
         await storage.close()
@@ -1609,7 +1712,7 @@ class TestVanishedChunks:
         storage = await _indexed(tmp_path, {"/doc/big.md": "".join(sections), "/doc/small.md": "no lantern here\n"})
         [settled] = (await storage.search(query="lantern", limit=1)).rows
         chunks = settled.regions
-        assert len(chunks) == search_module.TOP_CHUNKS and chunks[-1].score != chunks[0].score == settled.score
+        assert len(chunks) == 5 and chunks[-1].score != chunks[0].score == settled.score
         reads = _text_reads(monkeypatch, lose="first")
         [row] = (await storage.search(query="lantern", limit=1)).rows
         assert (str(row.path), row.score) == ("/doc/big.md", settled.score)
