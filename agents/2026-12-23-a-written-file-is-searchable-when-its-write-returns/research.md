@@ -1,22 +1,26 @@
-# A write stores its chunks, its vectors and one row of search material, and the file is searchable when the write returns
+# A write stores its chunks and one row of search material and returns in tens of milliseconds, and its vectors follow in about a third of a second
 
-The synthesis of eight studies run on 2026-12-23 against `dev` at `87160619`, on SQLite 3.55 and Postgres 19 with pgvector. It answers [the brief](brief.md). Each study is under `studies/`, and its scripts and raw results are under `spikes/`. Nothing under `src/`, `tests/` or `crates/` was changed. No spec for the feature is written, and nothing is built.
+The synthesis of eleven studies in two rounds, run on 2026-12-23 and 2026-12-24 against `dev` at `87160619` and later `ca00b3a6`, on SQLite 3.55 and Postgres 19 with pgvector. It answers [the brief](brief.md). Each study is under `studies/`, and its scripts and raw results are under `spikes/`. Nothing under `src/`, `tests/` or `crates/` was changed in this checkout: study 10 built its slice in a worktree that is removed, and left a patch. No spec for the feature is written, and nothing is built.
+
+The second round changed three things in this memo: the signature's format (study 09), what is known of the signature on the real path (study 10), and where embedding and rendering run (study 11). Sections 5.1, 5.3, 6 and 11 carry the changes. A figure from the first round that the second replaced is gone from the text.
 
 READ means read in the tree or in a reference clone. EXECUTED means a script ran and the claim reports its output; the study is named in brackets. INFERRED means reasoned from those. Seconds were taken on a shared four-core machine with the Postgres data directory in memory, so counts, rows and bytes are firm and seconds are indicative.
 
 ## 1. The answer
 
-1. **The request can be met, and with less machinery than it proposed.** A file can be found by `grep`, by ranked words and by meaning when its write returns. The database cost of that is about one millisecond and four rows for a median file. The wait a caller feels is the embedding provider's round trip, about 0.2 s, and it is capped by a deadline.
+1. **The request can be met, and with less machinery than it proposed.** A file is found by `grep` and by ranked words when its write returns, and by meaning about a third of a second later. On the real path a 4 KB write goes from 14 to 19 ms to 17 to 23 ms, and a 100 KB write to 53 to 65 ms (EXECUTED, study 11). No write waits for an embedding provider or a renderer.
 2. **The widest gap today is the vector leg, not the text indexes.** `grep` and the word ranking already find a new file at once, by reading its body at query time. The vector leg never finds a new or edited file until a pass runs, and that missing leg drags the fused rank from 1st to between 110th and 404th, with no warning (EXECUTED, study 02).
-3. **Store little, and store it once per file.** One row a pending file holds a trigram signature for `grep` and the file's words with per-chunk counts for ranking. Chunk rows and vectors are written with the file. One row per trigram or per word, the shape the request sketched, is rejected on measured cost.
+3. **Store little, and store it once per file.** One row a pending file holds a trigram signature for `grep` and the file's words with per-chunk counts for ranking. Chunk rows are written with the file. One row per trigram or per word, the shape the request sketched, is rejected on measured cost.
 4. **Each stage is at least as accurate as the one before.** Shared share of a rebuild's top ten, at a quarter of the corpus fresh: 0.86 to 0.88 today, 0.98 to 0.99 with material stored on the write, the same after a refresh, 1.00 after a rebuild. Nearly all of the gain arrives at the write. A refresh mostly buys speed.
-5. **`grep` stays exact.** A signature only chooses which pending bodies to read. Every candidate is still matched against its live body. A missing or stale signature means the body is read.
-6. **An edit re-does only what it changed.** A chunk whose text hash the file already holds keeps its row and its vector. A 100 KB file sends 1 to 6 chunks to the embedder on an edit, not 60.
-7. **A batch of 1,000 files or 8 MiB publishes its own index segment in its own transaction.** It never enters the per-file tier. A fold of eight like-sized segments into one keeps about 16 segments live.
-8. **Refresh stays on the operator's schedule.** A late refresh makes searches slower in a straight line and loses nothing. The limit to document is about 2,250 pending files for 100 ms added to a search.
-9. **Two parts of the request do not hold.** A refresh gains almost nothing from reading stored trigrams and words back, so it keeps reading bodies. A full rebuild every one to four hours does not fit ten million files; it fits smaller mounts.
+5. **`grep` stays exact.** A signature only chooses which pending bodies to read. Every candidate is still matched against its live body. A missing or stale signature means the body is read. Built through the tree's own write path and `grep`, 1,200 random greps on the two engines gave the answers of `dev` with no difference, and a rare word over 10,000 pending files read 3 bodies in place of 10,000 (EXECUTED, study 10).
+6. **The signature is sized to its file.** 6 bits a distinct trigram, three hashes. A fixed 8,192 bits beats a fixed 4,096, and both lose to a scaled size (EXECUTED, study 09).
+7. **Vectors and renderings are brought by a verb, `settle`, that fills named files.** Whether vfs may call it by itself after each write is a choice against a standing ruling, and it is left open in section 12.
+8. **An edit re-does only what it changed.** A chunk whose text hash the file already holds keeps its row and its vector. A 100 KB file sends 1 to 6 chunks to the embedder on an edit, not 60.
+9. **A batch of 1,000 files or 8 MiB publishes its own index segment in its own transaction.** It never enters the per-file tier. A fold of eight like-sized segments into one keeps about 16 segments live.
+10. **Refresh stays on the operator's schedule.** A late refresh makes searches slower in a straight line and loses nothing. The limit to document is about 2,250 pending files for 100 ms added to a search.
+11. **Two parts of the request do not hold.** A refresh gains almost nothing from reading stored trigrams and words back, so it keeps reading bodies. A full rebuild every one to four hours does not fit ten million files; it fits smaller mounts.
 
-In one line: write the chunks, the vectors and one small row with the file; let refresh fold and rebuild compact; store nothing per posting.
+In one line: write the chunks and one small row with the file, bring the vectors just after it, let refresh fold and rebuild compact, and store nothing per posting.
 
 ## 2. Terms
 
@@ -42,6 +46,8 @@ Rulings given while the studies ran:
 - Batch segments are in the first version.
 - Refresh is started by the operator's schedule only. Nothing starts it early.
 - BM25 ranking from the write need not equal a rebuild's. Each stage must improve on the one before. `grep` must stay fully exact and scale. Vectors are flat and need no statistics. The simpler design is preferred where it performs.
+- A single interactive write returns within half a second, as its caller sees it. Embedding does not hold up the write path, and neither does rendering.
+- The signature's exact format is chosen by measurement, and the signature is run through the tree's own write path and `grep`.
 
 ## 4. What is true today
 
@@ -72,7 +78,23 @@ EXECUTED (study 03). "Loose rows" is the request's sketch.
 | A small compact segment per write | reuses the segment reader | a posting builder costs 14 to 25 ms and 64 MB to create, per write; the live segment count grows by one a write |
 | **A signature, one row a file** | 660 to 790 bytes; 10 ms at 2,500 files and 94 ms at 25,000 on Postgres; the same hits as the scan in all 570 comparisons; deleting 10,000 rows took 20 ms and blocked nobody | reads every pending row's bits on each call; a common literal still reads most bodies, as it does on the index side |
 
-The signature wins. It is also the least urgent piece, because `grep` is already right today.
+The signature wins. Study 10 then built it through the real path, and it is the one piece that can land alone.
+
+**The signature's format.** EXECUTED (study 09): real files from ten source trees, a fifth of them prose, and grep patterns in classes (identifiers, words, three- and four-character patterns, phrases, alternations, patterns that match nothing). One `grep` over 2,500 pending files on Postgres. The first figure is firm; the milliseconds are indicative.
+
+| Format | Signatures and wrongly read bodies | The pattern mix | An identifier |
+|---|---|---|---|
+| no signature | 39.5 MB, every body | 103 ms | 95 ms |
+| fixed 4,096 bits, one hash | 9.3 MB | 47 ms | 32 ms |
+| fixed 8,192 bits, one hash | 6.8 MB | 38 ms | 19 ms |
+| the first round: one hash, 2.5 bits a trigram, a power of two | 3.5 MB | 31 ms | 10 ms |
+| **three hashes, 6 bits a trigram, sized to the file** | **3.2 MB** | **28 ms** | **9 ms** |
+
+- **A fixed size loses whichever size it is.** A small file wastes it and a large file fills it, and the large file is the costly one to read by mistake.
+- **One hash at 2.5 bits lets through about six times the wrong bodies** of three hashes at 6 bits, which stores about 65% more: about 850 bytes for a median file and 1,150 for the mean.
+- **Once the size is scaled the rest is close.** 4, 6 and 8 bits a trigram are within about 3 ms at 2,500 files. Blocked and static filters did not win.
+- **Storage decides more than format on Postgres.** Under the default column storage 17% of signatures leave the row, and one `grep` over 10,000 files touches 29,295 pages in place of 2,720. The column is `STORAGE MAIN`. `PLAIN` makes a write with a very large signature fail.
+- Over 2.2 billion checks of a format, a pattern and a file, no file the matcher found was refused.
 
 ### 5.2 Words, for ranking
 
@@ -94,16 +116,22 @@ EXECUTED (studies 04 and 08). All stored shapes score chunks under the base's st
 
 ### 5.3 Vectors
 
-EXECUTED (study 06). A vector is searchable when its chunk row commits, on both engines. The only question is who waits for the provider.
+A vector is searchable when its chunk row commits, on both engines. The question is who waits for the provider. The first round placed embedding after the commit and before the return, under 2 s. The ruling of half a second withdrew that. EXECUTED (study 11): seven mechanisms replayed over the same 14 writes a second, with assumed provider times of 0.2 s at the middle and 2 s at the 99th percentile. No published provider figures could be read, so the times are an assumption.
 
-| Design | For | Against |
-|---|---|---|
-| Embed inside the write's transaction | one commit | a transaction and its locks held across a network call; a refused write has already sent its text out |
-| **Embed after the commit, before the return, under a deadline** | no lock held; the common case returns fully searchable; a slow provider costs at most the deadline | the write call is longer by the provider's round trip; a file is briefly findable by words and not by meaning |
-| Embed in a background worker | shortest write | storage owns no background work, an earlier ruling that stands |
-| Embed at refresh only, as today | no change | the gap the request is about |
+| Mechanism | Write, p50 / p99 | Writes whose vectors are stored within 1 s / 5 s | Tokens wasted | Requests at once in an outage | The standing ruling |
+|---|---|---|---|---|---|
+| refresh only, as today | 40 / 40 ms | 1% / 3% | 0 | 0 | allowed |
+| wait up to the half second, then cancel | 255 / 450 ms | 76% / 77% | 24% | 16 | allowed |
+| wait, then leave the request running | 255 / 450 ms | 94% / 99.9% | 0.3% | 169 | needs a change |
+| one task a write | 40 / 40 ms | 94% / 99.9% | 0.3% | 169 | needs a change |
+| **one bounded owner calling a verb** | 40 / 40 ms | 94% / 99.9% | 0.3% | 4 | the verb is allowed; the owner needs a change |
+| the host calls the verb | 40 / 40 ms | as the owner when called after each write; as refresh when never called | 0.3% | the host's | allowed |
+| the next write carries it | 255 / 450 ms | 100% / 100%, and far less on a quiet mount | 68% | 16 | allowed |
+| a search carries it | 40 / 40 ms; the search waits 216 ms to 2 s | 97% / 99.9% | 53% | 22 | allowed, as work at read time |
 
-A 4 KB write goes from about 30 ms to about 260 ms with a 200 ms provider. A 1 MB PDF takes about 1.2 s. A 10,000-file batch is 93 provider requests and 23 million tokens, and cannot embed inside its call.
+- A bounded wait makes every write six times slower at the middle and throws away a quarter of the tokens, to store three writes in four in time.
+- A step that runs just after the write stores 94% within a second and leaves the write as it was.
+- A 10,000-file batch is 93 provider requests and 23 million tokens (EXECUTED, study 06). It does not embed inside its call under any mechanism.
 
 ### 5.4 Chunk rows on an edit
 
@@ -144,7 +172,7 @@ EXECUTED (study 07).
 
 | Table | Change | Purpose |
 |---|---|---|
-| `vfs_entries` | new column `index_stamp`; `indexed_epoch = 0` gains the meaning "the fresh tier" | the home and the stamp |
+| `vfs_entries` | new column `index_stamp`; `indexed_epoch = 0` gains the meaning "the fresh tier" | the home and the stamp, for chunks and words; the signature needs neither |
 | `vfs_fresh`, new | one row a pending file | everything `grep` and the word ranking need before a fold |
 | `vfs_chunks` | rows written in the write's transaction; a partial index over rows whose embedding is NULL | chunks and vectors searchable at commit; pending vectors found in 3 pages, not 3,673 |
 | `vfs_gram_epochs` | a state (`building`, `open`, `sealed`, `folded`), `is_base`, `folded_into`; numbers from an identity column | the registry of segments; a writer can publish one |
@@ -155,12 +183,23 @@ EXECUTED (study 07).
 | Column | Holds |
 |---|---|
 | `entry_id` | the entry's row id; the primary key |
-| `stamp` | the entry's `index_stamp` when the row was written; the row counts only while the two are equal |
-| gram bits | the signature: the smallest power of two of bits at least 2.5 times the distinct trigrams, 512 bits at least |
+| `body_hash`, `render_generation` | the identity of the text the row was made from; both stand on the entry row already (READ, study 10), and the row counts only while they equal the entry's |
+| `sig_tag` | a 60-bit digest of the format, its parameters and the letter-fold table; a row with any other tag is treated as absent |
+| `bits` | the signature, first in the row and `STORAGE MAIN` on Postgres; its size is its length |
+| `stamp` | the entry's `index_stamp`, for the words |
 | chunk lengths | the token count of each chunk, by position |
 | words | each distinct word once, with (chunk position, count) pairs, as length-prefixed bytes |
 
 The row carries no rights and no path. A reader joins it to the entry, so every rule that governs the entry governs the row.
+
+**The signature, exactly** (study 09 holds the specification and three worked examples a test can assert):
+
+- A Bloom filter over the file's distinct trigrams. Bits: 6 times the distinct trigrams, rounded up to a multiple of 64, at least 512 and at most 131,072. The cap never binds a file the index gate accepts.
+- For a trigram's 24-bit key: `x = key × 0x9E3779B97F4A7C15 mod 2^64`; the three hashes are `h_i = ((x >> 32) + i × ((x mod 2^32) | 1)) mod 2^32` for i = 0, 1, 2; the position is `(h_i × byte length) >> 29`; the lowest bit of a byte is first, as Postgres's `get_bit` counts.
+- A reader tests at most 16 trigrams of each AND-group of the pattern's plan, with no document-frequency lookup, and admits a file when any group passes.
+- The bit tests go into the statement as one text fragment of integers. Built as expressions, 64 words cost 272 ms on the first call (EXECUTED, study 10).
+
+**Two identities, and why (INFERRED).** A signature is a function of the text alone, so the hash of the text with the rendering's generation is a full identity for it, and a body that returns to an earlier text may reuse an equal signature. Words name chunks by position and segments name chunks by id, and a text that returns to an earlier state has new chunk rows. So the words and the homes keep the stamp of study 05. The signature can therefore be built before the stamp exists.
 
 An entry's home, read from two columns it already has:
 
@@ -173,16 +212,49 @@ An entry's home, read from two columns it already has:
 
 ### 6.2 A write of one file, or of a few
 
-1. Before the transaction: split the body, hash each chunk, extract trigrams and words. About 2.4 ms of CPU for a median file.
-2. Inside the write's own transaction: the entry and body as today, a new `index_stamp`, home set to the fresh tier, the chunk rows by the keep rule of 5.4, and the `vfs_fresh` row replaced whole. Against a write that stores the body alone this is 2 more statements, 3.7 more rows and 7.4 KB more log on Postgres, about 0.8 ms (EXECUTED, study 08).
-3. After the commit and before the return: embed the chunks that hold no vector, under a deadline of 2 s, and only when they fit one provider request. A binary is rendered to text in the same place, under 10 s, on its own pool.
-4. The write's answer carries one `info` record when something is left: `pending_vectors`, `pending_rendering` or `not_indexable`. A caller is never told a file is searchable when a leg is missing.
+1. Before the transaction: hash the body, pass the index gate, split it, count its words, make the signature. The splitter that follows a file's grammar costs 0.23 to 0.33 ms a kilobyte, so past 256 KB the plain splitter takes over.
+2. Inside the write's own transaction: the entry and body as today, the chunk rows by the keep rule of 5.4, and the `vfs_fresh` row replaced whole. Two more statements than today.
+3. Commit, and return. The answer carries one `info` record when something is left: `pending_vectors` with the count of files and chunks, `pending_rendering` for a binary, or `not_indexable`. A caller is never told a file is searchable when a leg is missing.
+
+On the real path, with the index rows added by wrappers (EXECUTED, study 11; milliseconds at the middle and at the 95th percentile, one caller, both engines local):
+
+| Write | Today | With chunk rows, words and signature | With the plain splitter past 256 KB |
+|---|---|---|---|
+| 4 KB | 14 to 19 / 17 to 23 | 17 to 23 / 23 to 30 | the same |
+| 100 KB | 18 to 20 / 21 to 28 | 53 to 65 / 70 to 78 | the same |
+| 1 MB | 24 / 26 to 35 | 325 to 431 / 349 to 465 | 134 to 137 / 171 to 177 |
+| 2 MB | 32 to 37 / 44 to 46 | 622 to 634 / 757 to 921 | 240 to 274 / 322 to 333 |
+| 100 files of 9 KB | 54 to 60 / 64 to 73 | 210 to 214 / 305 to 321 | not run |
+
+- **Every body the index gate accepts fits half a second**, with the plain splitter past 256 KB. Without it the limit is about 1 MB with no margin.
+- **About 100 files fit in one call.** 200 do not. A batch is not the interactive write the limit is about.
+- **A network costs more than the index rows.** A write is 13 to 17 statements, so each millisecond of round trip to the database adds about 20 ms (INFERRED from the counts).
+- **On SQLite the half second is not kept beside long searches, today or under this design.** With eight writers and four readers the 95th percentile was 0.96 to 2.2 s with no vectors at all. 62 to 76% of a write's time was the wait to open its transaction. With no search beside them the same writers were at 57 ms. The cause was not separated further.
 
 A chunk is kept only when its text hash is unchanged and the splitter, tokenizer and embedder options are the ones it was made under. The text under a chunk id never changes; only its position may.
 
+### 6.2a Vectors and renderings, just after the write
+
+- **A verb, `settle(entries)`,** beside `refresh` and `rebuild`. It reads the named entries' chunks that hold no vector, gives the connection back, asks the provider, and lands each vector in one short transaction under the guard `WHERE id = :chunk AND content_hash = :hash AND embedding IS NULL`. It takes no index lease. For a binary it renders outside any transaction, lands the text under the tree's own guard on the bytes' hash, then the chunks and the fresh row, then hands the entry on for its vectors.
+- **Who calls it** is the open choice of section 12. Study 11 prototyped one bounded owner for each file system: it holds entry ids and never text, has at most 4 requests in flight and one a file, at most 10,000 waiting ids, and after a failure pauses from 1 s up to 15 s with one probe at a time. It has no timer and no loop: a task exists only while ids wait. `close()` cancels it and does not wait for the provider. A process that dies loses only the list of ids.
+- **Measured** (EXECUTED, study 11; eight writers, four readers, the assumed middle provider). On Postgres the write's 95th percentile was 52 to 79 ms without the owner and 64 to 106 ms with it, and vectors were stored 0.31 s after the write at the middle and 1.1 to 1.4 s at the 95th percentile. On SQLite vectors were stored at 0.56 to 0.70 s and 2.7 to 4.3 s.
+- **Nothing was lost or crossed.** After every run each stored chunk was compared with a fresh split of its file and each vector with a fresh embedding of its chunk: 22,791 chunks on the two engines, no difference. Ten edits of a 100 KB file in thirty seconds replaced 16 of 61 chunks and sent exactly 16 texts.
+- **A rendering lands the same way.** A 20-page PDF of 1 MB returns from its write in about 25 ms, is found by `grep` at about 365 ms and has its vectors at about 0.6 s. A dense PDF page takes about 11 ms, so 50 pages pass half a second by themselves. A render in a thread stalled the event loop for up to 154 ms; in a process, 7 ms.
+
+What a caller sees, in milliseconds from the start of the write, SQLite / Postgres (EXECUTED, study 11, one caller, the provider fixed at 200 ms):
+
+| Upload | Write returns | `ls`, `glob` | `grep`, ranked words | Vectors |
+|---|---|---|---|---|
+| a 4 KB text | 25 / 26 | at the return | at the return | 250 / 251 |
+| a 100 KB Markdown file | 54 / 69 | at the return | at the return | 301 / 359 |
+| a 1 MB PDF of 20 pages | 24 / 28 | at the return | 364 / 367 | 584 / 665 |
+| twenty mixed documents | 50 / 52 | at the return | texts at the return; the last binary at 673 / 534 | the last at 881 / 795 |
+
+With the provider at 2 s the vectors land about 2 s later, and in an outage after it ends. `grep` and ranked words found every sampled upload in every run, outage included.
+
 ### 6.3 A write of 1,000 files or 8 MiB
 
-The batch builds one compact segment from its own bodies and publishes it sealed, in the batch's own transaction, under a number the identity column mints. Its files' home is that segment from the start. They never enter `vfs_fresh`. `grep` and the word ranking see them at commit. Their vectors are pending: the batch's answer says so, and the next refresh fills them. This is the one case where the vector leg waits for a refresh.
+The batch builds one compact segment from its own bodies and publishes it sealed, in the batch's own transaction, under a number the identity column mints. Its files' home is that segment from the start. They never enter `vfs_fresh`. `grep` and the word ranking see them at commit. Their vectors are pending: the batch's answer says so, and the next refresh fills them unless `settle` is called for them first.
 
 Below the threshold a batch writes one `vfs_fresh` row a file in one chunked insert.
 
@@ -190,12 +262,15 @@ Below the threshold a batch writes one `vfs_fresh` row a file in one chunked ins
 
 - **`grep`** reads the signatures of entries whose home is the fresh tier and whose stamp matches, fetches the bodies the signatures admit, and matches each one. The fresh tier is consulted before the index side under the shared candidate budget, so a file written a second ago is never the one a broad pattern cuts. The cut and its named warning stay as they are.
 - **Word ranking** reads the live `vfs_fresh` rows, finds the query's words, and scores chunks under the base's statistics. A word the base lacks takes its rarity from the same read. No counter is stored or kept current. Each source, a segment or the fresh tier, is scored alone and filtered by home before the lists are joined.
-- **Vector ranking** reads chunk rows as today. They are current at every commit.
+- **Vector ranking** reads chunk rows as today. A chunk is in this leg from the commit that stores its vector.
+- **Fusion gives a file missing from the vector list that list's lowest score, not zero.** Today the zero sinks a just-written file, and it also sinks a settled file that falls just past the list's end. On the tree's judged set nDCG@10 rose from 0.667 to 0.742 with files pending and from 0.696 to 0.745 with every vector stored (EXECUTED, study 11). The embedder in that test knows words and not meanings, so the test is to be repeated with a real one before the rule is adopted: it changes every fused answer.
+- **A search says what is pending**: one `info` record counting the files in scope that are ranked by their words alone. `grep` carries the `pending_rendering` warning that `search` carries today.
+- **A search bounds the embedding of its own query** near 1 or 2 s and then ranks by words alone, with a record. Today it waits up to the whole search wall: in an outage searches took 17 s on average (EXECUTED, study 11).
 - A reader never waits. No lock is added that outlives a commit, and both engines already serve a read from one snapshot.
 
 ### 6.5 Refresh and rebuild
 
-- **Refresh**, on the operator's schedule: read the bodies of pending entries, write a delta segment, move each entry's home by a stamp-guarded update in slices of at most 256, and delete the exact `(entry, stamp)` rows of `vfs_fresh`. It also fills pending vectors, renders what a write left pending, and folds eight like-sized segments into one. An entry edited while the refresh ran has a new stamp, so the guarded update misses it and it stays pending. Nothing is lost and nothing is served twice.
+- **Refresh**, on the operator's schedule: read the bodies of pending entries, write a delta segment, move each entry's home by a stamp-guarded update in slices of at most 256, and delete the `vfs_fresh` rows of the entries it just encoded. It never walks the files no index takes; only a rebuild walks the rest (study 10's slice did walk them on every refresh, and that grew with the corpus). It also fills pending vectors by seeking `embedding IS NULL`, renders what a write left pending, and folds eight like-sized segments into one. **Today's refresh does not find such vectors**: 83 chunks left by a close in an outage stayed empty through a refresh and were filled only by a rebuild (EXECUTED, study 11). Until that changes nothing after a write is safe to leave pending. An entry edited while the refresh ran has a new stamp, so the guarded update misses it and it stays pending. Nothing is lost and nothing is served twice.
 - **Rebuild**: one base from every body, as today, under its own lease. Its publish becomes a few registry rows. Today's publish updates every indexed entry in one transaction: 31.6 s and 520 MB of log on 100,000 prototype rows, against 21 ms (EXECUTED, study 05).
 - With chunks and vectors already written, a refresh no longer splits or embeds in the common case. Splitting, links and embedding were 91 to 95% of a refresh's time (EXECUTED, study 02). Links stay with the refresh and need a dirty mark of their own.
 
@@ -229,9 +304,10 @@ The documented limit is about 2,250 pending files: 15 minutes up to 50,000 write
 
 ## 7. Why this fits agents on the web, and enterprise agents
 
-- **Upload, then ask.** A person hands an agent a few documents and asks about them in the same breath. The files are rendered, split, embedded and stored before the upload call returns, so the first search finds them by word and by meaning. Today that search misses them on the vector leg and ranks them far down the fused list.
+- **Upload, then ask.** A person hands an agent a few documents and asks about them in the same breath. The upload returns in tens of milliseconds. A text is found by word at once and by meaning about a quarter of a second later; a PDF by word at about a third of a second. A search in between ranks the file by its words and says that its vectors are being made. Today that search misses the file on the vector leg and ranks it far down the fused list.
 - **A new workspace.** A mount of up to one or two thousand files never needs a scheduler. Its files are served from `vfs_fresh` inside the 100 ms budget, and with no base every statistic comes from the tier itself, which is exact (INFERRED from study 04's young mount and study 08's limit).
-- **The edit loop.** An agent reads, edits, writes and greps, many times a minute. Each write replaces one row, re-embeds the one or two chunks it changed, and is found by the next `grep` through its signature.
+- **The edit loop.** An agent reads, edits, writes and greps, many times a minute. Each write replaces one row and is found by the next `grep` through its signature. Only the chunks it changed are sent to the embedder, and never while the agent waits.
+- **A host that freezes after each answer.** A serverless host gets no work done after its reply. It calls `settle` before replying, or leaves the vectors to refresh. The answers say which.
 - **The nightly load.** A connector lands 10,000 files a call. Each call writes one segment. The per-file tier that agents' searches read stays small through the night.
 - **Shared, governed, concurrent.** Search material carries no rights of its own and is reached only through the entry. No reader waits on a writer, a fold or a reclaim.
 - **Honest answers.** A write says what is still pending. A cut `grep` says it was cut and why. An operator's late schedule shows as slower search, not as missing files.
@@ -262,26 +338,33 @@ Standing: storage owns no background work. Everything here runs inside a write c
 
 ## 11. Build order
 
-Each step lands green and is useful alone. The order differs from study 06's in one place: the home and the stamp come before a write replaces chunk rows, because study 05 shows today's unguarded publish is a defect from that moment (INFERRED).
+Each step lands green and is useful alone. The second round moved the signature to the front, because study 10 showed it needs neither the home nor the stamp.
 
 1. The three defects of section 13, which stand alone. The third is required before any fresh tier.
-2. Refresh fills pending vectors, by the partial index. It is the safety net for every deadline that follows.
-3. The home and the stamp: `index_stamp`, the registry states, stamp-guarded moves, separate leases for refresh and rebuild, the registry publish. Readers check the home.
-4. Chunk rows in the write's transaction, by the keep rule; embedding after the commit under its deadline; the `info` record; pending chunks scored by the `text` rule. This closes the vector gap and lifts the ranking from 0.86 to 0.99 with no new table.
-5. `vfs_fresh`: the words first, then the signature in the same row, with a compiled scan. The limit rises from about 1,100 pending files to about 2,250, and `grep` over pending files gets about ten times cheaper.
-6. Batch segments at 1,000 files or 8 MiB, and the fold of eight.
-7. Rendering after the commit, under its deadline.
+2. Refresh fills pending vectors, by the partial index over `embedding IS NULL`. It is the safety net for everything left pending after a write.
+3. The signature alone: the table, the format and its kernel, the tag and `STORAGE MAIN`; the sites that store text (write, edit, append, batch, a landed rendering, both copy paths) and the purge; the reader in `grep`'s scan tier; the reclaim by encoded entry; the migration. Study 10's patch is the map: 22 existing tests break on SQLite and the in-memory store and 2 on Postgres, 18 of them on pinned statement counts, the schema number and the table list.
+4. The search changes that stand alone: the fusion rule after a test with a real embedder, the record of pending vectors, the bound on the query's own embedding.
+5. The home and the stamp: `index_stamp`, the registry states, stamp-guarded moves, separate leases for refresh and rebuild, the registry publish. Readers check the home.
+6. Chunk rows in the write's transaction, by the keep rule, with the plain splitter past 256 KB; the `info` records; the words in the signature's row, with a compiled scan.
+7. The `settle` verb, for vectors and then for renderings. Then its owner, if the ruling of section 12 allows one.
+8. Batch segments at 1,000 files or 8 MiB, and the fold of eight.
 
-Later, each only on a measurement: a cache of read fresh rows in the server process, the 16-bucket shape, the chunk map, a merge kernel for rebuild and large folds.
+Later, each only on a measurement: a cache of read fresh rows in the server process, the 16-bucket shape, the chunk map, a merge kernel for rebuild and large folds, rendering in a process of its own.
 
 ## 12. Choices left to rule
 
-- The two default deadlines, 2 s to embed and 10 s to render, and whether a caller may set them per call.
-- Whether step 4's `text` rule ships as a version of its own, or steps 4 and 5 land together.
-- Whether a batch over the threshold may leave its vectors to the next refresh, as section 6.3 has it, or must offer a way to wait for them.
-- Whether the fresh tier keeps a cap with a named warning, as the overlay has at 25,000, or has none.
-- The rebuild cadence to document for large mounts: daily at ten million files.
-- Moved chunk rows: updated in place first, with the map as the later step.
+1. **May vfs start work by itself after a write?** The accepted record reads: "Storage owns no background work. Binding beyond this decision: reapers, derivations, and propagation run inside explicit verbs (reindex/admin family) or at read time — never a daemon, thread, or timer owned by a backend" (READ, study 11, which cites the record and the memo it came from; the memo also rejects a flusher "in the MCP server" and "everywhere else"). Its reasons were that a flusher needs a home and a crash story, and that work in a verb can be tested. Three ways: (a) one bounded owner in the file system that calls `settle`, with the ruling restated, for example "a file system may own a bounded, untimed task that runs an explicit verb, where losing the task loses nothing that refresh does not find"; (b) the owner only in the served process, with library callers calling the verb; (c) no owner: the verb exists and each host calls it. Under (c) a host that does nothing keeps today's gap for vectors and for every PDF. The tree already holds three tasks of this kind (READ, study 11: the SQLite planner statistics task, the kernel store's write-behind, the MCP server's tracked writes).
+2. **Whether the owner is on by default** where an embedder is configured. It moves token spending from the operator's schedule to the time of the write.
+3. **The fusion rule** for a file missing from the vector list. It changes every fused answer, not only fresh ones.
+4. **A body altered behind the store.** A pending body changed in the table without vfs keeps its old hash, so its old signature speaks for it and a `grep` can miss the new text until a pass. An indexed file already behaves so; a pending file today does not. Three existing tests pin today's behaviour (study 10).
+5. **Where the bit test runs on SQLite.** Study 09 fetches the bits and tests them in the engine; study 10 ran a function registered on the connection, inside the statement, which keeps `LIMIT` after the test. Both gave right answers. They differ by under 2 ms at 2,500 files.
+6. **The size at which the plain splitter takes over**: 256 KB is proposed.
+7. **Rendering in a process of its own**, or in a thread with its stalls.
+8. **Whether half a second is a promise on SQLite** beside concurrent searches. It is not kept today.
+9. **Whether a batch over the threshold may leave its vectors to the next refresh**, as section 6.3 has it, and that a batch over about 100 files may take longer than half a second.
+10. **Whether the fresh tier keeps a cap with a named warning**, as the overlay has at 25,000, or has none.
+11. **The rebuild cadence to document for large mounts**: daily at ten million files.
+12. **Moved chunk rows**: updated in place first, with the map as the later step.
 
 ## 13. Found beside the request
 
@@ -290,23 +373,31 @@ Each is written as a spec in a work directory of its own.
 - **A ranked search can miss a block its top results need.** `select_blocks` weighs a later term's block against earlier terms only. EXECUTED here: with maxima 3.0 and 1.0 and a threshold of 3.5, the weak term's block was not chosen although a chunk in both scores 4.0. [Spec](../2026-12-23-the-second-round-of-a-ranked-search-fetches-every-block-its-top-can-need/spec.md).
 - **The scorer walks every block once a term.** READ at `crates/vfs-core/src/lexical.rs:1029`; half of a search's time at 61 segments (EXECUTED, study 07). [Spec](../2026-12-23-the-scorer-visits-each-block-once/spec.md).
 - **A partial caller's search counts text an entry no longer holds.** EXECUTED here on SQLite: a caller granted read after a rewrite saw a document count for a word the file had lost. [Spec](../2026-12-23-a-partial-callers-search-counts-only-the-text-an-entry-holds-now/spec.md).
-- **A file the index refuses is read by every unscoped call.** READ at `indexing.py:122` and EXECUTED in study 02 on both engines. [Spec](../2026-12-23-a-grep-skips-a-file-the-index-refuses-when-it-cannot-match/spec.md).
+- **A file the index refuses is read by every unscoped call.** READ at `indexing.py:122` and EXECUTED in study 02 on both engines. [Spec](../2026-12-23-a-grep-skips-a-file-the-index-refuses-when-it-cannot-match/spec.md). Study 10's slice removed this cost for `grep` as a side effect, since such a file keeps its signature.
 
 Noted and not made a spec:
 
 - A broad `grep` whose index side fills the 25,000-candidate budget never reads a pending file, and says so by name (READ, `grep.py:363` to `369`). Section 6.4 answers it by consulting the fresh tier first.
 - On Postgres each vector is stored by its own update. A set-based update took 23 s against 42 s at 256 dimensions and barely differed at 384 (EXECUTED, study 06). It matters less once a write embeds only changed chunks.
+- Files under `/tmp` are marked encoded with no index and are read by a second scan in `grep`; they carry a signature nothing asks (READ, study 10). The generic dialect floor writes signature rows it never reads.
+- The `search` overlay shares the scan tier's code and still reads every pending body until the words are stored (EXECUTED, study 10).
 
 ## 14. The strongest arguments against
 
 - **The merged row reads nearly the whole tier on every search.** A common word reads 13 MB at 2,500 pending files. On one machine that is inside the budget. On a 1-gigabit link between vfs and Postgres the limit falls to about 1,100 files (INFERRED, study 08). It is a read in proportion to the tier and not to the answer, and the tier is bounded only by a schedule vfs does not control. The reply: ranked search is under a tenth of agent calls, today's overlay reads 23 MB for the same files and ranks worse, and the 16-bucket shape is a change inside the same table if a network proves to be the limit.
-- **The write call waits on an outside service.** A provider outage adds the deadline to every write until it ends. The reply: the deadline is the whole cost, the file is still found by `grep` and by words, and refresh fills the vectors.
+- **Freshness of the vector leg depends on a process staying alive.** On a host that freezes or restarts after each answer no vector is stored until the next refresh, and every answer looks healthy but for an `info` record a caller may ignore. A bounded wait inside the write has no such failure and needs no change to the ruling. The reply: the wait spends 250 to 450 ms on every write, most of whose files nobody searches in the next second, and does nothing for a long PDF. A host that cannot keep a process alive can call `settle` and wait, which is the same thing by choice.
+- **A fourth exception makes the ruling a formality** unless it is restated with a test that can fail. The wording proposed has one: losing the task must lose nothing that refresh does not find.
 - **Kept chunk ids remove a protection.** Today a new id on every split makes an old segment's postings match nothing. With kept ids a chunk can stand in an old segment and in the fresh tier at once, and today's single scoring call then counts it twice (EXECUTED, study 08). The design depends on scoring each source alone and filtering by home.
 - **It is a large change for a gap that is partly closed.** `grep` and word ranking already find a new file. The reply: the vector leg and the fused rank do not, every reader pays 10 KB a pending file a call, and step 4 alone closes the worst of it.
 
 ## 15. Not checked
 
-- The design on the real write path. Every study ran its own tables and statements beside vfs, or the tree as it stands.
+- The whole design on the real write path. The signature alone was built through it (study 10). The chunk rows and the words ran through wrappers around it (study 11), and the home and the stamp on prototype tables only.
+- A real embedding provider. Every latency is an assumption, and the fusion test used an embedder that knows words and not meanings.
+- What agents grep for. The pattern mix that chose the signature's format is assumed, and its corpus is a fifth prose with no rendered documents.
+- Staged races on the signature's write sites, the migration of an existing mount, and the tests written before the code: study 10 wrote its tests after.
+- A database on another host, several processes on one Postgres, and more than 5,000 files behind the prototype of `settle`.
+- Why a SQLite write waits so long to open its transaction beside long searches.
 - A base of ten million files behind the fresh tier, and a vector index of more than about 20,000 vectors.
 - A network between vfs and Postgres, and Postgres on a disk. Shapes that log more should fare worse there.
 - Postgres 15 to 18. Every engine run was on 19.
