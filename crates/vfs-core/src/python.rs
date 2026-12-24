@@ -13,7 +13,7 @@ use pyo3::prelude::*;
 use pyo3::pybacked::{PyBackedBytes, PyBackedStr};
 use pyo3::types::{PyBytes, PyDict, PyString};
 
-use crate::chunk::{GRAMMAR_NAMES, split_batch};
+use crate::chunk::GRAMMAR_NAMES;
 use crate::cuts;
 use crate::deadline::Deadline;
 use crate::diff::{
@@ -28,14 +28,12 @@ use crate::gram_fold::{
 use crate::gram_plan::{MAX_CLASS_MEMBERS, MAX_VARIANT_WIDTH};
 use crate::grams::GramExtractor;
 use crate::hashing::{hash_embedding as hash_embed, hash_embedding_batch as hash_embed_batch};
-use crate::imports::python_imports_batch;
 use crate::lexical::{self, DrainedLexical, LexicalAccumulator, ScoreBlock};
-use crate::links::markdown_refs_batch;
 use crate::postings::{DrainedPostings, PostingsAccumulator, candidate_ids as candidates};
 use crate::signals::{Measure, centrality_prior as prior};
 use crate::vectors::cosine_topk;
 use crate::verify::{Matcher, count_batch, hits_batch};
-use crate::worker::{Bounds, HEAP_EXIT, serve};
+use crate::worker::serve;
 
 /// Bumped on any change to the seam's shapes or semantics; the Python side
 /// refuses to import on a mismatch rather than guessing.
@@ -493,7 +491,7 @@ fn grammar_worker(py: Python<'_>, stack: usize, heap: usize, reads: usize) -> Py
     if py.import("sys")?.getattr("modules")?.contains("vfs")? {
         return Err(PyRuntimeError::new_err("a grammar runs in a worker process, never in one that imported vfs"));
     }
-    py.detach(|| serve(PROTOCOL_VERSION, Bounds { stack, heap, reads }))
+    py.detach(|| serve(PROTOCOL_VERSION, stack, heap, reads))
 }
 
 /// `(start, end, line_start, line_end, oversized)`: byte offsets and 1-based lines.
@@ -539,67 +537,8 @@ fn cut_imports(py: Python<'_>, body: PyBackedBytes, answer: PyBackedBytes) -> Op
     Some(rows.into_iter().map(|r| (r.modules, r.names, r.level, r.context)).collect())
 }
 
-/// Structure-aware chunk spans for a batch of `(body, grammar)` pairs,
-/// parsed in parallel off the GIL. Per body: `None` when the structure
-/// path cannot serve it (unknown grammar, language load failure, a
-/// body over 4 GiB) — the host falls back to its character splitter —
-/// otherwise `(start, end,
-/// line_start, line_end, oversized)` rows of byte offsets and 1-based
-/// lines; the host slices text, filters whitespace-only chunks, and
-/// re-splits oversized leaves.
-#[pyfunction]
-#[pyo3(signature = (bodies, *, chunk_size))]
-fn chunk_spans(
-    py: Python<'_>,
-    bodies: Vec<(PyBackedBytes, String)>,
-    chunk_size: usize,
-) -> Vec<Option<Vec<(u32, u32, u32, u32, bool)>>> {
-    let pairs: Vec<(&[u8], &str)> =
-        bodies.iter().map(|(body, grammar)| (body.as_ref(), grammar.as_str())).collect();
-    py.detach(|| {
-        split_batch(&pairs, chunk_size)
-            .into_iter()
-            .map(|rows| {
-                rows.map(|rows| {
-                    rows.into_iter()
-                        .map(|row| (row.start, row.end, row.line_start, row.line_end, row.oversized))
-                        .collect()
-                })
-            })
-            .collect()
-    })
-}
-
-/// Markdown references per UTF-8 body, parsed in parallel off the GIL:
-/// `(destination, folded referring line)` rows in document order — link
-/// destinations as written and path-shaped code spans. The host filters
-/// schemes and anchors and resolves what remains.
-#[pyfunction]
-fn markdown_refs(py: Python<'_>, bodies: Vec<PyBackedBytes>) -> Vec<Vec<(String, String)>> {
-    let slices: Vec<&[u8]> = bodies.iter().map(|body| body.as_ref()).collect();
-    py.detach(|| {
-        markdown_refs_batch(&slices)
-            .into_iter()
-            .collect()
-    })
-}
-
 /// One import-statement row: module paths, imported names, dot count, folded line.
 type ImportRow = (Vec<String>, Vec<String>, usize, String);
-
-/// Python import statements per UTF-8 body, parsed in parallel off the GIL:
-/// one row per statement in source order, a statement with a syntax error
-/// skipped and its neighbours kept.
-#[pyfunction]
-fn python_imports(py: Python<'_>, bodies: Vec<PyBackedBytes>) -> Vec<Vec<ImportRow>> {
-    let slices: Vec<&[u8]> = bodies.iter().map(|body| body.as_ref()).collect();
-    py.detach(|| {
-        python_imports_batch(&slices)
-            .into_iter()
-            .map(|rows| rows.into_iter().map(|r| (r.modules, r.names, r.level, r.context)).collect())
-            .collect()
-    })
-}
 
 /// The lexical tokenizer: folded terms in order, duplicates kept.
 #[pyfunction]
@@ -990,7 +929,7 @@ fn line_diff_stats_batch(
 #[pymodule(name = "_native")]
 fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("PROTOCOL_VERSION", PROTOCOL_VERSION)?;
-    m.add("GRAMMAR_HEAP_STATUS", HEAP_EXIT)?;
+    m.add("GRAMMAR_HEAP_STATUS", cuts::HEAP_EXIT)?;
     m.add("DIFF_MAX_EDIT_DISTANCE", DEFAULT_MAX_EDIT_DISTANCE)?;
     m.add("DIFF_MAX_CHANGED_BYTES", DEFAULT_MAX_CHANGED_BYTES)?;
     m.add("LEXICAL_UNICODE_VERSION", lexical::UNICODE_VERSION)?;
@@ -1023,9 +962,6 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cut_spans, m)?)?;
     m.add_function(wrap_pyfunction!(cut_references, m)?)?;
     m.add_function(wrap_pyfunction!(cut_imports, m)?)?;
-    m.add_function(wrap_pyfunction!(chunk_spans, m)?)?;
-    m.add_function(wrap_pyfunction!(markdown_refs, m)?)?;
-    m.add_function(wrap_pyfunction!(python_imports, m)?)?;
     m.add_function(wrap_pyfunction!(tokenize, m)?)?;
     m.add_function(wrap_pyfunction!(overlay_postings, m)?)?;
     m.add_function(wrap_pyfunction!(lexical_char_classes, m)?)?;

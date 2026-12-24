@@ -20,7 +20,6 @@
 //! are walked with their own cursors, whose steps cost constant time, and
 //! only reference nodes are read.
 
-use rayon::prelude::*;
 use tree_sitter::{Node, Parser, Range, Tree};
 
 use crate::cuts::Place;
@@ -49,17 +48,6 @@ impl Default for RefParser {
 /// Where each reference of a body stands, in document order; a parse that stopped at its reads gives what it had.
 pub fn markdown_refs(parser: &mut RefParser, body: &[u8], meter: &Meter) -> Vec<Place> {
     walk(parser, body, meter).0
-}
-
-/// References per body parsed in the calling process, in parallel: destinations with their folded lines.
-pub fn markdown_refs_batch(bodies: &[&[u8]]) -> Vec<Vec<(String, String)>> {
-    let read = |parser: &mut RefParser, body: &&[u8]| {
-        let mut answer = vec![crate::cuts::ROWS];
-        crate::cuts::write_places(&mut answer, &markdown_refs(parser, body, &Meter::new(usize::MAX)));
-        let found = crate::cuts::references(body, &answer).unwrap_or_default();
-        found.rows.iter().map(|(dest, line)| (dest.to_string(), found.lines[*line].clone())).collect()
-    };
-    bodies.par_iter().map_init(RefParser::default, read).collect()
 }
 
 // ---------------------------------------------------------------------------

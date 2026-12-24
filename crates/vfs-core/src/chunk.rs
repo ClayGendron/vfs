@@ -10,10 +10,9 @@
 //! character splitter. A body whose grammar is unknown returns `None`, and
 //! the host falls back wholesale.
 
-use rayon::prelude::*;
 use tree_sitter::{Language, Node, Parser};
 
-use crate::cuts::{Place, SpanRow};
+use crate::cuts::Place;
 use crate::worker::{Meter, parse};
 
 /// Grammar names the registry serves, sorted; the host's coverage
@@ -33,23 +32,6 @@ pub fn spans(parser: &mut Parser, body: &[u8], grammar: &str, chunk_size: usize,
     let tree = parse(parser, body, meter)?;
     let merged = merge_spans(&atomic_spans(tree.root_node(), chunk_size), chunk_size);
     Some(merged.into_iter().map(|(start, end)| Place::new(start, end)).collect())
-}
-
-/// Split every `(body, grammar)` pair in the calling process, in parallel, each span with its lines.
-pub fn split_batch(bodies: &[(&[u8], &str)], chunk_size: usize) -> Vec<Option<Vec<SpanRow>>> {
-    let split = |parser: &mut Parser, (body, grammar): &(&[u8], &str)| {
-        let places = spans(parser, body, grammar, chunk_size, &Meter::new(usize::MAX))?;
-        let line_at = |byte: u32| memchr::memchr_iter(b'\n', &body[..byte as usize]).count() as u32 + 1;
-        let row = |Place { start, end }: Place| SpanRow {
-            start,
-            end,
-            line_start: line_at(start),
-            line_end: line_at(start.max(end.saturating_sub(1))),
-            oversized: (end - start) as usize > chunk_size,
-        };
-        Some(places.into_iter().map(row).collect())
-    };
-    bodies.par_iter().map_init(Parser::new, split).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -183,7 +165,7 @@ fn merge_spans(spans: &[(usize, usize)], chunk_size: usize) -> Vec<(usize, usize
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cuts::{self, ROWS, write_places};
+    use crate::cuts::{self, ROWS, SpanRow, write_places};
 
     const PY: &str = "def f(x):\n    return x + 1\n\n\ndef g(y):\n    return y * 2\n";
 

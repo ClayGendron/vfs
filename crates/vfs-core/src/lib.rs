@@ -45,7 +45,7 @@ mod shell_binding;
 
 pub use chunk::GRAMMAR_NAMES;
 pub use cuts::{
-    MAX_CONTEXT_CHARS, PythonImport, References, SpanRow, fold_line, imports as cut_imports,
+    HEAP_EXIT, MAX_CONTEXT_CHARS, PythonImport, References, SpanRow, fold_line, imports as cut_imports,
     references as cut_references, spans as cut_spans,
 };
 pub use deadline::{BatchOutcome, CHECK_EVERY, Deadline, par_batch};
@@ -66,4 +66,4 @@ pub use postings::{AddDocError, DrainedPostings, PostingError, PostingRow, Posti
 pub use signals::{Measure, NO_PARENT, SignalError, centrality_prior};
 pub use vectors::{VectorError, cosine_topk};
 pub use verify::{Hit, Matcher, PatternError, count_batch, hits_batch};
-pub use worker::{Bounds, HEAP_EXIT, serve};
+pub use worker::serve;

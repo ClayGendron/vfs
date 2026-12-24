@@ -21,6 +21,9 @@
 /// An answer that holds rows.
 pub const ROWS: u8 = 0;
 
+/// The status a worker ends with when the parser's live heap passes its cap.
+pub const HEAP_EXIT: i32 = 77;
+
 /// An answer whose parse stopped at its count of reads; it holds nothing more.
 pub const STOPPED: u8 = 2;
 

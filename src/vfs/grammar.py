@@ -454,7 +454,16 @@ class GrammarPool:
         return self.ask([reference_request(body) for body in bodies])
 
     def python_imports(self, bodies: Sequence[bytes]) -> list[list[ImportRow] | Fault | NoWorker | None]:
-        """Return the import statements of each UTF-8 Python body, a statement with a syntax error left out."""
+        """Return the import statements of each UTF-8 Python body, a statement with a syntax error left out.
+
+        One row stands for each ``import``, ``from`` or future-import
+        statement at any depth, in source order. Text in a string, a
+        docstring or a comment is never one. Paths and names are as
+        written, an alias dropped, and are not NFKC-normalised as Python
+        normalises them. The grammar accepts a few forms Python refuses,
+        such as a dotted name after ``from … import``, so a name may hold
+        a dot. A changed body is parsed here and again by the chunker.
+        """
         return self.ask([import_request(body) for body in bodies])
 
     def ask(

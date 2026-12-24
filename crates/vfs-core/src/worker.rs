@@ -37,12 +37,9 @@ use std::sync::mpsc::channel;
 use tree_sitter::{ParseOptions, ParseState, Parser, Tree};
 
 use crate::chunk::spans;
-use crate::cuts::{Place, ROWS, STOPPED, blank, write_imports, write_places, write_unknown};
+use crate::cuts::{HEAP_EXIT, Place, ROWS, STOPPED, blank, write_imports, write_places, write_unknown};
 use crate::imports::{PythonImportParser, python_imports};
 use crate::links::{RefParser, markdown_refs};
-
-/// The status a worker ends with when the parser's live heap passes its cap.
-pub const HEAP_EXIT: i32 = 77;
 
 /// The status a worker ends with when it cannot go on, a request it cannot read among the causes.
 const BROKEN_EXIT: i32 = 70;
@@ -50,30 +47,23 @@ const BROKEN_EXIT: i32 = 70;
 /// The bytes of one read of the lexer, before the end of the character that stands there.
 const READ_BYTES: usize = 1024;
 
-/// What a worker may spend, as its host's command line states it.
-#[derive(Debug, Clone, Copy)]
-pub struct Bounds {
-    /// The parsing thread's stack, in bytes.
-    pub stack: usize,
-    /// The parser's live heap, in bytes.
-    pub heap: usize,
-    /// The lexer's reads in one request.
-    pub reads: usize,
-}
-
 // ---------------------------------------------------------------------------
 // The loop
 // ---------------------------------------------------------------------------
 
 /// Serve parses over stdin and stdout until the host closes the pipe or dies. Never returns.
-pub fn serve(protocol: u32, bounds: Bounds) -> ! {
-    HEAP_CAP.store(bounds.heap, Relaxed);
+///
+/// The host's command line states what a worker may spend: `stack` bytes for
+/// the parsing thread, `heap` live bytes for the parser, and `reads` of the
+/// lexer in one request.
+pub fn serve(protocol: u32, stack: usize, heap: usize, reads: usize) -> ! {
+    HEAP_CAP.store(heap, Relaxed);
     // SAFETY: the four functions are one allocator, and nothing of tree-sitter's has been allocated yet.
     unsafe {
         tree_sitter::set_allocator(Some(counted_malloc), Some(counted_calloc), Some(counted_realloc), Some(counted_free));
     }
     let (hand, requests) = channel::<Vec<u8>>();
-    let parsing = std::thread::Builder::new().stack_size(bounds.stack).spawn(move || {
+    let parsing = std::thread::Builder::new().stack_size(stack).spawn(move || {
         let _end = EndProcess;
         let mut parsers = Parsers::default();
         let hello = [protocol.to_le_bytes(), std::process::id().to_le_bytes()].concat();
@@ -81,7 +71,7 @@ pub fn serve(protocol: u32, bounds: Bounds) -> ! {
             return;
         }
         for request in requests {
-            let Some(answer) = parsers.answer(&request, bounds.reads) else { return };
+            let Some(answer) = parsers.answer(&request, reads) else { return };
             if send(&answer).is_err() {
                 return;
             }

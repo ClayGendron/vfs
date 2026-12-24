@@ -29,7 +29,6 @@
 //! the same body; one parse shared by the chunker and the extractors is the
 //! direction that removes the second.
 
-use rayon::prelude::*;
 use tree_sitter::{Parser, TreeCursor};
 
 use crate::cuts::{ImportPlaces, Place};
@@ -52,16 +51,6 @@ impl Default for PythonImportParser {
 /// Import statements in one body, in source order; a parse that stopped at its reads gives none.
 pub fn python_imports(parser: &mut PythonImportParser, body: &[u8], meter: &Meter) -> Vec<ImportPlaces> {
     walk(parser, body, meter).0
-}
-
-/// Import statements per body parsed in the calling process, in parallel.
-pub fn python_imports_batch(bodies: &[&[u8]]) -> Vec<Vec<crate::cuts::PythonImport>> {
-    let read = |parser: &mut PythonImportParser, body: &&[u8]| {
-        let mut answer = vec![crate::cuts::ROWS];
-        crate::cuts::write_imports(&mut answer, &python_imports(parser, body, &Meter::new(usize::MAX)));
-        crate::cuts::imports(body, &answer).unwrap_or_default()
-    };
-    bodies.par_iter().map_init(PythonImportParser::default, read).collect()
 }
 
 // ---------------------------------------------------------------------------

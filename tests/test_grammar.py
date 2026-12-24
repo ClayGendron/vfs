@@ -363,6 +363,44 @@ def test_an_answer_carries_no_text(make_pool) -> None:
     assert len({id(ref.context) for ref in refs}) == 1
 
 
+# The nesting depth the Markdown block scanner can save its state for is 254 open blocks; each body here opens more.
+DEEP_MARKDOWN: Final = {"quotes-300": "> " * 300, "quotes-2000": "> " * 2000, "lists-2000": "- " * 2000}
+
+
+class TestMarkdownNesting:
+    """A body nested past the scanner's cap parses, and its worker lives."""
+
+    @pytest.mark.parametrize("name", sorted(DEEP_MARKDOWN))
+    def test_deep_nesting_ends_no_worker(self, make_pool, name: str) -> None:
+        pool = make_pool()
+        body = f"{DEEP_MARKDOWN[name]}[l](a.md)\n".encode()
+        [refs], [spans] = pool.markdown_refs([body]), pool.chunk_spans([(body, "markdown")], chunk_size=64)
+        assert [ref.dest for ref in refs] == ["a.md"]
+        assert (spans[0].start, spans[-1].end) == (0, len(body))
+        assert (pool.counts.started, dict(pool.counts.faults)) == (1, {})
+
+
+DEEP_PYTHON: Final = {
+    "blocks-2000": (
+        "import first\n" + "".join(" " * depth + "if x:\n" for depth in range(2000)) + " " * 2000 + "import deep\n",
+        ["first", "deep"],
+    ),
+    "parens-10000": ("import first\nx = " + "(" * 10000 + "1" + ")" * 10000 + "\nimport last\n", ["first", "last"]),
+}
+
+
+class TestPythonNesting:
+    """A deeply nested Python body parses, and its worker lives."""
+
+    @pytest.mark.parametrize("name", sorted(DEEP_PYTHON))
+    def test_deep_nesting_ends_no_worker(self, make_pool, name: str) -> None:
+        pool = make_pool()
+        body, expected = DEEP_PYTHON[name]
+        [rows] = pool.python_imports([body.encode()])
+        assert [row.modules[0] for row in rows] == expected
+        assert (pool.counts.started, dict(pool.counts.faults)) == (1, {})
+
+
 def test_a_grammar_the_engine_does_not_know_has_no_rows_and_no_fault(make_pool) -> None:
     pool = make_pool()
     unknown, known = pool.chunk_spans([(ORDINARY, "no_such_grammar"), ORDINARY_CODE], chunk_size=CHUNK)
