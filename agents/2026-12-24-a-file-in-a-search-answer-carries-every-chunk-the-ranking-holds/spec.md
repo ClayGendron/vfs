@@ -239,6 +239,8 @@ Not chosen: storing line bounds with the words. It adds bytes to every write to 
 
 Shortening is the law of the cut at a lower total: `chunks_within` over the scores the regions show. The best region of each file stays, and the others leave lowest score first. The new total is worked out from the fit before it.
 
+Where the text passed its budget and the projection draws no regions, nothing is shortened and the answer is fitted as today, since fewer regions free no text. A table on a text-only revision is not shortened either, since nothing there could say so.
+
 1. Where the drawn text passed its budget, the total is the regions held, times the text budget, over the drawn length, rounded down.
 2. Where the text was within its budget, the structured rows were what did not fit, and the total is half the regions held.
 3. It is never under one region for each file that has any, and always at least one lower than the regions held.
@@ -289,7 +291,7 @@ Everything here is per verb call, at under 15,000 searches a day.
 - **A limit of 1,000.** An answer can hold 6,000 regions, where today it holds 3,000. Its assembly runs on the event loop, as today. A run of 4,000 regions held the loop 73 ms (study 02, section 3), so about 110 ms by proportion. This is stated and not repaired here.
 - **Kept chunks before the cut.** The legs now hold every ranked chunk of each entry in memory: at most 4,000 from the lexical leg, and from the vector leg at most four times the larger of 100 and ten times the limit. The vector leg holds that today.
 - **Pending files that answer.** One hash and one split of each, at most `limit` files of at most 256 KiB, the words' own limit. That is 2.5 MiB at limit 10, off the event loop, and 256 KiB of prose took 12 ms in one run for this spec. The bodies are read today. At limit 1,000 it could be 250 MiB, and the deadline bounds it.
-- **The reply's fits.** Each fit is a whole drawing of the answer, and a serializing of its rows, on the event loop. A reply that fits takes one, as today; none of 100 overflowed at limit 10. A shortened one took 2.2 on average and 3 at most at limit 20, and 3.1 on average and 4 at most at limit 50. An answer of 4,000 regions at limit 1,000 took 2 (the review's probes 1 and 7). Halving, for the byte budget, took 6 on that last answer. Each fit draws fewer regions than the one before.
+- **The reply's fits.** Each fit is a whole drawing of the answer, and a serializing of its rows, on the event loop. A reply that fits takes one, as today; none of 100 overflowed at limit 10. A shortened one took 2.2 on average and 3 at most at limit 20, and 3.1 on average and 4 at most at limit 50. An answer of 4,000 regions at limit 1,000 took 2 (the review's probes 1 and 7). Halving, for the byte budget, took 6 on that last answer. Errors take part of the text and do not shrink with the regions: with 17,000 characters of them it took up to 8. Each fit draws fewer regions than the one before.
 - **The merge.** Each mount sends at most six times its depth, 180 regions at limit 10 and 1,536 at the 256-row fan-out cap. The merge tokenizes all of them on the event loop as today, at most twice today's number.
 - **Locks.** None. No write changes and no read waits on anything new.
 
@@ -350,7 +352,7 @@ Each is written first and seen failing. Each counts and none reads a clock.
 
 `tests/base/test_search_merge.py`:
 
-- `test_a_mount_asked_alone_for_the_depth_answers_within_the_total`: mounts `/x` and `/y` under a root that serves no search, `search(limit=2, globs=("/x/f1.md",))`. The storage at `/x` is asked for 6 rows, `/y` is sent no call, and the answer holds at most 12 regions.
+- `test_a_mount_asked_alone_for_the_depth_answers_within_the_total`: mounts `/x` and `/y` under a root that serves no search, `search(limit=2, globs=("/x/f1.md",))`. The storage at `/x` is asked for 6 rows, `/y` is sent no call, and the answer holds at most 12 regions. `/x/f1.md` holds at least 13 chunks with the word, so the storage answers with more than 12 regions and the merge cuts them to 12.
 
 `tests/results/test_render.py`, class `TestSearchRendering`:
 
@@ -366,6 +368,8 @@ Each is written first and seen failing. Each counts and none reads a clock.
 - `test_the_byte_budget_shortens_a_reply_whose_text_draws_no_regions`: no marker, a structured warning, every row kept.
 - `test_a_shortened_hit_with_no_count_is_given_the_number_it_held`
 - `test_a_text_only_reply_is_shortened_the_same_way`
+- `test_a_text_that_draws_no_regions_is_fitted_once`: one fit, and the rows and their regions as today.
+- `test_a_table_on_a_text_only_revision_is_not_shortened`: one fit, and the rows and their regions as today.
 
 `tests/mcp/test_tools.py`, through the client session: `test_the_search_tool_keeps_every_file_beside_one_large_one`. The worst-case corpus above answers with ten of ten files in the reply, where the cap lifted alone gives nine.
 

@@ -106,6 +106,9 @@ Not yet: M1, a lone answer that was asked for the depth passes the total by up t
 - L3: accepted. Scope.
 - L4: accepted. Builds on.
 - L5: accepted. Not checked.
+- L6: accepted. Tests, New, under `tests/base/test_search_merge.py`.
+- L7: accepted. Decision 8, before rule 1, and Tests, New, under `tests/mcp/test_reply.py`.
+- L8: accepted. Cost, the bullet on the reply's fits.
 
 ## Re-read
 
