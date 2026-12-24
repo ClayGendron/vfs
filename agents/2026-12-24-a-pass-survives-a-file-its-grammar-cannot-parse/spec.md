@@ -186,7 +186,7 @@ Reason: a worker that carries text can carry wrong text, and it can carry far mo
 - **A sound worker is never called garbled.** The rule on uncovered text would have refused sound answers, so the worker keeps it too, by the same function. Where the text before the first span or after the last is not blank, the worker widens that span over it. A grammar skips some text that is not white space: a continued line at the top of a C or shell file, a zero-width space in JavaScript. And the YAML grammar ends its tree early where a line cannot be YAML, such as `%b` or a template's `<% if x %>` under a deeper key: 13 bytes, `a: 1`, `%b` and `c: 2` a line each, come back as the first 4. A chart template that begins with `{{- if .x }}` comes back as its first 2 bytes, however long the file is. In 2 of 41,329 ordinary files, both `.yml`, that leaves out up to 96% of the text today, which no chunk holds and no `search` finds. Widened, both files are cut whole. The other 41,327, the references of all 1,558 Markdown files, and every body of the hostile set that parsed came through the check with rows equal to today's or widened so, and none was refused (second follow-up, `places.py` and `hostile_places.py`).
 - **Start options.** stderr goes to the null device. The working directory is the extension's own, so the worker holds no directory of a caller open. On Windows the flag is `CREATE_NO_WINDOW`.
 - **In the worker before any body.** It ignores SIGINT, SIGTERM and SIGHUP where they exist, since Ctrl-C reaches every process of a terminal. It turns core files off with `RLIMIT_CORE` on POSIX, and the system's crash dialog off with `msvcrt.SetErrorMode` on Windows.
-- **SIGPIPE.** A lane's thread blocks it where it exists. An application that embeds Python may leave it at its default, and a write to a dead worker would then end the host. The spike without the mask died of it (study 02, section 3).
+- **SIGPIPE.** An application that embeds Python may leave it at its default, and a write to a dead worker would then end the host. The spike without a guard died of it (study 02, section 3). Linux sends the signal to the thread that wrote, so a lane's thread blocks it. macOS sends it to the process, where any thread may take it, so there the pipe itself is told to raise none, with `F_SETNOSIGPIPE` on the host's write end after the start and before the first write. Windows has no such signal, and the write is an error there.
 
 Not chosen: a socket or shared memory. They add names, rights and cleanup that differ by platform, to save part of a 60 µs trip.
 
@@ -268,7 +268,7 @@ Reason to end it: a worker keeps its memory, 172 MB after 40 MB of files. Reason
 - **A cancelled pass.** The same `finally` runs. The abandoned hop is in `ask`; its lanes read the end of their pipes; `ask` raises `PoolStopped`, and the hop ends without cutting the rest plainly. Today a cancelled parse runs to its end with nobody waiting for it.
 - **A stop that meets a start.** A lane that has just started a worker looks at the stopped mark again, under the pool's lock, before it sends anything, and ends the worker if the mark is set.
 - **The host exits in the middle of a pass.** A host that is killed closes its ends of the pipes. The worker's reading thread sees the end of stdin and ends the process, in the middle of a parse too. A host that exits normally with a pass still running waits for the slice in hand, as it does today, since Python joins the offload threads.
-- **Across `fork`.** A forked child holds copies of the pipes, and a worker would wait on them after its host died. A hook in the child closes the copies and marks the pool stopped. It takes no lock another thread could have held. The parent's pool is not touched. A fork made by C code runs no hook, so there a worker lives until that child ends.
+- **Across `fork`.** A forked child holds copies of the pipes, and a worker would wait on them after its host died. A hook in the child closes the copies and marks the pool stopped. It takes no lock another thread could have held. The parent's pool is not touched. A fork made by C code runs no hook, so there a worker lives until that child ends. The same holds for a fork by another thread of the host in the moment between a worker's start and the lane's record of it, since the hook closes the pipes of the workers the lanes name.
 
 Not chosen: one pool for the process, kept warm. It needs a timer to let go of its memory, or it holds it for ever.
 
@@ -433,6 +433,7 @@ Reason: with no patch, all 45 hostile bodies were contained (study 02, section 8
 - **A body can be cut plainly for a cause that is not its own, and it stays so.** Three causes reach a body in flight: a machine so loaded that the deadline passes, a host that is paused for longer than the deadline, by a frozen container or Ctrl-Z, and a worker ended from outside, for memory. One file of 41,329 did not finish in 10 seconds with 16 other busy processes on four cores. The entry takes the ordinary stamp, so no rebuild mends it. It stays so until its text or the generation changes. Its chunks hold the whole text; a Markdown file has no references. What an operator sees is the pass's record: `died` or `deadline` against grammars that gave none before, on a pass that ran while the machine was busy. The record names no file. Writing the file with changed text has it parsed again. No repair pass is made for these, because the same stamp is what stops a hostile file from costing a death at every pass.
 - **A worker can end between the lane's look and the send.** The body is then `died` though it was not at fault. The gap is a few microseconds.
 - **A caller can still slow the pass.** A thousand stalling files a day cost about 44 minutes on four lanes. Rate is a matter for quotas.
+- **A fork in the moment of a start keeps copies of a worker's pipes.** The worker then outlives a host that is killed, until the forked child ends. A lock held from the start to the record would close the moment, and every fork of the host would then wait for a process to start, on a lock the host does not know of. The harm needs a fork by another thread within that moment and a host that is killed later, so it is accepted.
 - **The offload thread waits.** A split holds one thread of the offload pool, as now. On a host with one core that is the only one, and other hops queue behind it, for at most the one-lane holds of decision 10.
 
 ## What differs by platform
@@ -684,6 +685,20 @@ Each was run on the built code.
 | Postgres 15 to 18 | the dialects workflow |
 | The docs site's build, its links and its terms | the `Docs site` workflow |
 | The crate's own tests | no workflow; they were run here |
+
+### What CI's first run and the code review found
+
+The run was of `477508a7`. `lint`, the docs site and every Postgres leg were green, and the `test (3.13)` leg held 100% coverage. Three legs were red: `engines (macos-latest)` with 111 passed and 2 failed, `engines (windows-latest)` with 109 passed and 1 failed, and `test (3.13)` with 17,194 passed and 2 failed. [The code review](reviews/2026-12-24-code-review.md) names each cause, and its dispositions say where each is closed.
+
+- **macOS sends SIGPIPE to the process,** so the thread's mask did not hold it, and a host with the signal at its default ended. The write end of each worker's pipe is now told to raise none. The branch is reached on Linux by `test_a_darwin_pipe_is_told_to_raise_no_sigpipe`, and `test_a_dead_worker_raises_no_sigpipe` on macOS is the proof. macOS has not run it since.
+- **A nesting level takes under 68 bytes of stack in CI's builds, against 80 in the build measured here.** The stack test asked for an overflow of 2 MiB and got none. It now gives 256 KiB, on which an ordinary body parses first.
+- **The list of files that start a thread, in `tests/test_sync.py`, lacked `grammar.py`.** It was not run here before the push.
+- **The interrupt test had no body in flight.** It has one now, and fails where the stop is taken out of `_run`.
+- **A lane that raised in the middle of an answer kept its worker,** and the next body would have read the rest of that answer. The worker is now ended.
+- **`MAX_BODY_BYTES` was read by nothing.** A body over it is now answered `reads` and never sent, since four bytes hold a frame's length and such a body is over the count of reads in any case.
+- Two mutants that had survived now fail a test each: an answer that comes as its deadline passes, and the core file.
+
+After these, the seven targets `tests/test_grammar.py`, `tests/storage/database/test_grammar_pass.py`, `tests/storage/database/test_attempts.py`, `tests/test_sync.py`, `tests/test_native.py`, `tests/lint` and `tests/documentation` gave 599 passed, and `grammar.py` stands at 100% by its own tests.
 
 The number of the protocol, 26, is also taken by work on another branch that is not on `dev`. Whichever lands second takes the next free one.
 

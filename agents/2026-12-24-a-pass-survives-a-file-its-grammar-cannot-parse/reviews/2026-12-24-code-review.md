@@ -139,9 +139,20 @@ The method is the installed skill at `.claude/skills/security-audit/SKILL.md` in
 - *The patterns standard* (`context/standards/how-we-code.md`): the diff uses the deadline type, the offload hop, the seam and the counted test as the standard names them.
 - *Tooling*: the suite is not green, M1 and M2; `ruff check`, `ruff format --check` and `ty` at zero; each `assert` narrows; imports stand at the top; no spec number stands in a comment or a docstring.
 
-## Disposition
+## Dispositions
 
-Awaits the author.
+Written on 2026-12-24, after the fixes. Nothing here changes the verdict below, which is of the code at `477508a7`.
+
+- **H1, accepted.** Closed in `_raise_no_sigpipe`, called after the start and before the first write, with the mask kept for Linux. `fcntl` is imported at the top under `if sys.platform != "win32":`, which the lints and `ty` take for each platform. Closed by `test_a_darwin_pipe_is_told_to_raise_no_sigpipe`, which runs both branches on Linux, and to be proved by `test_a_dead_worker_raises_no_sigpipe` on the macOS leg.
+- **M1, accepted.** Closed in `test_the_stack_is_the_stated_one`: 256 KiB, with an ordinary OCaml body answered on it first.
+- **M2, accepted.** Closed in `tests/test_sync.py`. The other tests that read the package's files were run as well, and none keeps a list this change is missing from.
+- **M3, accepted.** Closed in `test_an_interrupted_wait_stops_the_pool_and_joins_its_threads`, which now has a body in flight and fails on the mutant.
+- **L1, accepted.** Closed in `_guarded`, which clears the lane's deadline and then ends its worker, and by `test_a_lane_that_fails_in_mid_answer_starts_the_next_body_afresh`.
+- **L2, accepted.** Closed by `test_an_answer_that_comes_as_its_deadline_passes_is_dropped`, which fails on the mutant.
+- **L3, accepted, by another mechanism.** The constant is kept and made the check it names, in `_drive`: a longer body is answered `reads` and never sent, and each caller then falls back as for any fault. Closed by `test_a_body_longer_than_a_frame_can_hold_is_never_sent`.
+- **L4, accepted.** Closed by `test_a_worker_leaves_no_core_file`, which fails on the mutant wherever the machine's own hard limit is not zero already.
+- **L5, accepted.** Closed in rows P20 and P21 of the ledger.
+- **L6, accepted as a limit.** Closed in decision 6 and under "Accepted limits" of the spec, with the reason a lock was not taken.
 
 ## Verdict
 

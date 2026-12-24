@@ -40,6 +40,7 @@ from vfs.grammar import (
     interpreter,
     reference_request,
     start_options,
+    worker_command,
 )
 from vfs.native import EXPECTED_PROTOCOL
 
@@ -511,12 +512,34 @@ def test_the_worker_is_the_direct_child(make_pool) -> None:
 
 
 def test_the_stack_is_the_stated_one(make_pool) -> None:
-    """Comments nested 30,720 deep parse on the stated stack and overflow one of 2 MiB, which a platform may give."""
+    """Comments nested 30,720 deep parse on the stated stack, and end a worker given a stack of 256 KiB.
+
+    So the size a worker is given is the size its parse has. What a level takes is the compiler's to choose, and
+    256 KiB is under nine bytes a level. An ordinary body parses on it first, so the fault is the nesting's.
+    """
     levels = 30 * 1024
     body = ("(*" * levels + "*)" * levels + "\nlet x = 1\n").encode()
     [spans] = make_pool().chunk_spans([(body, "ocaml")], chunk_size=CHUNK)
     assert isinstance(spans, list)
-    assert make_pool(bounds=Bounds(stack=2 << 20)).chunk_spans([(body, "ocaml")], chunk_size=CHUNK) == [Fault("died")]
+    small = make_pool(bounds=Bounds(stack=256 << 10))
+    ordinary, nested = small.chunk_spans([(b"let x = 1\n" * 400, "ocaml"), (body, "ocaml")], chunk_size=CHUNK)
+    assert isinstance(ordinary, list) and nested == Fault("died")
+
+
+@posix_only
+def test_a_worker_leaves_no_core_file(tmp_path) -> None:
+    """The bootstrap loads a file that says its limit where the extension would be."""
+    file = tmp_path / "says.py"
+    file.write_text(
+        "import resource\ndef grammar_worker(*_bounds):\n    print(resource.getrlimit(resource.RLIMIT_CORE))\n"
+    )
+    python = interpreter()
+    assert python is not None
+    command = [
+        str(file) if part == str(grammar._extension_file()) else part for part in worker_command(python, Bounds())
+    ]
+    ran = subprocess.run(command, capture_output=True, text=True, check=False)
+    assert (ran.returncode, ran.stdout.strip()) == (0, "(0, 0)"), ran.stderr
 
 
 # ---------------------------------------------------------------------------
@@ -724,17 +747,67 @@ def test_a_defect_in_a_lane_reaches_the_caller(make_pool) -> None:
         make_pool().ask([grammar.Request(asked.operation, asked.parts, asked.chunk_size, broken)])
 
 
+def test_a_lane_that_fails_in_mid_answer_starts_the_next_body_afresh(make_pool, monkeypatch) -> None:
+    """Guards the rest of one body's answer being read as the answer of the next."""
+    pool = make_pool()
+    assert pool.able()
+
+    def starved(*_args: Any) -> bytes:
+        raise MemoryError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(grammar, "_exactly", starved)
+        with pytest.raises(MemoryError):
+            pool.markdown_refs([b"[a](b.md)"])
+    assert pool.markdown_refs([b"plain words, no link"]) == [[]]
+    assert pool.counts.started == 2
+
+
+def test_an_answer_that_comes_as_its_deadline_passes_is_dropped(make_pool, monkeypatch) -> None:
+    """The host has ended that worker already, so the next body must not be sent to it."""
+    pool = make_pool()
+    [first] = pool.markdown_refs([b"[a](b.md)"])
+    exchange = grammar._exchange
+
+    def too_late(*args: Any) -> bytes | None:
+        answer = exchange(*args)
+        pool._lanes[0].late = True
+        return answer
+
+    with monkeypatch.context() as patch:
+        patch.setattr(grammar, "_exchange", too_late)
+        assert pool.markdown_refs([b"[a](b.md)"]) == [Fault("deadline")]
+    assert pool.markdown_refs([b"[a](b.md)"]) == [first]
+    assert (pool.counts.started, dict(pool.counts.faults)) == (2, {"deadline": 1})
+
+
+def test_a_body_longer_than_a_frame_can_hold_is_never_sent(make_pool, monkeypatch) -> None:
+    """Guards a length that does not fit its four bytes; the limit is put low so the test needs no such body."""
+    monkeypatch.setattr(grammar, "MAX_BODY_BYTES", 100)
+    pool = make_pool()
+    short, over, parted = b"[a](b.md)", b"x" * 101, ((b"x" * 51, "python"), (b"x" * 51, "python"))
+    [first, refused, last] = pool.markdown_refs([short, over, short])
+    assert first == last and isinstance(first, list) and refused == Fault("reads")
+    assert pool.ask([chunk_request(parted, CHUNK)]) == [Fault("reads")]
+    assert (pool.counts.round_trips, pool.counts.started, dict(pool.counts.faults)) == (2, 1, {"reads": 2})
+
+
 def test_an_interrupted_wait_stops_the_pool_and_joins_its_threads(make_pool, monkeypatch) -> None:
+    """The interrupt comes with a body in flight that no worker answers, so only the stop can end its thread."""
     before = threading.active_count()
     pool = make_pool(command=stand_in(NEVER_ANSWERS), request_seconds=math.inf)
+    assert pool.able()
+    wait = pool._wait
 
     def interrupt(seconds: float | None) -> None:
-        raise KeyboardInterrupt
+        if pool.counts.round_trips:
+            raise KeyboardInterrupt
+        wait(seconds)
 
     monkeypatch.setattr(pool, "_wait", interrupt)
     with pytest.raises(KeyboardInterrupt):
         pool.markdown_refs([b"[a](b.md)"])
-    assert threading.active_count() == before
+    assert (pool.counts.round_trips, threading.active_count()) == (1, before)
 
 
 # ---------------------------------------------------------------------------
@@ -805,6 +878,25 @@ def test_a_dead_worker_raises_no_sigpipe() -> None:
         "pool.close()\n"
     )
     assert (ran.returncode, ran.stdout.strip()) == (0, "[Fault(why='died')]"), ran.stderr
+
+
+@posix_only
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_a_darwin_pipe_is_told_to_raise_no_sigpipe(make_pool, monkeypatch, platform: str) -> None:
+    """Darwin signals the process and not the thread that wrote, so there the pipe is told, before its first body."""
+    told: list[tuple[int, int, int]] = []
+    pool = make_pool()
+
+    def record(descriptor: int, command: int, value: int) -> None:
+        assert pool.counts.round_trips == 0
+        told.append((descriptor, command, value))
+
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr("vfs.grammar.fcntl.fcntl", record)
+    assert isinstance(pool.markdown_refs([b"[a](b.md)"])[0], list)
+    stdin = child_of(pool).stdin
+    assert stdin is not None
+    assert told == ([(stdin.fileno(), 73, 1)] if platform == "darwin" else [])
 
 
 @posix_only

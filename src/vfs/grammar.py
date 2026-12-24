@@ -77,6 +77,9 @@ from typing import TYPE_CHECKING, Any, Final, Generic, Literal, NamedTuple, Type
 from vfs.deadline import Deadline
 from vfs.native import EXPECTED_PROTOCOL, extension
 
+if sys.platform != "win32":
+    import fcntl
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from typing import IO
@@ -118,7 +121,11 @@ with 8 other busy processes on four cores.
 """
 
 MAX_BODY_BYTES: Final = 1 << 31
-"""The most text one request may carry, well inside the four bytes that hold a frame's length."""
+"""The most text one request may carry, well inside the four bytes that hold a frame's length.
+
+A longer one is never sent and has the fault ``reads``, since it is over
+what :data:`READS` lets any parse read.
+"""
 
 BOOTSTRAP: Final = """\
 import sys, _signal as s
@@ -149,6 +156,9 @@ _STOPPED: Final = b"\x02"
 
 # Windows' own number, which its subprocess module alone names.
 _CREATE_NO_WINDOW: Final = 0x08000000
+
+# Darwin's ``F_SETNOSIGPIPE``, for a Python whose fcntl module does not name it.
+_SET_NO_SIGPIPE: Final = 73
 
 _PLAIN_PYTHON: Final = r"python(w?)([0-9.]*t?)(\.exe)?"
 
@@ -236,13 +246,18 @@ class Request(Generic[T]):
         return b"".join([struct.pack("<I", sum(map(len, pieces))), *pieces])
 
     @property
+    def size(self) -> int:
+        """The bytes of its text."""
+        return sum(len(text) for _grammar, text in self.parts)
+
+    @property
     def answer_cap(self) -> int:
         """The most bytes a sound answer can take.
 
         Places stand in order, do not overlap and hold a byte each, so a part
         has at most one place of eight bytes for each byte of its text.
         """
-        return 9 + 5 * len(self.parts) + 8 * sum(len(text) for _grammar, text in self.parts)
+        return 9 + 5 * len(self.parts) + 8 * self.size
 
 
 def chunk_request(parts: Sequence[tuple[bytes, str]], chunk_size: int) -> Request[list[list[SpanRow] | None]]:
@@ -593,7 +608,7 @@ class GrammarPool:
 
     def _guarded(self, lane: _Lane, act: Callable[[_Lane], None]) -> None:
         """Run *act*, keeping what it raises for the thread that asks."""
-        # A write to a worker that ended is then an error, where a host left the signal at its default too.
+        # A write to a worker that ended is then an error on Linux, where a host left the signal at its default too.
         if hasattr(signal, "pthread_sigmask"):
             signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGPIPE})
         try:
@@ -605,6 +620,10 @@ class GrammarPool:
             self._reap(lane)
         except Exception as error:
             self._broken = error
+            with self._changed:
+                lane.deadline = None
+            # The rest of an answer may still be in the pipe, and the next body must not read it as its own.
+            self._reap(lane)
         finally:
             with self._changed:
                 self._running -= 1
@@ -621,6 +640,10 @@ class GrammarPool:
                 index = work.take()
                 if index is None:
                     return
+                if work.requests[index].size > MAX_BODY_BYTES:
+                    self.counts.faults["reads"] += 1
+                    work.answers[index] = Fault("reads")
+                    continue
                 self._begin(lane)
                 self.counts.round_trips += 1
             work.answers[index] = self._answered(lane, work.requests[index])
@@ -673,6 +696,7 @@ class GrammarPool:
             lane.child = child
             self.counts.started += 1
             self._begin(lane)
+        _raise_no_sigpipe(child)
         hello = _exchange(child, b"", 8)
         with self._changed:
             lane.deadline = None
@@ -741,6 +765,17 @@ def _kill(child: subprocess.Popen[bytes]) -> None:
     """End *child*; one that is already ending is no error, though Windows may answer as if it were."""
     with suppress(OSError):
         child.kill()
+
+
+def _raise_no_sigpipe(child: subprocess.Popen[bytes]) -> None:
+    """On Darwin, have a write to *child* after it ended be an error and no signal.
+
+    Darwin sends SIGPIPE to the process, where Linux sends it to the thread
+    that wrote, so a thread that blocks the signal does not hold it there.
+    """
+    if sys.platform == "darwin":
+        assert child.stdin is not None
+        fcntl.fcntl(child.stdin.fileno(), getattr(fcntl, "F_SETNOSIGPIPE", _SET_NO_SIGPIPE), 1)
 
 
 def _exchange(child: subprocess.Popen[bytes], frame: bytes, cap: int) -> bytes | None:
