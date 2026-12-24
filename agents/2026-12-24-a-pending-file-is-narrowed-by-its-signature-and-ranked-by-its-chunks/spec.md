@@ -1,6 +1,6 @@
 # A grep reads a pending file only when its signature admits the pattern, and a search ranks a pending file by its chunks
 
-A draft, written on 2026-12-24 and revised the same day after [its review](reviews/2026-12-24-spec-review.md), whose twenty findings, fifteen at first and five on its re-read, are each answered in the decisions below. The row, the signature, the write, `grep`'s reader and the reclaim are built, in `19cb4763` and `058df312`; the section "As built" names where the build departed from the text. The words are being built. It was checked against `dev` at `58652417`. It serves no roadmap story; it is the first landing of [a written file is searchable when its write returns](../2026-12-23-a-written-file-is-searchable-when-its-write-returns/research.md), whose studies 03, 04, 08, 09 and 10 measured what it decides. Study 10 built the signature half through the tree in a worktree and left [a patch](../2026-12-23-a-written-file-is-searchable-when-its-write-returns/spikes/10-slice/slice.patch), which is a map and not a source: it was cut at `ca00b3a6`, its tests were written after its code, and section 8 of the study names two faults left in it.
+A draft, written on 2026-12-24 and revised the same day after [its review](reviews/2026-12-24-spec-review.md), whose twenty findings, fifteen at first and five on its re-read, are each answered in the decisions below. The row, the signature, the write, `grep`'s reader and the reclaim are built, in `19cb4763` and `058df312`; and the words in `6c172aec` and `e2f4fc34`. The section "As built" names where the build departed from the text. It was checked against `dev` at `58652417`. It serves no roadmap story; it is the first landing of [a written file is searchable when its write returns](../2026-12-23-a-written-file-is-searchable-when-its-write-returns/research.md), whose studies 03, 04, 08, 09 and 10 measured what it decides. Study 10 built the signature half through the tree in a worktree and left [a patch](../2026-12-23-a-written-file-is-searchable-when-its-write-returns/spikes/10-slice/slice.patch), which is a map and not a source: it was cut at `ca00b3a6`, its tests were written after its code, and section 8 of the study names two faults left in it.
 
 ## The outcome wanted
 
@@ -101,7 +101,7 @@ Every reader pays for every pending file. The multiplier is per verb call, about
 
 ## As built
 
-Where the first half's build departed from the decisions, with its reason. The decisions above are left as they were written.
+Where the build departed from the decisions, with its reason. The decisions above are left as they were written.
 
 - Decision 8: `sig_tag` digests the fold table's own digest and not the trigram options digest. The options digest holds limits that move no bit, and the models layer may not import it.
 - Decision 6: the profile field is a boolean, `bit_test`.
@@ -112,6 +112,14 @@ Where the first half's build departed from the decisions, with its reason. The d
 - Decision 24: ten patterns add nothing to SQLAlchemy's compiled cache. asyncpg's own prepared-statement cache, which is bounded and evicts the oldest, still takes one entry a pattern.
 - Decision 19, site by site: a write, a batch, a write of tools, `accept_body` and a rendering derive before the transaction; an edit, an append and both copies derive inside it. All run off the event loop.
 - The fixed corpus of 200 files: a word admits no false candidate, and a pattern of one trigram admits 36. Over 300 one-trigram patterns the mean is 13.6 and the range 0 to 104.
+- Decision 22a: the page statement sorts nothing but its own run, and the caller orders the rows a page admits. An SQLite that cannot see the page's order built a temporary b-tree for a second sort, which a plan test of a whole-name glob refuses; one CI leg ran such an SQLite. The statement therefore carries no limit of its own and answers at most a page of rows.
+- Decision 27a: documents are numbered from 1, since the block codec refuses id 0.
+- Decision 26: the two format tags are tested in the statement that reads the fresh rows; the hash, the generation and the extension are compared in Python against the entry rows the overlay already holds. No join is made.
+- Decision 12a: a copy operation that spans more than one 8 MiB page of bodies gets no words, being over the call's limit already. A copy call of many operations has no limit across them.
+- Decision 13: the splitter's routing by extension moved from `Chunk.split_batch` to `chunking.split_files`, which the chunk pass and the write both call. The write splits one file a call of the splitter: its parallel form hangs in a forked child when handed a batch, and a test pins the single form.
+- A words value that does not decode: the byte batch that holds it is counted from its bodies, and the search answers.
+- Decision 33 holds for `search` as for `grep`: a body altered behind the store is ranked by the text its entry names, and only its preview shows the altered text.
+- Measured on the built code, 2,000 indexed and 500 pending files, 50 queries, against the same search after a refresh: with words the first ten agree at 0.998 and the first result is the same in every query; with the fresh rows deleted, 0.808 and 86%. The median search over pending files took 45 ms from words and 94 ms from bodies on SQLite, 187 and 224 ms on Postgres. Words added 2.2 ms to a 4 KB write on SQLite and 1.3 ms on Postgres, and 35 and 44 ms to a 100 KB write.
 
 ## Cost
 
