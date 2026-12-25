@@ -1,0 +1,28 @@
+diff --git a/tests/conftest.py b/tests/conftest.py
+index bab9956..8697ac1 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -25,6 +25,7 @@ from __future__ import annotations
+ import asyncio
+ import dataclasses
+ import faulthandler
++import gc
+ import io
+ import math
+ import os
+@@ -108,6 +109,15 @@ def pytest_configure(config: pytest.Config) -> None:
+     asyncio.set_event_loop(None)
+ 
+ 
++@pytest.hookimpl(trylast=True)
++def pytest_collection_finish(session: pytest.Session) -> None:
++    """Set what collection made aside from the collector: a million objects, or every full pass visits them all."""
++    gc.collect()
++    gc.freeze()
++    # A full pass is due after a hundred middle ones, not ten: it visits what thousands of tests left alive.
++    gc.set_threshold(*gc.get_threshold()[:2], 100)
++
++
+ @pytest.fixture
+ def engine() -> Iterator[Engine]:
+     """A disposable in-memory SQLite engine for DDL and Core round-trips."""
