@@ -20,6 +20,8 @@
 # name a mirror in WASIVERSE_BASE_URL (CONTRIBUTING.md, "Quality checks").
 # Legs run to completion even after a failure (CI sets fail-fast: false);
 # within a leg, a failing step ends the leg, exactly as CI steps do.
+# Two settings differ: a pull request's CI builds the extension without link-time optimisation and
+# runs one worker for each virtual core; this gate keeps the released profile and `-n auto`.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 

@@ -15,6 +15,9 @@ on:
       - "tests/**"
       - "docker/compose.test.yml"
       - "pyproject.toml"
+      - "scripts/install_built.sh"
+      - "scripts/built_extension.py"
+      - ".github/workflows/extension.yml"
       - ".github/workflows/test-dialects.yml"
   pull_request:
     paths:
@@ -23,17 +26,30 @@ on:
       - "tests/**"
       - "docker/compose.test.yml"
       - "pyproject.toml"
+      - "scripts/install_built.sh"
+      - "scripts/built_extension.py"
+      - ".github/workflows/extension.yml"
       - ".github/workflows/test-dialects.yml"
   workflow_dispatch:
 
-# A push to dev runs the pull-request checks; a newer push to dev cancels the older run,
-# and every other run takes a group of its own, its run id, so it is never cancelled.
+# A newer push to a pull request, or to dev, cancels the older run there; every other
+# run, a push to main among them, takes its own run id as its group and is never cancelled.
 concurrency:
-  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && format('{0}-dev', github.workflow) || format('{0}-{1}', github.workflow, github.run_id) }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'dev' || github.run_id }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
+  # The library every job here takes, built once for the platform.
+  extension:
+    uses: ./.github/workflows/extension.yml
+    with:
+      runner: ubuntu-24.04
+
   conformance:
+    needs: extension
     name: conformance (postgres ${{ matrix.version }}${{ matrix.driver && format(', {0}', matrix.driver) || '' }})
     runs-on: ubuntu-24.04
     # A backstop for a hang: the slowest leg takes about 17 minutes.
@@ -64,6 +80,8 @@ jobs:
             port: "15419"
             driver: psycopg
     env:
+      # `uv run` would sync the project first, and so build it again.
+      UV_NO_SYNC: "1"
       VFS_TEST_POSTGRES_URL: "${{ !matrix.driver && format('postgresql+asyncpg://vfs:vfs@localhost:{0}/vfs', matrix.port) || '' }}"
       VFS_TEST_POSTGRES_PSYCOPG_URL: "${{ matrix.driver == 'psycopg' && format('postgresql+psycopg://vfs:vfs@localhost:{0}/vfs', matrix.port) || '' }}"
     steps:
@@ -77,13 +95,16 @@ jobs:
       - name: Start Postgres ${{ matrix.version }}
         run: docker compose -f docker/compose.test.yml up -d --wait --wait-timeout 300 ${{ matrix.service }}
 
+      - name: Take the extension this run built
+        uses: actions/download-artifact@v8
+        with:
+          name: extension-${{ runner.os }}
+          path: dist/extension
+
       # The conformance contract renders real documents, and the rights tests
       # verify real tokens, so both libraries install beside the driver.
-      - name: The shell module's target, which the extension's build compiles for
-        run: rustup target add wasm32-unknown-unknown
-
-      - name: Install dependencies
-        run: uv sync --extra postgres --extra documents --extra mcp --group dev
+      - name: Install dependencies and the extension
+        run: scripts/install_built.sh dist/extension --extra postgres --extra documents --extra mcp --group dev
 
       # Container-healthy can precede login-ready; probe with the real driver
       # before handing pytest a server that refuses its first connection.
@@ -112,8 +133,9 @@ jobs:
           asyncio.run(main(sys.argv[1]))
           EOF
 
+      # Each test has a schema of its own, so four workers share the one server.
       - name: Conformance suite
-        run: uv run pytest -m ${{ matrix.driver && 'postgres_psycopg' || 'postgres' }} --tb=short -n 0
+        run: uv run pytest -m ${{ matrix.driver && 'postgres_psycopg' || 'postgres' }} --tb=short -n 4
 
       # A test past its deadline leaves every thread's stack there.
       - name: Upload the stacks of a hung test

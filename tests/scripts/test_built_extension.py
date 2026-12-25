@@ -35,6 +35,9 @@ INPUT_FILES = (
 WHEEL_NAME = "vfs_py-1.2.3-cp311-abi3-linux_x86_64.whl"
 DIST_INFO = "vfs_py-1.2.3.dist-info"
 
+# The jobs that import vfs, each of which takes the library the run built.
+TAKERS = {"test.yml": {"test", "engines"}, "lint.yml": {"lint"}, "test-dialects.yml": {"conformance"}}
+
 
 @pytest.fixture
 def checkout(tmp_path: Path) -> Path:
@@ -240,3 +243,38 @@ def test_cargos_cache_is_saved_on_dev_alone() -> None:
         if "cache/save" in str(step.get("uses")) and "~/.cargo" in str(step["with"]["path"])
     ]
     assert "github.event_name == 'push' && github.ref == 'refs/heads/dev'" in save["if"]
+
+
+@pytest.mark.parametrize("name", sorted(TAKERS))
+def test_each_job_that_imports_vfs_takes_the_library_this_run_built(name: str) -> None:
+    """A job that syncs the project builds it again, or runs on whatever its cache held."""
+    jobs = _workflow(name)["jobs"]
+    for taker in TAKERS[name]:
+        job = jobs[taker]
+        assert jobs[job["needs"]]["uses"] == "./.github/workflows/extension.yml"
+        assert job["env"]["UV_NO_SYNC"] == "1", f"{taker}: `uv run` would sync, and so build, the project"
+        (taken,) = [step for step in job["steps"] if "download-artifact" in str(step.get("uses"))]
+        assert set(taken["with"]) == {"name", "path"}, f"{taker}: the artifact may come from another run"
+        assert taken["with"]["name"] == "extension-${{ runner.os }}"
+        installs = [step for step in job["steps"] if "scripts/install_built.sh" in str(step.get("run"))]
+        assert len(installs) == 1, taker
+        assert not any("uv sync" in str(step.get("run")) for step in job["steps"]), taker
+
+
+@pytest.mark.parametrize("name", ["docs-site.yml", "extension.yml", "lint.yml", "test-dialects.yml", "test.yml"])
+def test_a_check_workflow_holds_no_right_to_write(name: str) -> None:
+    """A pull request's code runs in these jobs, so none has a token that writes or the base branch's secrets."""
+    workflow = _workflow(name)
+    assert workflow["permissions"] == {"contents": "read"}
+    assert "pull_request_target" not in workflow[True]  # PyYAML reads the key `on` as the boolean true
+    assert not any("permissions" in job or "secrets" in job for job in workflow["jobs"].values())
+
+
+@pytest.mark.parametrize("name", ["docs-site.yml", "lint.yml", "test-dialects.yml", "test.yml"])
+def test_a_newer_push_to_a_pull_request_cancels_the_older_run(name: str) -> None:
+    """One group for each pull request and one for dev; a push to main or a run by hand has a group of its own."""
+    concurrency = _workflow(name)["concurrency"]
+    assert concurrency["cancel-in-progress"] is True
+    dev = "github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'dev'"
+    group = f"github.event.pull_request.number || {dev} || github.run_id"
+    assert concurrency["group"] == "${{ github.workflow }}-${{ " + group + " }}"
