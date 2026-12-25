@@ -1,0 +1,13 @@
+by=grant hidden=2000 team=200 stale=0in: bob:alpha 1r 8,400st 12q | bob:gamma 10r 18,000st 12q | sys:gamma 10r 47,500st 10q
+by=grant hidden=8000 team=200 stale=0in: bob:alpha 1r 26,400st 12q | bob:gamma 10r 36,500st 12q | sys:gamma 10r 49,200st 10q
+by=grant hidden=16000 team=200 stale=0in: bob:alpha 1r 50,400st 12q | bob:gamma 10r 61,100st 12q | sys:gamma 10r 51,800st 10q
+by=grant hidden=2000 team=2000 stale=0in: bob:alpha 1r 13,800st 12q | bob:gamma 10r 61,000st 13q | sys:gamma 10r 47,900st 10q
+by=grant hidden=2000 team=8000 stale=0in: bob:alpha 1r 31,800st 12q | bob:gamma 10r 81,400st 13q | sys:gamma 10r 49,800st 10q
+by=everyone hidden=200 team=2000 stale=0in: bob:alpha 1r 8,100st 12q | bob:gamma 10r 55,100st 13q | sys:gamma 10r 47,400st 10q
+by=everyone hidden=200 team=8000 stale=0in: bob:alpha 1r 26,100st 12q | bob:gamma 10r 75,400st 13q | sys:gamma 10r 49,300st 10q
+by=everyone hidden=200 team=16000 stale=0in: bob:alpha 1r 50,100st 12q | bob:gamma 10r 102,500st 13q | sys:gamma 10r 51,800st 10q
+by=everyone hidden=200 team=2000 stale=2000in: bob:alpha 1r 412,100st 12q | bob:gamma 10r 454,600st 15q | sys:gamma 10r 20,200st 12q
+by=everyone hidden=200 team=8000 stale=2000in: bob:alpha 1r 446,100st 12q | bob:gamma 10r 496,500st 15q | sys:gamma 10r 41,600st 12q
+by=everyone hidden=200 team=16000 stale=4000in: bob:alpha 1r 890,100st 12q | bob:gamma 10r 944,400st 15q | sys:gamma 10r 44,800st 12q
+by=everyone hidden=200 team=16000 stale=16000in: bob:alpha 1r 3,282,100st 12q | bob:gamma 10r 3,331,100st 15q | sys:gamma 10r 28,900st 12q
+by=grant hidden=16000 team=200 stale=4000out: bob:alpha 1r 50,500st 12q | bob:gamma 10r 61,300st 12q | sys:gamma 10r 41,800st 12q
