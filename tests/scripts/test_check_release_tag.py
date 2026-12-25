@@ -97,7 +97,8 @@ def test_the_dialect_workflow_runs_every_tested_postgres_version_on_its_own_comp
     workflow = _workflow("test-dialects.yml")
     jobs = workflow["jobs"]
     assert isinstance(jobs, dict)
-    (job,) = jobs.values()
+    assert set(jobs) == {"extension", "conformance"}
+    job = jobs["conformance"]
     assert job["runs-on"] == "ubuntu-24.04"
     rows = job["strategy"]["matrix"]["include"]
     assert [row["version"] for row in rows if "driver" not in row] == ["15", "16", "17", "18", "19"]
@@ -113,7 +114,7 @@ def test_the_dialect_workflow_runs_every_tested_postgres_version_on_its_own_comp
 
 def test_every_engine_marker_has_one_dialect_workflow_row() -> None:
     """Guards an engine leg that no CI job selects, or a job whose marker no leg declares."""
-    (job,) = _workflow("test-dialects.yml")["jobs"].values()
+    job = _workflow("test-dialects.yml")["jobs"]["conformance"]
     selected = ["postgres_psycopg" if "driver" in row else "postgres" for row in job["strategy"]["matrix"]["include"]]
     assert set(selected) == set(ENGINE_URLS)
     assert "-m ${{ matrix.driver && 'postgres_psycopg' || 'postgres' }}" in str(job["steps"])

@@ -1,0 +1,51 @@
+test	setup_s	call_s	teardown_s	processor_s	child_processes_s
+tests/storage/test_conformance.py::TestSqliteConformance::test_the_roots_alone_plan_is_index_served	46.87	0.00	0.00	43.73	0.00
+tests/base/test_tools.py::test_ten_thousand_tools_rights_and_page_counts[sqlite]	0.00	45.46	0.00	44.25	0.00
+tests/storage/database/test_fresh.py::TestTheTestInTheStatement::test_the_rows_change_no_answer[sqlite]	0.00	42.31	0.02	40.09	0.00
+tests/ranking/test_harness.py::TestBaseline::test_bm25_holds_the_gate_on_vfs_native	2.14	38.29	0.00	40.18	0.00
+tests/shell/test_programs.py::test_a_step_with_a_list_is_one_call_of_its_verb[grep -l refund --files-from=/many/list-verbs4]	0.00	37.86	0.00	36.16	0.00
+tests/shell/test_programs.py::test_a_step_with_a_list_is_one_call_of_its_verb[search refund --files-from=/many/list-verbs1]	0.00	35.90	0.00	32.73	0.00
+tests/shell/test_programs.py::test_a_step_with_a_list_is_one_call_of_its_verb[traverse -n 5000 outbound --files-from=/many/list-verbs2]	0.00	34.79	0.00	30.73	0.00
+tests/shell/test_programs.py::test_a_step_with_a_list_is_one_call_of_its_verb[glob 'f*' --files-from=/many/list-verbs0]	0.00	31.51	0.00	29.44	0.00
+tests/shell/test_programs.py::test_a_step_with_a_list_is_one_call_of_its_verb[grep -c refund --files-from=- < /many/list-verbs6]	0.00	30.60	0.00	29.61	0.00
+tests/shell/test_programs.py::test_a_step_with_a_list_is_one_call_of_its_verb[traverse outbound --files-from=/many/list-verbs3]	0.00	30.34	0.00	28.80	0.00
+tests/shell/test_programs.py::test_a_step_with_a_list_is_one_call_of_its_verb[grep -L refund --files-from=/many/list-verbs5]	0.00	29.70	0.00	28.76	0.00
+tests/mcp/test_serve.py::test_the_check_asks_one_rungs_at_for_every_tool	0.00	24.15	0.00	23.38	0.00
+tests/storage/database/test_refresh.py::TestBounds::test_no_statement_grows_with_the_dirty_set_or_the_live_set	0.00	24.08	0.00	21.15	0.00
+tests/test_suite_guards.py::test_a_hung_test_fails_alone_and_leaves_every_stack_in_a_file	0.00	21.80	0.00	8.88	8.84
+tests/test_call_log_losses.py::test_a_writer_that_never_landed_a_flush_is_not_seen[file]	0.00	20.86	0.00	0.34	0.00
+tests/kernel_store/test_store.py::test_a_mount_read_returns_while_the_store_writer_is_held	0.00	20.62	0.00	0.29	0.00
+tests/base/test_policies.py::test_a_cross_mount_copy_proof_issues_the_same_statements_at_ten_and_ten_thousand_pairs	0.00	19.55	0.00	18.84	0.00
+tests/base/test_session_rewind_files.py::test_a_rewind_of_10000_written_files_sends_a_bounded_number_of_statements	0.13	19.37	0.02	16.80	0.00
+tests/base/test_glob_namespace.py::test_both_prefilters_answer_alike[name-arm]	17.13	1.65	0.00	17.52	0.00
+tests/storage/database/test_statistics.py::TestPlannerStatistics::test_two_writers_crossing_together_analyze_once	0.00	18.53	0.00	18.11	0.00
+tests/storage/test_conformance.py::TestMemoryConformance::test_a_page_of_ten_thousand_patterns_builds_each_chunk_once_a_fetch	0.00	17.51	0.00	15.34	0.00
+tests/test_suite_guards.py::test_a_test_that_swallows_its_deadline_is_ended_with_its_worker	0.00	16.43	0.00	12.51	12.48
+tests/storage/database/test_judgement_answers.py::test_each_verbs_answers_are_unchanged	0.00	16.36	0.01	15.66	0.00
+tests/programs/test_door_runs.py::test_python_reads_searches_and_writes_through_the_door	13.57	2.38	0.00	15.42	0.00
+tests/storage/database/test_judgement_answers.py::test_each_verbs_statements_are_unchanged	0.00	15.68	0.01	14.60	0.00
+tests/storage/test_conformance.py::TestSqliteConformance::test_a_page_of_ten_thousand_patterns_builds_each_chunk_once_a_fetch	0.00	15.55	0.01	14.99	0.00
+tests/shell/test_engines.py::test_a_statement_count_grows_with_the_chunks_of_the_list[grep -l refund-printed1-sqlite]	0.00	14.29	0.00	11.78	0.00
+tests/shell/test_engines.py::test_a_statement_count_grows_with_the_chunks_of_the_list[grep -c refund-printed2-sqlite]	0.00	11.74	0.00	11.62	0.00
+tests/storage/database/test_rights.py::TestPostureGate::test_a_scoped_anonymous_call_leaks_nothing_under_either_posture_order[glob-composed-private-roots-metachar]	11.61	0.04	0.00	10.70	0.00
+tests/storage/database/test_ranged_reads.py::test_ten_thousand_ranged_paths_keep_the_membership_budget[sqlite]	0.00	11.42	0.00	11.01	0.00
+tests/storage/database/test_traverse.py::TestStatements::test_ten_thousand_seeds_issue_the_declared_statement_count[sqlite]	0.00	11.31	0.02	11.14	0.00
+tests/shell/test_host.py::test_a_child_forked_while_the_runtime_starts_makes_its_own	0.00	10.99	0.00	15.03	15.00
+tests/storage/database/test_fresh.py::TestWhatAWriteSends::test_a_batch_writes_its_rows_in_bounded_executions[sqlite]	0.00	10.81	0.03	10.38	0.00
+tests/storage/database/test_traverse.py::TestStatements::test_ten_thousand_seeds_issue_the_declared_statement_count[in_list_budget=1000]	0.00	10.73	0.01	10.41	0.00
+tests/test_suite_guards.py::test_a_marker_that_cannot_be_met_fails_its_test_with_the_reason_from_a_worker	0.00	10.70	0.00	14.75	14.73
+tests/shell/test_engines.py::test_a_statement_count_grows_with_the_chunks_of_the_list[search refund-printed0-sqlite]	0.00	10.63	0.00	11.03	0.00
+tests/ranking/test_harness.py::TestHybridArms::test_vector_only_and_fused_are_recorded[hash]	0.00	10.45	0.00	11.64	0.00
+tests/storage/test_conformance.py::TestSqliteConformance::test_scope_channel_searches_as_composition[fan]	0.00	10.35	0.02	7.44	0.00
+tests/storage/database/test_writes.py::TestRequiredVid::test_a_key_for_every_row_adds_no_statement[10000]	0.00	10.10	0.00	9.67	0.00
+tests/programs/test_door.py::test_an_edit_past_the_body_bound_is_refused	0.00	9.98	0.01	9.78	0.00
+tests/test_suite_guards.py::test_a_run_with_no_hang_leaves_no_file	0.00	9.86	0.00	9.88	9.86
+tests/base/test_copy_across_mounts_at_scale.py::test_ten_thousand_files_copy_across_mounts_bounded_and_offloaded	0.00	9.72	0.00	9.27	0.00
+tests/test_bin_words.py::test_a_hidden_tool_leaves_no_trace_among_the_words	0.00	9.71	0.00	9.11	0.00
+tests/ranking/test_harness.py::TestDeterminism::test_the_merge_ordered_top10_pin_holds_on_two_sqlite_mounts	0.00	9.65	0.00	9.27	0.00
+tests/storage/database/test_statistics.py::TestPlannerStatistics::test_another_pooled_connection_is_replaced_after_a_second_crossing	0.00	9.57	0.00	9.32	0.00
+tests/base/test_glob_namespace.py::test_a_wide_scoped_glob_builds_roots_plus_arms	0.00	9.44	0.00	9.18	0.00
+tests/base/test_session_guard.py::test_ten_thousand_files_read_and_then_written_through_a_session	0.14	9.26	0.01	8.80	0.00
+tests/storage/database/test_grants_read.py::test_every_read_verb_answers_the_same_reading_grants_as_sent_them[sqlite]	0.00	9.34	0.00	9.13	0.00
+tests/ranking/test_harness.py::TestArms::test_the_router_merge_beats_the_floors	0.00	8.96	0.00	8.75	0.00
+tests/storage/database/test_grep.py::TestPushdownBindAccounting::test_a_caller_of_many_grants_packs_within_the_depth_budget	0.00	8.94	0.00	8.14	0.00

@@ -10,6 +10,10 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "pyproject.toml"
+      - "README.md"
+      - "LICENSE"
+      - "scripts/install_built.sh"
+      - "scripts/built_extension.py"
       - ".github/workflows/**"
   pull_request:
     paths:
@@ -19,18 +23,80 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "pyproject.toml"
+      - "scripts/install_built.sh"
+      - "scripts/built_extension.py"
       - ".github/workflows/**"
 
-# A push to dev runs the pull-request checks; a newer push to dev cancels the older run,
-# and every other run takes a group of its own, its run id, so it is never cancelled.
+# A newer push to a pull request, or to dev, cancels the older run there; every other
+# run, a push to main among them, takes its own run id as its group and is never cancelled.
 concurrency:
-  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && format('{0}-dev', github.workflow) || format('{0}-{1}', github.workflow, github.run_id) }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'dev' || github.run_id }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
+  # The library every job here takes, built once for the platform.
+  extension:
+    uses: ./.github/workflows/extension.yml
+    with:
+      runner: ubuntu-24.04
+
+  extension-engines:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    uses: ./.github/workflows/extension.yml
+    with:
+      runner: ${{ matrix.os }}
+
+  # The caches a pull request starts from: dev tests the released build, so the quick one is made beside it.
+  extension-kept:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    uses: ./.github/workflows/extension.yml
+    with:
+      runner: ${{ matrix.os }}
+      keep-only: true
+
+  # Lint, format and types read the source alone, so they need no extension and answer first.
+  quick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      UV_NO_SYNC: "1"
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v8.3.2
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies, without vfs itself
+        run: uv sync --all-extras --group dev --group docs --no-install-project
+
+      - name: Lint
+        run: uv run ruff check src/ tests/
+
+      - name: Format check
+        run: uv run ruff format --check src/ tests/
+
+      - name: Type check
+        run: uv run ty check src/ tests/
+
   shell:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # A third of the time; with 16 units a test overflows its stack. The released profile is
+      # tested by `scripts/ci.sh`, and inside the extension on `dev`.
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
     steps:
       - uses: actions/checkout@v6
 
@@ -50,10 +116,14 @@ jobs:
         run: scripts/shell_score.sh
 
   test:
+    needs: extension
     runs-on: ubuntu-latest
-    # A backstop for a hang outside any test: a run takes 29 to 37 minutes, and about 48 on the
-    # leg that measures coverage across 15,696 tests, so a limit of 45 cut a healthy run at 97%.
+    # A backstop for a hang outside any test, set well over a healthy run. What sets that run's time
+    # is one worker for each virtual core, and the coverage that Python 3.13 measures.
     timeout-minutes: 60
+    env:
+      # `uv run` would sync the project first, and so build it again.
+      UV_NO_SYNC: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -65,11 +135,14 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: The shell module's target, which the extension's build compiles for
-        run: rustup target add wasm32-unknown-unknown
+      - name: Take the extension this run built
+        uses: actions/download-artifact@v8
+        with:
+          name: extension-${{ runner.os }}
+          path: dist/extension
 
-      - name: Install dependencies
-        run: uv sync --all-extras --group dev --group docs
+      - name: Install dependencies and the extension
+        run: scripts/install_built.sh dist/extension --all-extras --group dev --group docs
 
       # The program store alone is kept between runs: a restored compiled cache is a copy, which wasiverse
       # refuses, so the download below fetches this machine's compiled programs on every run.
@@ -86,22 +159,13 @@ jobs:
       - name: Download the programs
         run: uv run wasiverse download --all
 
-      - name: Lint
-        run: uv run ruff check src/ tests/
-
-      - name: Format check
-        run: uv run ruff format --check src/ tests/
-
-      - name: Type check
-        if: matrix.python-version == '3.13'
-        run: uv run ty check src/ tests/
-
       # Every program must be downloaded, so a broken download never deselects its tests in silence.
       - name: Tests
         env:
           VFS_TEST_PROGRAMS_REQUIRED: "1"
         run: >-
           uv run pytest --tb=short
+          -n logical
           ${{ matrix.python-version == '3.13' && '--cov --cov-report=term-missing --cov-report=xml --cov-fail-under=100' || '' }}
 
       # A test past its deadline leaves every thread's stack there, since xdist drops a worker's stderr.
@@ -128,15 +192,20 @@ jobs:
   # WebAssembly fault is caught differs on each, so the order of the engines and the shell's own traps
   # are run there. The whole suite is not.
   engines:
+    needs: extension-engines
+    # One platform's failed build does not hide the other's tests; its own job stops for want of the library.
+    if: ${{ !cancelled() }}
     name: engines (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # A backstop for a hang: the build of the extension is most of the run.
+    # A backstop for a hang.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
     env:
+      # `uv run` would sync the project first, and so build it again.
+      UV_NO_SYNC: "1"
       # Windows reads a text file in the machine's code page unless it is told otherwise.
       PYTHONUTF8: "1"
       # The runner's own Python on macOS has a sqlite3 that loads no extension, and vfs loads sqlite-vec.
@@ -154,11 +223,16 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: The shell module's target, which the extension's build compiles for
-        run: rustup target add wasm32-unknown-unknown
+      - name: Take the extension this run built
+        uses: actions/download-artifact@v8
+        with:
+          name: extension-${{ runner.os }}
+          path: dist/extension
 
-      - name: Install dependencies
-        run: uv sync --all-extras --group dev
+      # The script is bash; the default shell of Windows is not.
+      - name: Install dependencies and the extension
+        shell: bash
+        run: scripts/install_built.sh dist/extension --all-extras --group dev
 
       - name: Download two programs
         run: uv run wasiverse download jq awk

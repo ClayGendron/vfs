@@ -65,7 +65,7 @@ Before any commit touching `src/`, `tests/`, `crates/` or `pyproject.toml`, run 
 scripts/ci.sh
 ```
 
-It mirrors the CI Tests job's Python 3.13 leg exactly: install, lint, format, types, tests under 100% coverage, the docs fences and the wheel budget, about a minute warm. Green here means green there. `scripts/ci.sh 3.14` reproduces one other matrix leg when CI goes red; the other legs are CI's job on every push, not a local gate.
+It mirrors the CI Tests job's Python 3.13 leg exactly: install, lint, format, types, tests under 100% coverage, the docs fences and the wheel budget, about a minute warm. Green here means green there. Three settings differ: a pull request's CI builds the extension without link-time optimisation, every CI run tests the shell crate without it, and CI runs one worker for each virtual core. CI also runs lint, format and types in a job of their own. `scripts/ci.sh 3.14` reproduces one other matrix leg when CI goes red; the other legs are CI's job on every push, not a local gate.
 
 ## The docs site
 

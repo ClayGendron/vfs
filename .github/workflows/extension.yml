@@ -1,0 +1,121 @@
+name: Extension
+
+# The compiled extension for one platform, built once and passed to the jobs that test with it.
+# It is kept under a key that names all it is made from, and a miss builds it: there is no
+# fallback key, since a library from other code would pass tests for code that is not there.
+#
+# A pull request takes the quick build. A push to dev or main takes the released one, so the
+# form that ships is what the suite runs on there.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: The runner to build on
+        type: string
+        required: true
+      keep-only:
+        description: Make the quick build for the caches of later pull requests, and pass nothing on
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    # A backstop for a hang: a released build from nothing takes about 11 minutes on Windows.
+    timeout-minutes: 40
+    env:
+      PROFILE: ${{ (inputs.keep-only || github.event_name == 'pull_request') && 'quick' || 'released' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The digest reads the bytes of each file, so they are the same on every platform.
+      - name: Keep line endings as they are stored, and allow a long path
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v8.3.2
+        with:
+          python-version: "3.13"
+          enable-cache: false
+
+      - name: Name what the extension is made from
+        id: key
+        run: |
+          inputs=$(uv run --no-project python scripts/built_extension.py inputs)
+          compiler=$(rustc -vV | git hash-object --stdin)
+          machine="$RUNNER_OS-$RUNNER_ARCH-${ImageOS:-none}-${compiler:0:16}-$PROFILE"
+          echo "inputs=$inputs" >> "$GITHUB_OUTPUT"
+          echo "library=extension-$machine-$inputs" >> "$GITHUB_OUTPUT"
+          echo "cargo=cargo-$machine" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the extension
+        id: library
+        uses: actions/cache/restore@v5
+        with:
+          path: dist/extension
+          key: ${{ steps.key.outputs.library }}
+
+      - name: Restore cargo's downloads and its build of the dependencies
+        id: cargo
+        if: steps.library.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+            target
+          key: ${{ steps.key.outputs.cargo }}-${{ hashFiles('Cargo.lock') }}
+
+      # Half the time of the released profile from nothing, and seconds over a warm target.
+      - name: Set the quick profile
+        if: env.PROFILE == 'quick'
+        run: |
+          echo "CARGO_PROFILE_RELEASE_LTO=off" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
+
+      # Cargo judges a source by its date, so this repository's own crates are always built anew.
+      - name: Build the extension
+        if: steps.library.outputs.cache-hit != 'true'
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo clean --release -p vfs-core -p vfs-shell -p vfs-shell-wasm
+          uv build --wheel -o dist/wheel
+          uv run --no-project python scripts/built_extension.py pack dist/wheel dist/extension \
+            --inputs "${{ steps.key.outputs.inputs }}" --profile "$PROFILE"
+
+      - name: Keep the extension
+        if: steps.library.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: dist/extension
+          key: ${{ steps.key.outputs.library }}
+
+      # Every pull request reads the caches of dev and none reads another's, so only dev's is worth its size.
+      - name: Keep cargo's downloads and its build of the dependencies
+        if: >-
+          steps.library.outputs.cache-hit != 'true' && steps.cargo.outputs.cache-hit != 'true'
+          && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+            target
+          key: ${{ steps.key.outputs.cargo }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Pass the extension to the other jobs of this run
+        if: ${{ !inputs.keep-only }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: extension-${{ runner.os }}
+          path: dist/extension/
+          if-no-files-found: error

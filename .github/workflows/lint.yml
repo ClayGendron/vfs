@@ -12,6 +12,9 @@ on:
       - "tests/lint/**"
       - "AGENTS.md"
       - "scripts/unwrap_context.py"
+      - "scripts/install_built.sh"
+      - "scripts/built_extension.py"
+      - ".github/workflows/extension.yml"
       - ".github/workflows/lint.yml"
   pull_request:
     paths:
@@ -19,20 +22,33 @@ on:
       - "tests/lint/**"
       - "AGENTS.md"
       - "scripts/unwrap_context.py"
+      - "scripts/install_built.sh"
+      - "scripts/built_extension.py"
+      - ".github/workflows/extension.yml"
       - ".github/workflows/lint.yml"
 
-# A push to dev runs the pull-request checks; a newer push to dev cancels the older run,
-# and every other run takes a group of its own, its run id, so it is never cancelled.
+# A newer push to a pull request, or to dev, cancels the older run there; every other
+# run, a push to main among them, takes its own run id as its group and is never cancelled.
 concurrency:
-  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && format('{0}-dev', github.workflow) || format('{0}-{1}', github.workflow, github.run_id) }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'dev' || github.run_id }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
+  # The library every job here takes, built once for the platform.
+  extension:
+    uses: ./.github/workflows/extension.yml
+    with:
+      runner: ubuntu-24.04
+
   lint:
+    needs: extension
     runs-on: ubuntu-latest
+    env:
+      # `uv run` would sync the project first, and so build it again.
+      UV_NO_SYNC: "1"
     steps:
       - uses: actions/checkout@v6
 
@@ -40,11 +56,14 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: The shell module's target, which the extension's build compiles for
-        run: rustup target add wasm32-unknown-unknown
+      - name: Take the extension this run built
+        uses: actions/download-artifact@v8
+        with:
+          name: extension-${{ runner.os }}
+          path: dist/extension
 
-      - name: Install dependencies
-        run: uv sync --all-extras --group dev
+      - name: Install dependencies and the extension
+        run: scripts/install_built.sh dist/extension --all-extras --group dev
 
       - name: The shape of the documents and the tooling
         run: uv run pytest tests/lint -n 0 -p no:cacheprovider --tb=short

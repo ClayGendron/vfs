@@ -1,0 +1,127 @@
+('Dialect tests', 'conformance (postgres 15)') QUEUE n= 90 min=1 med=2 p90=535 max=1745 | RUN n= 90 min=868 med=1248 p90=1545 max=1639
+      Run actions/checkout@v6 n= 90 min=2 med=5 p90=7 max=9
+      Run astral-sh/setup-uv@v8.3.2 n= 90 min=2 med=4 p90=7 max=11
+      Start Postgres 15 n= 90 min=10 med=16 p90=20 max=25
+      Install dependencies n= 90 min=159 med=215 p90=267 max=407
+      Conformance suite n= 90 min=663 med=1000 p90=1246 max=1333
+('Dialect tests', 'conformance (postgres 16)') QUEUE n= 92 min=1 med=2 p90=554 max=1616 | RUN n= 92 min=893 med=1266 p90=1567 max=1737
+      Run actions/checkout@v6 n= 92 min=3 med=5 p90=7 max=9
+      Run astral-sh/setup-uv@v8.3.2 n= 92 min=2 med=4 p90=6 max=9
+      Start Postgres 16 n= 92 min=10 med=16 p90=20 max=33
+      Install dependencies n= 92 min=167 med=210 p90=267 max=287
+      Conformance suite n= 92 min=676 med=1025 p90=1260 max=1420
+('Dialect tests', 'conformance (postgres 17)') QUEUE n= 91 min=1 med=2 p90=520 max=1639 | RUN n= 91 min=852 med=1317 p90=1555 max=1612
+      Run actions/checkout@v6 n= 91 min=3 med=5 p90=7 max=9
+      Run astral-sh/setup-uv@v8.3.2 n= 91 min=1 med=4 p90=7 max=8
+      Start Postgres 17 n= 91 min=10 med=15 p90=18 max=25
+      Install dependencies n= 91 min=160 med=222 p90=268 max=276
+      Conformance suite n= 91 min=616 med=1047 p90=1258 max=1317
+('Dialect tests', 'conformance (postgres 18)') QUEUE n= 92 min=1 med=2 p90=867 max=1771 | RUN n= 92 min=856 med=1262 p90=1564 max=1681
+      Run actions/checkout@v6 n= 92 min=3 med=5 p90=7 max=9
+      Run astral-sh/setup-uv@v8.3.2 n= 92 min=1 med=4 p90=7 max=13
+      Start Postgres 18 n= 92 min=9 med=16 p90=19 max=21
+      Install dependencies n= 92 min=166 med=212 p90=265 max=286
+      Conformance suite n= 92 min=651 med=1020 p90=1267 max=1381
+('Dialect tests', 'conformance (postgres 19)') QUEUE n= 97 min=1 med=3 p90=831 max=1663 | RUN n= 97 min=890 med=1275 p90=1528 max=1651
+      Run actions/checkout@v6 n= 97 min=3 med=5 p90=7 max=8
+      Run astral-sh/setup-uv@v8.3.2 n= 97 min=1 med=4 p90=7 max=12
+      Start Postgres 19 n= 97 min=10 med=16 p90=19 max=25
+      Install dependencies n= 97 min=170 med=214 p90=267 max=279
+      Conformance suite n= 97 min=664 med=1037 p90=1230 max=1350
+('Dialect tests', 'conformance (postgres 19, psycopg)') QUEUE n= 98 min=1 med=2 p90=832 max=1869 | RUN n= 98 min=561 med=718 p90=873 max=1053
+      Run actions/checkout@v6 n= 98 min=2 med=5 p90=7 max=8
+      Run astral-sh/setup-uv@v8.3.2 n= 98 min=1 med=5 p90=7 max=13
+      Start Postgres 19 n= 98 min=9 med=15 p90=19 max=23
+      Install dependencies n= 98 min=165 med=214 p90=267 max=325
+      Conformance suite n= 98 min=332 med=469 p90=583 max=689
+('Docs site', 'check') QUEUE n= 94 min=5 med=7 p90=358 max=621 | RUN n= 94 min=81 med=122 p90=137 max=1147
+      Run actions/checkout@v6 n= 94 min=2 med=4 p90=5 max=13
+      Run astral-sh/setup-uv@v8.3.2 n= 94 min=1 med=3 p90=3 max=6
+      Install the app and the browser its layout tests run in n= 94 min=13 med=18 p90=33 max=1055
+      Export, build, type check and test the docs n= 94 min=55 med=79 p90=96 max=109
+('Lint', 'lint') QUEUE n= 80 min=5 med=8 p90=460 max=1672 | RUN n= 80 min=182 med=242 p90=297 max=310
+      Run actions/checkout@v6 n= 80 min=2 med=4 p90=5 max=6
+      Run astral-sh/setup-uv@v8.3.2 n= 80 min=1 med=3 p90=3 max=6
+      Install dependencies n= 80 min=159 med=212 p90=263 max=276
+      The shape of the documents and the tooling n= 80 min=10 med=16 p90=20 max=23
+('Publish to PyPI', 'sdist') QUEUE n=  2 min=7 med=7 p90=7 max=7 | RUN n=  2 min=16 med=19 p90=16 max=22
+      Run actions/checkout@v6 n=  2 min=3 med=4 p90=3 max=4
+      Run PyO3/maturin-action@v1 n=  2 min=8 med=8 p90=8 max=9
+('Publish to PyPI', 'wheel linux-aarch64') QUEUE n=  2 min=4 med=4 p90=4 max=4 | RUN n=  2 min=181 med=218 p90=181 max=254
+      Run actions/checkout@v6 n=  2 min=4 med=4 p90=4 max=5
+      Run PyO3/maturin-action@v1 n=  2 min=167 med=204 p90=167 max=240
+('Publish to PyPI', 'wheel linux-x86_64') QUEUE n=  2 min=2 med=2 p90=2 max=2 | RUN n=  2 min=247 med=290 p90=247 max=333
+      Run actions/checkout@v6 n=  2 min=7 med=8 p90=7 max=8
+      Run PyO3/maturin-action@v1 n=  2 min=229 med=272 p90=229 max=314
+('Publish to PyPI', 'wheel macos-aarch64') QUEUE n=  2 min=3 med=138 p90=3 max=272 | RUN n=  2 min=218 med=296 p90=218 max=373
+      Run actions/checkout@v6 n=  2 min=7 med=8 p90=7 max=8
+      Run PyO3/maturin-action@v1 n=  2 min=198 med=273 p90=198 max=348
+      Run actions/upload-artifact@v7 n=  2 min=3 med=3 p90=3 max=3
+('Publish to PyPI', 'wheel macos-x86_64') QUEUE n=  2 min=3 med=118 p90=3 max=234 | RUN n=  2 min=883 med=908 p90=883 max=932
+      Set up job n=  2 min=3 med=4 p90=3 max=5
+      Run actions/checkout@v6 n=  2 min=11 med=11 p90=11 max=11
+      The shell module's target, which the extension's build compi n=  2 min=4 med=4 p90=4 max=4
+      Run PyO3/maturin-action@v1 n=  2 min=852 med=877 p90=852 max=902
+      Run actions/upload-artifact@v7 n=  2 min=3 med=3 p90=3 max=3
+('Publish to PyPI', 'wheel windows-x64') QUEUE n=  1 min=2 med=2 p90=2 max=2 | RUN n=  1 min=774 med=774 p90=774 max=774
+      Run actions/checkout@v6 n=  1 min=11 med=11 p90=11 max=11
+      The shell module's target, which the extension's build compi n=  1 min=5 med=5 p90=5 max=5
+      Run PyO3/maturin-action@v1 n=  1 min=747 med=747 p90=747 max=747
+      Run actions/upload-artifact@v7 n=  1 min=3 med=3 p90=3 max=3
+      Post Run actions/checkout@v6 n=  1 min=3 med=3 p90=3 max=3
+('Tests', 'engines (macos-latest)') QUEUE n= 62 min=2 med=11 p90=285 max=1273 | RUN n= 62 min=245 med=390 p90=436 max=486
+      Run actions/checkout@v6 n= 62 min=5 med=8 p90=9 max=15
+      Run astral-sh/setup-uv@v8.3.2 n= 62 min=2 med=3 p90=4 max=5
+      Install dependencies n= 62 min=195 med=320 p90=358 max=402
+      Download two programs n= 62 min=1 med=3 p90=3 max=4
+      Both engines in one process n= 62 min=13 med=23 p90=28 max=31
+      The shell's budgets and traps n= 62 min=10 med=19 p90=24 max=25
+      The grammar workers n=  4 min=18 med=25 p90=27 max=29
+      Complete job n= 62 min=1 med=3 p90=4 max=8
+('Tests', 'engines (windows-latest)') QUEUE n= 32 min=1 med=3 p90=139 max=762 | RUN n= 32 min=447 med=746 p90=834 max=1008
+      Run actions/checkout@v6 n= 32 min=7 med=11 p90=13 max=15
+      Run astral-sh/setup-uv@v8.3.2 n= 32 min=3 med=10 p90=12 max=12
+      The shell module's target, which the extension's build compi n= 32 min=3 med=4 p90=6 max=9
+      Install dependencies n= 32 min=394 med=660 p90=753 max=918
+      Download two programs n= 32 min=2 med=3 p90=5 max=8
+      Both engines in one process n= 32 min=13 med=20 p90=22 max=23
+      The shell's budgets and traps n= 32 min=11 med=21 p90=24 max=25
+      The grammar workers n=  4 min=22 med=28 p90=29 max=29
+('Tests', 'shell') QUEUE n=106 min=5 med=9 p90=502 max=1999 | RUN n=106 min=305 med=414 p90=516 max=538
+      Run actions/checkout@v6 n=106 min=2 med=4 p90=5 max=12
+      Lint the shell crate n=106 min=8 med=15 p90=19 max=35
+      Test the shell crate n=106 min=240 med=328 p90=416 max=432
+      Build the machine for WebAssembly n=106 min=18 med=25 p90=30 max=31
+      Print the corpus score n=106 min=28 med=39 p90=47 max=49
+('Tests', 'test (3.11)') QUEUE n= 85 min=5 med=8 p90=613 max=1771 | RUN n= 85 min=1538 med=2347 p90=3046 max=3401
+      Run actions/checkout@v6 n= 85 min=1 med=4 p90=5 max=24
+      Run astral-sh/setup-uv@v8.3.2 n= 85 min=1 med=3 p90=6 max=8
+      Install dependencies n= 85 min=156 med=215 p90=265 max=282
+      Download the programs n= 54 min=3 med=6 p90=15 max=24
+      Tests n= 85 min=1308 med=2109 p90=2766 max=3092
+('Tests', 'test (3.12)') QUEUE n= 89 min=4 med=7 p90=664 max=1877 | RUN n= 89 min=1473 med=2238 p90=2904 max=3357
+      Run actions/checkout@v6 n= 89 min=2 med=4 p90=5 max=11
+      Run astral-sh/setup-uv@v8.3.2 n= 89 min=1 med=3 p90=6 max=8
+      Install dependencies n= 89 min=158 med=211 p90=266 max=302
+      Download the programs n= 56 min=4 med=7 p90=14 max=19
+      Tests n= 89 min=1243 med=1979 p90=2617 max=3023
+('Tests', 'test (3.13)') QUEUE n= 81 min=5 med=7 p90=682 max=1913 | RUN n= 81 min=1482 med=2205 p90=2941 max=3189
+      Run actions/checkout@v6 n= 81 min=2 med=4 p90=5 max=7
+      Run astral-sh/setup-uv@v8.3.2 n= 81 min=1 med=3 p90=4 max=7
+      Install dependencies n= 81 min=165 med=215 p90=267 max=287
+      Download the programs n= 54 min=4 med=7 p90=17 max=23
+      Tests n= 81 min=1245 med=1931 p90=2626 max=2859
+      Doc examples n= 81 min=3 med=5 p90=6 max=8
+      Upload coverage n= 81 min=3 med=4 p90=4 max=6
+('Tests', 'test (3.14)') QUEUE n= 81 min=5 med=7 p90=771 max=1896 | RUN n= 81 min=1232 med=2169 p90=2858 max=3106
+      Run actions/checkout@v6 n= 81 min=2 med=4 p90=5 max=11
+      Run astral-sh/setup-uv@v8.3.2 n= 81 min=1 med=3 p90=6 max=8
+      Install dependencies n= 81 min=165 med=215 p90=268 max=278
+      Download the programs n= 48 min=3 med=7 p90=15 max=20
+      Tests n= 81 min=1048 med=1924 p90=2572 max=2804
+('Tests', 'test (3.15)') QUEUE n= 91 min=5 med=9 p90=874 max=1963 | RUN n= 91 min=1401 med=2263 p90=2946 max=3174
+      Run actions/checkout@v6 n= 91 min=2 med=4 p90=5 max=7
+      Run astral-sh/setup-uv@v8.3.2 n= 91 min=1 med=4 p90=6 max=7
+      Install dependencies n= 91 min=158 med=213 p90=266 max=292
+      Download the programs n= 57 min=4 med=7 p90=15 max=22
+      Tests n= 91 min=1185 med=2027 p90=2656 max=2879

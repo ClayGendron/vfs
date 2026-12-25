@@ -1,0 +1,10 @@
+touch vfs-core, warm deps, as released: 133.858761687 s rc=0
+touch vfs-shell, warm deps, as released: 186.115560207 s rc=0
+cold, lto off, 16 units: 160.319264835 s rc=0
+touch vfs-core, lto off, 16 units: 8.189737064 s rc=0
+touch vfs-shell, lto off, 16 units: 34.617438082 s rc=0
+-rwxr-xr-x 1 root root 111059632 Dec 25 01:38 src/vfs/_native.abi3.so
+1.3G	t-ci
+shell crate tests cold, as CI: 387.993038542 s rc=0
+shell crate tests cold, lto off 16 units: 88.899205442 s rc=101
+shell crate tests cold, lto off 16 units opt 1: 104.688560735 s rc=0

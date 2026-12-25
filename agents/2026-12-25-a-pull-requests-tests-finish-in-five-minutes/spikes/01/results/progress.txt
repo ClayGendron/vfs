@@ -1,0 +1,29 @@
+test (3.14) build 259 start->session 36 {10: 218, 25: 837, 50: 1364, 75: 1768, 90: 1944, 95: 2061, 99: 2164, 100: 2184} summary-end 2184
+test (3.15) build 265 start->session 46 {10: 238, 25: 901, 50: 1434, 75: 1881, 90: 2053, 95: 2212, 99: 2317, 100: 2341} summary-end 2341
+test (3.12) build 253 start->session 55 {10: 239, 25: 911, 50: 1450, 75: 1883, 90: 2067, 95: 2220, 99: 2330, 100: 2352} summary-end 2352
+test (3.11) build 269 start->session 53 {10: 244, 25: 928, 50: 1485, 75: 1935, 90: 2157, 95: 2299, 99: 2419, 100: 2436} summary-end 2436
+test (3.13) build 203 start->session 43 {10: 180, 25: 694, 50: 1117, 75: 1467, 90: 1612, 95: 1737, 99: 1829, 100: 1848} summary-end 1849
+conformance (postgres 19, psycopg) build 266 start->session 48 {10: 43, 25: 112, 50: 284, 75: 392, 90: 468, 95: 468, 99: 510, 100: 510} summary-end 510
+conformance (postgres 17) build 173 start->session 33 {10: 63, 25: 291, 50: 471, 75: 602, 90: 719, 95: 778, 99: 795, 100: 800} summary-end 800
+conformance (postgres 19) build 233 start->session 44 {10: 92, 25: 423, 50: 689, 75: 877, 90: 1030, 95: 1115, 99: 1141, 100: 1146} summary-end 1146
+conformance (postgres 15) build 224 start->session 45 {10: 86, 25: 407, 50: 646, 75: 821, 90: 970, 95: 1047, 99: 1073, 100: 1077} summary-end 1077
+conformance (postgres 18) build 204 start->session 41 {10: 84, 25: 391, 50: 633, 75: 807, 90: 941, 95: 1020, 99: 1043, 100: 1048} summary-end 1048
+conformance (postgres 16) build 211 start->session 43 {10: 86, 25: 391, 50: 621, 75: 789, 90: 926, 95: 1003, 99: 1024, 100: 1029} summary-end 1029
+test (3.14) build 258 start->session 39 {10: 236, 25: 874, 50: 1401, 75: 1873, 90: 2056, 95: 2191, 99: 2298, 100: 2326} summary-end 2326
+test (3.12) build 182 start->session 46 {10: 158, 25: 607, 50: 963, 75: 1296, 90: 1435, 95: 1541, 99: 1618, 100: 1637} summary-end 1637
+test (3.11) build 206 start->session 50 {10: 201, 25: 733, 50: 1171, 75: 1582, 90: 1769, 95: 1900, 99: 1989, 100: 2021} summary-end 2021
+test (3.13) build 210 start->session 35 {10: 157, 25: 595, 50: 959, 75: 1292, 90: 1410, 95: 1514, 99: 1587, 100: 1607} summary-end 1608
+test (3.15) build 192 start->session 37 {10: 154, 25: 598, 50: 966, 75: 1323, 90: 1473, 95: 1580, 99: 1660, 100: 1676} summary-end 1676
+conformance (postgres 19, psycopg) build 207 start->session 38 {10: 29, 25: 78, 50: 209, 75: 290, 90: 344, 95: 344, 99: 375, 100: 375} summary-end 375
+test (3.14) build 211 start->session 31 {10: 194, 25: 713, 50: 1145, 75: 1543, 90: 1683, 95: 1787, 99: 1875, 100: 1892} summary-end 1892
+test (3.12) build 206 start->session 50 {10: 207, 25: 746, 50: 1202, 75: 1645, 90: 1814, 95: 1950, 99: 2043, 100: 2074} summary-end 2074
+test (3.13) build 173 start->session 32 {10: 147, 25: 531, 50: 853, 75: 1172, 90: 1303, 95: 1403, 99: 1476, 100: 1496} summary-end 1497
+test (3.15) build 257 start->session 45 {10: 253, 25: 932, 50: 1502, 75: 2055, 90: 2244, 95: 2409, 99: 2525, 100: 2549} summary-end 2549
+engines (windows-latest) build 569 start->session 7 {10: 13, 25: 13, 50: 13, 75: 13, 90: 13, 95: 13, 99: 13, 100: 13} summary-end 13
+engines (macos-latest) build 193 start->session 4 {10: 10, 25: 10, 50: 10, 75: 10, 90: 10, 95: 10, 99: 10, 100: 10} summary-end 10
+test (3.11) build 215 start->session 52 {10: 213, 25: 770, 50: 1255, 75: 1740, 90: 1962, 95: 2116, 99: 2202, 100: 2258} summary-end 2258
+conformance (postgres 18) build 211 start->session 37 {10: 86, 25: 381, 50: 617, 75: 793, 90: 936, 95: 1013, 99: 1036, 100: 1041} summary-end 1041
+conformance (postgres 15) build 210 start->session 37 {10: 84, 25: 383, 50: 615, 75: 786, 90: 932, 95: 1009, 99: 1031, 100: 1035} summary-end 1046
+conformance (postgres 17) build 263 start->session 45 {10: 103, 25: 486, 50: 772, 75: 985, 90: 1177, 95: 1269, 99: 1296, 100: 1299} summary-end 1299
+conformance (postgres 16) build 275 start->session 49 {10: 106, 25: 479, 50: 765, 75: 980, 90: 1174, 95: 1271, 99: 1299, 100: 1303} summary-end 1303
+conformance (postgres 19) build 210 start->session 37 {10: 79, 25: 340, 50: 540, 75: 694, 90: 810, 95: 878, 99: 897, 100: 901} summary-end 901

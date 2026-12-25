@@ -27,10 +27,10 @@ on:
       - "uv.lock"
       - ".github/workflows/docs-site.yml"
 
-# A push to dev runs the pull-request checks; a newer push to dev cancels the older run,
-# and every other run takes a group of its own, its run id, so it is never cancelled.
+# A newer push to a pull request, or to dev, cancels the older run there; every other
+# run, a push to main among them, takes its own run id as its group and is never cancelled.
 concurrency:
-  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && format('{0}-dev', github.workflow) || format('{0}-{1}', github.workflow, github.run_id) }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'dev' || github.run_id }}
   cancel-in-progress: true
 
 permissions:
