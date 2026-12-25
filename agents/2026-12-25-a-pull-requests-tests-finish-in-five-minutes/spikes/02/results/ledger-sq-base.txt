@@ -1,0 +1,43 @@
+processor, own 4117 s, child processes 4583 s
+bucket	times	wall_s	thread_processor_s	ms_each
+test protocol	17504	4685.52	4043.04	267.68
+statement sent	4548302	2280.69	1280.42	0.50
+first touch	10378	686.26	464.31	66.13
+sent: sqlite BEGIN	371311	576.37	343.85	1.55
+sent: sqlite SELECT	956151	532.13	310.09	0.56
+gc generation 2	373	409.65	385.74	1098.25
+sent: sqlite INSERT	697368	380.86	192.21	0.55
+statement compiled	1272297	375.58	360.77	0.30
+sent: sqlite PRAGMA	1036798	360.94	216.29	0.35
+create_all	10443	351.34	230.06	33.64
+connection opened	17739	126.12	62.35	7.11
+sent: sqlite CREATE TABLE	335112	103.31	47.52	0.31
+sent: sqlite CREATE INDEX	341489	86.08	44.03	0.25
+gc generation 0	112205	70.20	65.55	0.63
+sent: sqlite UPDATE	206270	67.98	30.05	0.33
+gc generation 1	10197	67.69	63.33	6.64
+ddl compiled	700880	64.84	63.42	0.09
+host closed	20556	50.01	14.96	2.43
+sent: sqlite ANALYZE	92288	42.73	23.70	0.46
+sent: sqlite SAVEPOINT	213902	41.09	25.42	0.19
+sent: sqlite RELEASE	213765	37.39	22.77	0.17
+sent: sqlite WITH	17890	33.63	7.93	1.88
+sent: sqlite DELETE	42445	13.02	5.88	0.31
+host built	11258	7.33	6.38	0.65
+file system built	6882	5.67	5.06	0.82
+engine made	18042	5.03	4.49	0.28
+sent: sqlite CREATE UNIQUE	23228	4.98	2.43	0.21
+vfs tables built	11250	0.51	0.47	0.05
+kernel store built	7393	0.51	0.40	0.07
+sent: sqlite EXPLAIN	120	0.13	0.02	1.09
+sent: sqlite ROLLBACK	136	0.03	0.02	0.20
+sent: sqlite --	3	0.01	0.00	3.10
+sent: vfsfloor SELECT	11	0.00	0.00	0.41
+sent: sqlite DROP TABLE	3	0.00	0.00	1.45
+sent: vfsfloor PRAGMA	2	0.00	0.00	1.59
+sent: vfsfloor WITH	8	0.00	0.00	0.33
+sent: sqlite CREATE TRIGGER	2	0.00	0.00	0.10
+sqlite rollback	151713	0.00	0.00	0.00
+sqlite commit	270099	0.00	0.00	0.00
+vfsfloor commit	2	0.00	0.00	0.00
+vfsfloor rollback	4	0.00	0.00	0.00

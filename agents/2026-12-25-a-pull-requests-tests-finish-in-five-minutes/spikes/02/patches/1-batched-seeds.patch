@@ -1,0 +1,127 @@
+diff --git a/tests/mcp/test_reply.py b/tests/mcp/test_reply.py
+index 3927e0a..5f5f094 100644
+--- a/tests/mcp/test_reply.py
++++ b/tests/mcp/test_reply.py
+@@ -48,6 +48,7 @@ from vfs.models import (
+     Change,
+     EdgeChange,
+     EdgeRow,
++    Entry,
+     EntryRow,
+     GrepHit,
+     GrepLine,
+@@ -959,9 +960,10 @@ _PAGING_BUDGETS = MappingProxyType(
+ @pytest.fixture
+ async def history_fs() -> AsyncIterator[AsyncVirtualFileSystem]:
+     fs = AsyncVirtualFileSystem()
+-    for path, total in _PAGING_HISTORIES.items():
+-        for n in range(1, total + 1):
+-            assert (await fs.write(path=path, content=f"{n}\n")).success
++    for n in range(1, max(_PAGING_HISTORIES.values()) + 1):
++        # Each round writes the next version of every file that still has one to come.
++        entries = [Entry(path=path, content=f"{n}\n") for path, total in _PAGING_HISTORIES.items() if n <= total]
++        assert (await fs.write(entries)).success
+     try:
+         yield fs
+     finally:
+diff --git a/tests/shell/test_host.py b/tests/shell/test_host.py
+index b39c1b6..6b66855 100644
+--- a/tests/shell/test_host.py
++++ b/tests/shell/test_host.py
+@@ -22,7 +22,7 @@ from tests.support.base_doubles import RunnerStorage
+ from vfs import AsyncVirtualFileSystem, Decision, Line, ReadStep, Step, VirtualFileSystem, policy
+ from vfs.authority import Authority, Principal
+ from vfs.deadline import Deadline
+-from vfs.models.entry import EntryRow
++from vfs.models.entry import Entry, EntryRow
+ from vfs.native import extension
+ from vfs.paths import Path as VfsPath
+ from vfs.results import ErrorKind, Run
+@@ -99,12 +99,14 @@ async def _seeded(seed: bool) -> AsyncVirtualFileSystem:
+     ok(await fs.mkdir("/tmp", authority=SYSTEM))
+     if seed:
+         world = SHELL / "world"
++        files: list[Entry] = []
+         for path in sorted(world.rglob("*")):
+             target = "/work/" + path.relative_to(world).as_posix()
+-            if path.is_dir():
++            if not path.is_dir():
++                files.append(Entry(path=target, **_as_written(path.read_bytes())))
++            elif not any(child.is_file() for child in path.rglob("*")):
+                 ok(await fs.mkdir(target, parents=True, authority=SYSTEM))
+-            else:
+-                ok(await fs.write(path=target, **_as_written(path.read_bytes()), parents=True, authority=SYSTEM))
++        ok(await fs.write(files, parents=True, authority=SYSTEM))
+     ok(await fs.grant("/", "agent", "read_write", authority=SYSTEM))
+     return fs
+ 
+diff --git a/tests/shell/test_programs.py b/tests/shell/test_programs.py
+index bea0399..3861733 100644
+--- a/tests/shell/test_programs.py
++++ b/tests/shell/test_programs.py
+@@ -10,7 +10,7 @@ import pytest
+ 
+ from vfs import AsyncVirtualFileSystem
+ from vfs.authority import Authority, Principal
+-from vfs.models import GrepHit
++from vfs.models import Entry, GrepHit
+ from vfs.offload import wall_truncation
+ from vfs.results import ErrorKind, Outcome, Rows, Run, classified, refused
+ from vfs.results.kinds import Severity
+@@ -1120,12 +1120,8 @@ async def test_a_step_with_a_list_is_one_call_of_its_verb(
+ ) -> None:
+     fs = await _steps()
+     count = 2000
+-    for at in range(count):
+-        ok(
+-            await fs.write(
+-                path=f"/many/f{at}", content="refund\n" if at % 2 else "none\n", parents=True, authority=SYSTEM
+-            )
+-        )
++    files = [Entry(path=f"/many/f{at}", content="refund\n" if at % 2 else "none\n") for at in range(count)]
++    ok(await fs.write(files, parents=True, authority=SYSTEM))
+     ok(await fs.write(path="/many/list", content="".join(f"/many/f{at}\n" for at in range(count)), authority=SYSTEM))
+     calls = _spy(monkeypatch, fs, (*FINDING, "stat", "read"))
+     out, err, status = await _ran(fs, line)
+diff --git a/tests/storage/database/test_judgement_answers.py b/tests/storage/database/test_judgement_answers.py
+index f6caeb2..d06cd27 100644
+--- a/tests/storage/database/test_judgement_answers.py
++++ b/tests/storage/database/test_judgement_answers.py
+@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
+ from pathlib import Path as FilePath
+ from typing import TYPE_CHECKING, Any
+ 
++import pytest
+ from sqlalchemy import update
+ 
+ from tests.support.statements import recorded
+@@ -253,19 +254,23 @@ def _cases() -> list[
+     return cases
+ 
+ 
+-async def test_each_verbs_answers_are_unchanged() -> None:
++@pytest.fixture(scope="module")
++async def ran() -> dict[str, tuple[dict[str, Any], list[str]]]:
++    """Every case run once: its answer and the verbs of its statements, which each of two tests reads."""
++    return {name: await _run_case(setup, call) for name, setup, call in _cases()}
++
++
++async def test_each_verbs_answers_are_unchanged(ran: dict[str, tuple[dict[str, Any], list[str]]]) -> None:
+     """Every mutating verb answers identically to the recorded pre-refactor fixture."""
+     expected = json.loads(FIXTURE.read_text(encoding="utf-8"))
+-    for name, setup, call in _cases():
+-        answer, _ = await _run_case(setup, call)
++    for name, (answer, _) in ran.items():
+         assert answer == expected[name]["answer"], name
+ 
+ 
+-async def test_each_verbs_statements_are_unchanged() -> None:
++async def test_each_verbs_statements_are_unchanged(ran: dict[str, tuple[dict[str, Any], list[str]]]) -> None:
+     """Every mutating verb issues the exact recorded statement sequence."""
+     expected = json.loads(FIXTURE.read_text(encoding="utf-8"))
+-    for name, setup, call in _cases():
+-        _, verbs = await _run_case(setup, call)
++    for name, (_, verbs) in ran.items():
+         recorded_verbs = expected[name]["statements"]
+         assert verbs == recorded_verbs, (name, verbs, recorded_verbs)
+ 
