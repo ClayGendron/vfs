@@ -17,7 +17,7 @@ A draft, written on 2026-12-25 against `dev` at `0b0dbfda`, and reviewed twice o
 - The visible lexicon, built on `dev`: `visible_lexicon` (`lexical.py:400`), `_visible_corpus` (`:564`) and `_visible_chunks` (`:630`).
 - The rule of the `encoded` flag, built on `dev`: a write of text and a delete both clear it, and only the publish of a pass sets it on a file (READ, `src/vfs/storage/backends/database/indexing.py:32-42`).
 - The offload pool and the wall, built on `dev`: `call_offloaded` (`src/vfs/offload.py:232`), a hop to a thread of the process's one pool, and `Deadline.expired` (`src/vfs/deadline.py`).
-- No sibling part. Parts 5 and 7 wait on this one. Part 5 sets its quality number after the scores have moved. Part 7 calls `chunk_ranking` at greater depths. That function gains `executor` and `deadline` and answers a pair (decision 16).
+- No sibling part. Parts 5 and 7 wait on this one. Part 5 sets its quality number after the scores have moved. Part 7 calls `chunk_ranking` at greater depths. That function gains `executor` and `deadline` and answers a pair (decision 16). [Part 6](part-6-a-folder-is-read-by-its-path-range-and-a-listed-file-by-its-path.md) turns round the join of `chunk_ids_for`, so that it is driven from the entries, and decision 9 here adds a term to the same function. Whichever lands second keeps both changes.
 
 ## Terms
 
@@ -326,6 +326,7 @@ Out:
 - The cost of a partial caller's word search: the plan's first item left out.
 - The `side` argument of the visible set: part 10 of [the other half](../2026-12-25-both-engines-hold-at-the-reference-scale-and-every-failure-is-a-classified-answer/plan.md). The live side is the right one for `_visible_corpus`, since a deleted file is never `encoded`.
 - Scoring by ranges of chunk ids, which would bound the memory of a search of common words: named in the cost, and in no part yet.
+- A damaged chunk row still fails the word build, and no part takes it ([part 9](part-9-grep-and-the-index-pass-name-a-file-they-could-not-read-and-go-on.md), choice 9).
 
 ## What the docs must say
 

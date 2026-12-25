@@ -2,7 +2,8 @@
 
 Every branch is the branch of a page without its limit. Past eight ranges, SQLite joins the unpacked ranges to the
 entries by the profile's keyword, held to the live path index by the hint, and Postgres drives one ``LATERAL`` select a
-range, kept whole by ``OFFSET 0`` in place of its order and limit.
+range, ordered by the path and kept whole by ``OFFSET 0``. Without the order a store with no statistics read the
+live rows whole for each range, through another live index (``ORDERED`` turns the order off, to show it).
 """
 
 from __future__ import annotations
@@ -25,6 +26,9 @@ from vfs.storage.backends.database.caller_rights import view_for
 from vfs.storage.backends.database.ranges import pinned_join
 
 
+ORDERED = [True]
+
+
 class WholeSeeks(Seeks):
     """The branches of a page, or of a whole call where the limit is ``None``."""
 
@@ -32,10 +36,10 @@ class WholeSeeks(Seeks):
         if self.limit is not None:
             super().each(rows, leads, lo, hi, terms, index, outside, extra, shut, low)
             return
-        bounds, _ = self.between(leads, lo, hi, shut=shut)
+        bounds, order = self.between(leads, lo, hi, shut=shut)
         if self.profile.range_source == "unnest":
             inner = select(*self.columns).where(*bounds, *terms).offset(literal_column("0"))
-            inner = inner.correlate(rows).lateral("read")
+            inner = (inner.order_by(*order) if ORDERED[0] else inner).correlate(rows).lateral("read")
             stmt = select(*[inner.c[c.key] for c in self.columns]).select_from(rows.join(inner, always()))
             self.branches.append(stmt.where(*[term(inner.c) for term in outside]))
             return

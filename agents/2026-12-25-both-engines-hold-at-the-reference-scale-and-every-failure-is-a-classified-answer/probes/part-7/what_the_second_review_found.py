@@ -1,6 +1,6 @@
 """The cases of the second review of part 7, on the trial amended after it. Counts and states only.
 
-Run from the repository root, on a copy of `src/` that carries the patch of this directory:
+Run from the repository root, on a copy of `src/` that carries the patches named in `a_trial_of_the_decisions_output.md`:
     PYTHONPATH=<copy>/src timeout 400 uv run python <this file>
 """
 
@@ -212,10 +212,62 @@ async def a_mount_replaced_during_a_call() -> None:
     await old.close()
 
 
+async def a_drain_beneath_a_late_mount() -> None:
+    print("\n## L6: `/late` never answers, `/late/r/n` is well; a drain at `limit=1` beside the whole listing\n")
+    for verb, args in (("tree", ("/",)), ("glob", ("**",))):
+
+        async def listed(**page: Any) -> tuple[list[str], list[tuple[str, str]], int]:
+            fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), mount_timeout=1.0)
+            late = Late()
+            await fs.add_mount(late, "/late", authority=SYSTEM)
+            await fs.add_mount(InMemoryStorage(), "/late/r/n", parents=True, authority=SYSTEM)
+            await fs.add_mount(InMemoryStorage(), "/late/s", authority=SYSTEM)
+            for name in ("a.md", "b.md"):
+                assert (await fs.write(path=f"/late/r/n/{name}", content="hay\n", authority=SYSTEM)).success
+            late.held = True
+            rows, records, pages, after = [], [], 0, None
+            while True:
+                found = await getattr(fs, verb)(*args, authority=SYSTEM, **page, **({"after": after} if after else {}))
+                assert found.success, found.errors
+                pages += 1
+                rows += [str(row.path) for row in found.rows if str(row.path).startswith("/late")]
+                records += [(e.kind.value, str(e.source)) for e in found.errors]
+                after = found.next_after
+                if after is None:
+                    await asyncio.wait_for(fs.close(), 20)
+                    return rows, records, pages
+
+        whole, drained = await listed(), await listed(limit=1)
+        print(f"- `{verb}` whole: {sorted(whole[0])}, records={whole[1]}")
+        print(f"  - drained in {drained[2]} pages: the same rows, each once: {sorted(whole[0]) == sorted(drained[0])}, sources named={sorted({s for _k, s in drained[1]})}")
+
+
+class Late(InMemoryStorage):
+    """A store that stops answering every listing verb once `held` is set."""
+
+    held = False
+
+    async def _maybe(self, call: Any) -> Any:
+        if self.held:
+            call.close()
+            await asyncio.Event().wait()
+        return await call
+
+    async def stat(self, **kw: Any) -> Any:
+        return await self._maybe(super().stat(**kw))
+
+    async def tree(self, **kw: Any) -> Any:
+        return await self._maybe(super().tree(**kw))
+
+    async def glob(self, **kw: Any) -> Any:
+        return await self._maybe(super().glob(**kw))
+
+
 async def main() -> None:
     print("# What the second review found, on the trial")
     await slow_and_prompt_failures()
     await a_mount_replaced_during_a_call()
+    await a_drain_beneath_a_late_mount()
     await a_silent_peer("asyncpg", {"timeout": 3})
     await a_silent_peer("psycopg", {"connect_timeout": 3})
 

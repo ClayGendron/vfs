@@ -1,12 +1,12 @@
 """A whole call as one statement and as pages, and a page by its size, on both engines.
 
 The store holds four parts of FILES live rows each: granted folders, an open folder, a folder of the caller's own and a
-closed one, laid down in no order. 2,000 deletes lie at one path of each of the first three. The states of the
+closed one, laid down in no order. Unless told otherwise 2,000 deletes lie at one path of each of the first three. The states of the
 statistics are ``never``, ``young`` (analyzed when the store held its folders alone), ``before`` the deletes and
 ``after`` them. Autovacuum is off on Postgres. With ``pieces`` the ranges are sent as values on Postgres; without it
 more than SENT_RANGES grants are read by the statement.
 
-    uv run python <this file> pg|sqlite <state> <granted folders> <files a part> [pieces]
+    uv run python <this file> pg|sqlite <state> <granted folders> <files a part> [pieces] [no-deletes] [no-order]
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import json
 import random
 import sys
 
-from whole import whole
+from whole import ORDERED, whole
 
 from amended import run
 from sqlalchemy import text
@@ -26,7 +26,7 @@ from vfs.paths import Path
 from vfs.storage.backends.database.rights import Visibility
 
 ENGINE, STATE, GRANTS, FILES = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
-DELETES = 2_000
+DELETES = 0 if "no-deletes" in sys.argv else 2_000
 
 
 async def lay(storage) -> None:
@@ -75,11 +75,13 @@ async def scans(storage, seen) -> str:
 
 
 async def main() -> None:
+    ORDERED[0] = "no-order" not in sys.argv
     if "pieces" in sys.argv:
         Visibility._reading = lambda self: None
+    told = "".join(f", {word}" for word in sys.argv[5:])
     async with store(ENGINE, decided=True) as storage:
         await lay(storage)
-        head = f"{ENGINE} | {STATE} | {GRANTS}{', pieces sent' if 'pieces' in sys.argv else ''} | {FILES}"
+        head = f"{ENGINE} | {STATE} | {GRANTS}{told} | {FILES}"
         for name, who, root in (
             ("system", SYSTEM, "/open"),
             ("system", SYSTEM, "/"),

@@ -31,7 +31,7 @@
 ## M1: two searches in one line of 30 s; `/live` takes 1.5 s, `/m` is dead, its timeout is 40 s
 
 - the first line: exit=1, rows before and after `second`: True and False
-  - stderr: 'grep: /m: warning: grep was not answered within 17.8 s, the time the line had left for it, and was cancelled\ngrep: /live: warning: grep was not answered within 0.5 s, the time the line had left for it, and was cancelled\ngrep: /m: warning: grep was not answered within 0.5 s, the time the line had left for it, and was cancelled\n'
+  - stderr: 'grep: /m: warning: grep was not answered within 25.1 s, the time the line had left for it, and was cancelled\ngrep: /live: warning: grep was not answered within 0.5 s, the time the line had left for it, and was cancelled\ngrep: /m: warning: grep was not answered within 0.5 s, the time the line had left for it, and was cancelled\n'
   - records=[('/m', 'vfs.timeout'), ('/live', 'vfs.timeout'), ('/m', 'vfs.timeout')], marked=[]
 - the same line after the check: exit=0, rows before and after `second`: True and True
   - stderr: 'grep: /m: warning: Input/output error\ngrep: /m: warning: Input/output error\n'

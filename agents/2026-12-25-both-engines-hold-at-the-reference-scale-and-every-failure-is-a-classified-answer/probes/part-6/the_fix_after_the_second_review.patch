@@ -1,0 +1,332 @@
+diff -ruN a/src/vfs/base.py b/src/vfs/base.py
+--- a/src/vfs/base.py	2026-12-25 05:11:36.594710994 +0000
++++ b/src/vfs/base.py	2026-12-25 05:11:36.794406838 +0000
+@@ -130,7 +130,7 @@
+ from vfs.kernel_store.stamps import STAMP_TRIMS, STAMPS, StampMeter
+ from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_for_root
+ from vfs.kernel_store.turns import SESSION_NOT_STORED, keep_line_state, line_state, start_turn, turns_page
+-from vfs.listing import MOUNTED_ROOTS_AT_ONCE, SCOPED_REFINE_GUIDANCE, MountListing, skip_record
++from vfs.listing import MOUNTED_ROOTS_AT_ONCE, SCOPED_REFINE_GUIDANCE, MountListing, up_to_key, skip_record
+ from vfs.manual_search import HeadSearch, ManualVectors, QueryVector, ServerBudget
+ from vfs.mcp_servers import (
+     MCP_HEAD,
+@@ -522,6 +522,7 @@
+     skips: list[ResultError]
+     settle: Callable[[list[A], list[tuple[Path, A]]], Coroutine[Any, Any, list[A]]] | None = None
+     views: Coroutine[Any, Any, A] | None = None
++    told: AbstractSet[Path] = frozenset()
+ 
+ 
+ @dataclass(frozen=True, slots=True)
+@@ -4908,9 +4909,7 @@
+             if (problem := cursor.refusal(terminal.mount.path, terminal.rel)) is not None:
+                 return refused(op, classified(ErrorKind.invalid, detail=problem), answer=answer)
+             listing = self._listing
+-            heading = partial(
+-                listing.headed, self._call_storage, columns=kwargs.get("columns"), authority=authority
+-            )
++            heading = partial(self._page_heads, op, listing, columns=kwargs.get("columns"), authority=authority)
+             ask = cursor.asking(self._call_storage, covering=listing.covering_local, heading=heading)
+         slot = _PlanSlot(terminal.mount, {"path": terminal.rel, **kwargs})
+         admitted = await self._admit(op, answer, call, plan=(slot,))
+@@ -4932,7 +4931,7 @@
+         if terminal.mount.path == ROOT and _is_shadowed_root_trash(full):
+             return refused(op, classified(ErrorKind.not_found, full), answer=answer)
+         if cursor is not None:
+-            kwargs["bare"] = True
++            kwargs |= {"bare": True, "after": cursor.after}
+         return await self._dispatch_read(
+             terminal.mount, op, answer, listing, ask, path=terminal.rel, authority=authority, **kwargs
+         )
+@@ -5214,7 +5213,7 @@
+             built = await build(plan, listing, roots)
+             if built is None:
+                 return refused(op, closed_error(), answer=answer)
+-            named_coros, branches, skips, settle, view_coro = built
++            named_coros, branches, skips, settle, view_coro, noted = built
+             if not named_coros and not branches and view_coro is None:
+                 return self._with_skips(answer(ops=(op,)), skips)
+             all_coros = [*named_coros, *(coro for _, coro in branches), *(() if view_coro is None else (view_coro,))]
+@@ -5234,7 +5233,7 @@
+             merged = self._merge_fanout(named, branch_results, pinned, op, answer, above=frozenset(plan.above))
+             merged = self._with_skips(merged if rank is None else await rank(branch_results, merged), skips)
+             regions = listing.regions_denied([*asked, *(answer for _key, answer in answered)])
+-            told = listing.told_by((p for r in roots if (p := resolve_path(r).path) is not None), answered)
++            told = listing.told_by((p for r in roots if (p := resolve_path(r).path) is not None), answered) | noted
+             shown = listing.disclosed(merged.errors, regions, told) if regions else list(merged.errors)
+             return merged if len(shown) == len(merged.errors) else merged.model_copy(update={"errors": shown})
+         finally:
+@@ -5434,7 +5433,8 @@
+             trash_scope = trash_scope_plan(raw_trash)
+         if not self._mounts:
+             return None  # a close() landed during the hop: no table read, no dispatch
+-        heading = partial(listing.headed, self._call_storage, columns=columns, authority=authority)
++        heading = partial(self._page_heads, "glob", listing, columns=columns, authority=authority)
++        told = up_to_key(None if cursor is None else cursor.after)
+         ask = (
+             self._call_storage
+             if cursor is None
+@@ -5449,6 +5449,7 @@
+                 listing.globbed(
+                     ask,
+                     capable[key],
++                    told=told,
+                     patterns=tuple(sorted(live or ())),
+                     globs_not=tuple(sorted(scope.exclusions[key])),
+                     case_mode="insensitive" if fold else "sensitive",
+@@ -5468,9 +5469,9 @@
+         ]
+         skips = scope_skips(plan.skips, merge_scope_skips(live_scope, trash_scope), unverifiable)
+         settle = partial(
+-            listing.shown, self._call_storage, roots, columns, max_count, authority, bare=cursor is not None
++            listing.shown, self._call_storage, roots, columns, max_count, authority, bare=cursor is not None, told=told
+         )
+-        return _Dispatches[Rows[EntryRow]]([*probes, points], branches, skips, settle, views=view_coro)
++        return _Dispatches[Rows[EntryRow]]([*probes, points], branches, skips, settle, views=view_coro, told=told)
+ 
+     async def _plan_grep_side(
+         self,
+@@ -6478,6 +6479,16 @@
+         finally:
+             self._exit_hop(grant.token)
+ 
++    async def _page_heads(
++        self, op: Op, listing: MountListing, page: Rows[EntryRow], failed: Sequence[tuple[Path, Rows[EntryRow]]], **kwargs: Any
++    ) -> Rows[EntryRow]:
++        """Give one page of a listing its heads inside one hop, since the listing has given back its own."""
++        grant = self._enter_hop(op=op)
++        try:
++            return await listing.headed(self._call_storage, page, failed, **kwargs)
++        finally:
++            self._exit_hop(grant.token)
++
+     async def _dispatch_read(
+         self,
+         mount: Mount,
+diff -ruN a/src/vfs/cursor.py b/src/vfs/cursor.py
+--- a/src/vfs/cursor.py	2026-12-25 05:11:36.594861495 +0000
++++ b/src/vfs/cursor.py	2026-12-25 05:11:36.794386195 +0000
+@@ -52,7 +52,7 @@
+ from vfs.results.kinds import Severity
+ 
+ if TYPE_CHECKING:
+-    from collections.abc import Awaitable, Callable, Mapping
++    from collections.abc import Awaitable, Callable, Mapping, Sequence
+ 
+     from vfs.authority import Authority
+     from vfs.mounts import AskStorage, Mount
+@@ -60,7 +60,10 @@
+     from vfs.results import A
+ 
+     Covering = Callable[[Path, Mount], Path | None]
+-    Heading = Callable[[Rows[EntryRow], frozenset[Path]], Awaitable[Rows[EntryRow]]]
++    Heading = Callable[[Rows[EntryRow], Sequence[tuple[Path, Rows[EntryRow]]]], Awaitable[Rows[EntryRow]]]
++
++# The root of a storage and the head of its trash. A listing never holds the row it lists beneath.
++_OWN_ROOTS = frozenset({ROOT, TRASH_ROOT})
+ 
+ # ---------------------------------------------------------------------------
+ # The cursor of one call
+@@ -85,7 +88,7 @@
+     keys: list[Path | None] = field(default_factory=list)
+     heading: Heading | None = None
+     passed: set[Path] = field(default_factory=set)
+-    failed: set[Path] = field(default_factory=set)
++    failed: list[tuple[Path, Rows[EntryRow]]] = field(default_factory=list)
+ 
+     @classmethod
+     def opened(cls, op: ListingOp, after: str | None, limit: int | None) -> Cursor | None:
+@@ -177,13 +180,17 @@
+                 answer = await self._skip_covered(ask, mount, authority, kwargs, answer, covering, may_jump=may_jump)
+         else:
+             whole = await ask(mount, self.op, Rows[EntryRow], authority=authority, **kwargs)
+-            if whole.success and covering is not None and whole.rows:
+-                shown = tuple(row for row in whole.rows if covering(row.path, mount) is None)
++            if whole.success and whole.rows:
++                shown = tuple(
++                    row
++                    for row in whole.rows
++                    if row.path not in _OWN_ROOTS and (covering is None or covering(row.path, mount) is None)
++                )
+                 if len(shown) != len(whole.rows):
+                     whole = whole.model_copy(update={"rows": shown})
+             answer = paged(whole, (), after=local.key, limit=self.limit)
+         if not answer.success:
+-            self.failed.add(mount.path)
++            self.failed.append((mount.path, answer))
+         key = answer.next_after if answer.success else None
+         # A key too long to rebase ends that mount's listing; the rebase of the answer records why.
+         self.keys.append(
+@@ -236,7 +243,7 @@
+         errors = [e for e in page.errors if e.severity is not Severity.info or not self._behind(e.source)]
+         if len(errors) != len(page.errors):
+             page = page.model_copy(update={"errors": errors})
+-        return page if self.heading is None or not page.rows else await self.heading(page, frozenset(self.failed))
++        return page if self.heading is None or not page.rows else await self.heading(page, self.failed)
+ 
+     def _behind(self, source: Path | None) -> bool:
+         return source is not None and any(source == m or source.startswith(m + "/") for m in self.passed)
+diff -ruN a/src/vfs/listing.py b/src/vfs/listing.py
+--- a/src/vfs/listing.py	2026-12-25 05:11:36.594973242 +0000
++++ b/src/vfs/listing.py	2026-12-25 05:11:36.830908775 +0000
+@@ -337,7 +337,7 @@
+         return error.model_copy(update={"path": missing, "data": data})
+ 
+     async def globbed(
+-        self, ask: AskStorage, mount: Mount, *, authority: Authority | None = None, **kwargs: Any
++        self, ask: AskStorage, mount: Mount, *, told: set[Path], authority: Authority | None = None, **kwargs: Any
+     ) -> Rows[EntryRow]:
+         """Call ``glob`` on the storage of ``mount`` as :meth:`called` does, without what a deeper mount covers.
+ 
+@@ -346,8 +346,8 @@
+         """
+         most: int | None = kwargs.get("max_count")
+         if most is None:
+-            return self._uncovered(
+-                await self.called(ask, mount, "glob", Rows[EntryRow], authority=authority, **kwargs), mount
++            return self._noted(
++                await self.called(ask, mount, "glob", Rows[EntryRow], authority=authority, **kwargs), mount, told
+             )
+         caps = [cap for cap in (current_row_ceiling(), current_verb_ceilings().glob_max_count) if cap is not None]
+         asked = max(most, min([most + len(self.beneath(mount.path)), *caps]))
+@@ -360,8 +360,8 @@
+             return raw
+ 
+         kwargs["max_count"] = asked
+-        found = self._uncovered(
+-            await self.called(counted, mount, "glob", Rows[EntryRow], authority=authority, **kwargs), mount
++        found = self._noted(
++            await self.called(counted, mount, "glob", Rows[EntryRow], authority=authority, **kwargs), mount, told
+         )
+         if given < asked or len(found.rows) >= most:
+             return found
+@@ -382,6 +382,7 @@
+         columns: frozenset[str] | None = None,
+         authority: Authority | None = None,
+         bare: bool = False,
++        after: Path | None = None,
+         turns: asyncio.Semaphore | None = None,
+     ) -> Rows[EntryRow]:
+         """Answer ``ls``, ``stat`` or ``tree`` for one path or one batch that ``mount`` holds.
+@@ -398,7 +399,7 @@
+         """
+         if op == "tree":
+             assert path is not None
+-            return await self.tree(ask, mount, path, max_depth=max_depth, columns=columns, authority=authority, bare=bare)
++            return await self.tree(ask, mount, path, max_depth=max_depth, columns=columns, authority=authority, bare=bare, after=after)
+         turns = asyncio.Semaphore(MOUNTED_ROOTS_AT_ONCE) if turns is None else turns
+         held = self.held.get(mount.path, {})
+         trash_held = self.trash_held.get(mount.path, {})
+@@ -490,6 +491,7 @@
+         columns: frozenset[str] | None,
+         authority: Authority | None,
+         bare: bool = False,
++        after: Path | None = None,
+     ) -> Rows[EntryRow]:
+         """List the subtree at ``rel`` of ``mount`` (live or trash), and of every deeper mount within ``max_depth``.
+ 
+@@ -547,11 +549,12 @@
+             fallback = Path(face_trash_path_of(deeper.path)) if trash else None
+             answers[deeper.path] = _at_mount(answer, deeper, fallback=fallback) if kept is None else kept
+         failed: dict[Path, set[Path | None]] = {path: {None} for path, answer in answers.items() if not answer.success}
+-        told: set[Path] = set()
++        told = up_to_key(after)
+         for deeper, _left in reached:
+             if deeper.path in answers:
+-                answers[deeper.path] = self._uncovered(answers[deeper.path], deeper) if not trash else answers[deeper.path]
+-                if answers[deeper.path].rows:
++                raw = answers[deeper.path]
++                answers[deeper.path] = raw if trash else self._uncovered(raw, deeper)
++                if _gave(raw, deeper):
+                     told.update((deeper.path, *_between(deeper.path, anchor)))
+         hidden = {deeper.path for deeper, _left in reached if self._barred(deeper.path, failed, {}, told)}
+         if heads is not None:
+@@ -671,6 +674,7 @@
+         branches: list[tuple[Path, Rows[EntryRow]]],
+         *,
+         bare: bool = False,
++        told: Container[Path],
+     ) -> tuple[list[Rows[EntryRow]], list[tuple[Path, Rows[EntryRow]]]]:
+         """Return ``named`` without the paths of :meth:`matched` whose own directory a storage refused to list.
+ 
+@@ -706,7 +710,7 @@
+             failed = {_target(failure) for failure in answer.failures}
+             regions.setdefault(key, set()).update(failed)
+             tops.setdefault(key, set()).update(failed)
+-        told = self._told(branches) | named_points
++        told = {*told, *named_points}
+         kept = [row for row in found.rows if not self._barred(row.path, regions, tops, told)]
+         if regions:
+             branches = [
+@@ -731,10 +735,7 @@
+         told: set[Path] = set()
+         for key, answer in branches:
+             if key in self.mounts and answer.rows:
+-                node = key
+-                while node != ROOT and node not in told:
+-                    told.add(node)
+-                    node = node.parent_dir
++                told |= _upward([key])
+         return told
+ 
+     def _without_barred_points(
+@@ -749,6 +750,12 @@
+         )
+         return answer if len(rows) == len(answer.rows) else answer.model_copy(update={"rows": rows})
+ 
++    def _noted(self, answer: Rows[EntryRow], mount: Mount, told: set[Path]) -> Rows[EntryRow]:
++        """Return *answer* as :meth:`_uncovered` does, and add the points it tells to *told* before a row is dropped."""
++        if _gave(answer, mount):
++            told |= _upward([mount.path])
++        return self._uncovered(answer, mount)
++
+     def _denies(self, failure: ResultError, owner: Path) -> bool:
+         """Return whether *failure*, which the mount at *owner* gave, says the caller may not list a region of it."""
+         family = kind_family(failure.kind)
+@@ -808,7 +815,7 @@
+         self,
+         ask: AskStorage,
+         page: Rows[EntryRow],
+-        failed: Container[Path],
++        failed: Sequence[tuple[Path, Rows[EntryRow]]],
+         *,
+         columns: frozenset[str] | None,
+         authority: Authority | None,
+@@ -818,10 +825,11 @@
+         if not mounted:
+             return page
+         heads = await self._heads(ask, mounted, columns, authority)
++        gone = {key for key, answer in failed if not self._there(key, answer.with_mount(key)).success}
+         head = {row.path: row for row in heads.rows}
+         errors = [
+             *page.errors,
+-            *(e for e in heads.errors if e not in page.errors and (e.source is None or self._owner(e.source) not in failed)),
++            *(e for e in heads.errors if e not in page.errors and (e.source is None or self._owner(e.source) not in gone)),
+         ]
+         return page.model_copy(
+             update={"rows": tuple(head.get(row.path, row) for row in page.rows), "errors": errors}
+@@ -1122,6 +1130,11 @@
+         return False
+ 
+ 
++def up_to_key(after: Path | None) -> set[Path]:
++    """Return the path of *after*, the key of a page, and each directory above it, at its live path."""
++    return set() if after is None else _upward([after])
++
++
+ def skip_record(op: Op, mount: Mount) -> ResultError:
+     """Return the record that says ``mount`` was skipped because it cannot answer ``op``.
+ 
+@@ -1137,6 +1150,12 @@
+ # ---------------------------------------------------------------------------
+ 
+ 
++def _gave(answer: Rows[EntryRow], mount: Mount) -> bool:
++    """Return whether *mount* gave a row of anything but its own root."""
++    own = (mount.path, face_trash_path_of(mount.path))
++    return any(row.path not in own for row in answer.rows)
++
++
+ def _upward(paths: Iterable[Path]) -> set[Path]:
+     """Return each of *paths*, at its live path, and every directory above it but the root."""
+     found: set[Path] = set()

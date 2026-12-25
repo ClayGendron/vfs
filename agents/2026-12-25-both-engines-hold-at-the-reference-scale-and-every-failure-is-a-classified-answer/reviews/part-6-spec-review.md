@@ -153,6 +153,8 @@ In decision 14 the first bullet becomes: "`listed`, `tree` and `shown` take `bar
 
 Not reached: a storage over a wire, cancellation of a page while its heads wait, and Postgres.
 
+Disposition of round 2, on 2026-12-25: H2 is taken in decisions 9, 11 and 14 with the text given, and in the test named and one leak test for a key that the caller made up; the text also says how one set of told points is kept for a call, and the case is saved in [the drain probe](../probes/part-6/what_a_drain_loses_beneath_a_failed_mount_output.md), where none of 3,200 drains over 800 random tables lost a row, 22 did without the first rule and 16 without the second. L9 is taken in decision 15 and `test_a_verb_gives_its_hop_back`, with `glob` beside `ls` and `tree`. L10 is taken in decision 15 and `test_a_page_gives_the_records_of_the_whole_listing`, with one departure: `failed` is a list of pairs and not a mapping, since a `glob` over live and trash roots asks one mount twice and a mapping would keep one of the two answers. One fault that no reading named was found by the drain probe and is closed in decision 2 with a test: on `dev` a drain at `limit=1` over a storage that lists its own root never ends. The sentences for the plan's row of part 7, and for part 7 on the shape of `failed`, are handed back; no third round is held.
+
 ## Verdict
 
 Not yet: H1, and M1 to M5. On the uncommitted draft over `0b0dbfda`, 2026-12-25.

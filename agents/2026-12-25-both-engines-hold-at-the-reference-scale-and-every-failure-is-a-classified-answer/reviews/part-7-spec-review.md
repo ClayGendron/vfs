@@ -163,6 +163,8 @@ In Builds on, "the cursor's sets `passed` and `failed`" becomes "the cursor's se
 
 Not reached: a program's run, psycopg, and the whole suite.
 
+Disposition of round 2, on 2026-12-25: **M3** is taken in decision 7 with the fix text, and in the outcomes, Terms, decisions 2, 6 and 8, Cost, Tests and the docs; it was run again on the amended trial, over asyncpg and psycopg, in [the second review probe](../probes/part-7/what_the_second_review_found_output.md), with two additions: the three kinds are matched as they stand and not by family, and the outcome and Cost now say at most one check in each timeout, since a check that fails sooner ends sooner. **L5** is taken in decisions 6, 7 and 10 and in the test named, and was run again. **L6** is taken in Builds on, decision 5 and the test named, with one departure: part 6, amended after its own second round, holds `failed` as a list of pairs and not as a mapping, so `served` adds a pair whose answer is written in the storage's own paths; the drain at `limit=1` was run on both patches of part 6 and gave the rows of the whole listing. The other five probes were run again and gave their saved output, but for the new words of the refusal and one rounded figure; no third round is held.
+
 ## Verdict
 
 Not yet: H1, M1 and M2. On the uncommitted draft over `0b0dbfda`, 2026-12-25.

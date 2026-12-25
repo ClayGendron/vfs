@@ -205,7 +205,7 @@ Past it, the kernel is asked for the pattern's candidates with no list, `SCOPE_I
 
 **Two scopes are not walked.** A bound of keys alone, with no span and no join, is never walked. Its ids are in hand in `keys`, and `grep` hands them to the kernel from there whatever their number, since they grow with the caller's own list. Where the filter of decision 7 is declined, the scope is not walked either, because every candidate of the store would come to Python: `grep` reads the first 25,000 candidates and reports the cut, as today. Nothing `dev` finds is lost by that: a filter is declined for more than 200 spans or for a long list of files, each of which is more than 200 arms, and `dev` holds no list past 200 arms (READ, `pathterms.py:222`).
 
-One page of ids is what Python holds. For this the kernel function `candidate_ids` gains a last argument, `after: int | None = None`, which leaves out the ids up to and including it. The count it returns is then the count after it. Its callers that pass three arguments do not change. The seam's protocol number is raised by one on both sides. The first kernel call is made where it is today, and each later one goes through the call's executor, so a long walk does not hold the event loop.
+One page of ids is what Python holds. For this the kernel function `candidate_ids` gains a last argument, `after: int | None = None`, which leaves out the ids up to and including it. The count it returns is then the count after it. Its callers that pass three arguments do not change. The seam's protocol number is raised on both sides, to the next free number when this part lands, since parts 4, 8 and 10 raise it too. The first kernel call is made where it is today, and each later one goes through the call's executor, so a long walk does not hold the event loop.
 
 An unbounded scope, and a call with no scope, are not walked either. They read the first 25,000 candidates and report the cut, as today.
 
@@ -373,7 +373,7 @@ Each is written first and fails before the code, except where it says "holds". A
 
 - The module docstring of `pathterms.py` is rewritten: keys, spans and joins, what each visits, the ceiling on ids, and the join's one unbounded visit. The paragraph on the list's memory goes, and so does the one that says a top-level literal is unbounded on purpose.
 - The docstrings of `grep_rows`, `glob_rows`, `search_rows`, `entries_for_scan`, `pattern_arm`, `_direct_child_parent` and `candidate_ids` describe the new inputs. `glob_rows` keeps its sentence that a pattern with no literal beginning has no path range.
-- No page under `documentation/` names the allow-list, and no public name, argument or error changes. No page changes.
+- No page under `documentation/` names the allow-list, and no public name, argument or error changes. No page changes in this part. The paragraphs of `documentation/reference/shell.md` on a list of paths (`:299-309`) become untrue with it, and part 7, which lands after it, rewrites them.
 
 ## Earlier decisions this reverses
 

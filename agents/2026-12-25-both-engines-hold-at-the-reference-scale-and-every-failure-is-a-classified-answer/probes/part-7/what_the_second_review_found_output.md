@@ -18,6 +18,13 @@
 - the old call: ['vfs.timeout']; since then the old storage was asked 0 times, checks out=0, marks=0
 - `ls` over the new one: ['vfs.timeout'], marked for the new storage=True
 
+## L6: `/late` never answers, `/late/r/n` is well; a drain at `limit=1` beside the whole listing
+
+- `tree` whole: ['/late', '/late/r', '/late/r/n', '/late/r/n/a.md', '/late/r/n/b.md'], records=[('vfs.timeout', '/late')]
+  - drained in 122 pages: the same rows, each once: True, sources named=['/late']
+- `glob` whole: ['/late', '/late/r', '/late/r/n', '/late/r/n/a.md', '/late/r/n/b.md'], records=[('vfs.timeout', '/late')]
+  - drained in 119 pages: the same rows, each once: True, sources named=['/late']
+
 ## M3: a Postgres mount over asyncpg whose peer goes silent; it gives up on a connect after 3 s
 
 The mount's timeout is 6 s and each line has 4 s. Each grep is sent after the check of the one before has ended.

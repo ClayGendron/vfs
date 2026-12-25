@@ -85,8 +85,57 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-Awaits the answers.
+2026-12-25, after round 1. Three probes were added under [`probes/part-7/round-1/`](../probes/part-7/round-1/): [the amended rule](../probes/part-7/round-1/what_the_amended_rule_answers_output.md) and [the missing distance](../probes/part-7/round-1/where_a_missing_distance_sorts_output.md), on both engines, and [the caller with no name](../probes/part-7/round-1/what_a_caller_with_no_name_reads_output.md).
+
+- **H1**: taken in decision 1, Cost and Tests: where `view.entries()` is `None`, step 5 reads the entries under the same bound, side and limit, and `None` is left to a profile with no range source. Departure: the predicate is `view.row_predicate()` and not the one clause of `view.clauses()`; it is the same law, and the joins need it too. With 0, 60 and 160 hidden files the answers for a caller with no name were equal on both engines.
+- **H2**: taken in decision 1, Cost, Scope and Tests: step 5 is a method, `ScopeBounds.readable_ids`, that never declines or widens the bound, reads 200 spans a statement and one statement a join, and holds a set. Two departures. A scope with a join skips `ids` for a partial caller, and every term past the fourth is tested on the path: `ids` keeps the four rarest terms, and hidden files choose which those are, so the fix text alone would leave a set that follows them. The test over 201 folders uses 201 readable files and a floor of 500, since a folder with nothing readable is refused before the search. It was run on both engines, and so was the join.
+- **M1**: taken in decision 6, Cost and Tests, as written, with the second deadline read before the first statement of a deeper probe too. It was run with a planted deadline.
+- **M2**: taken in decision 7 and Tests, as written, with one test for each leg. The merge was run for the vector leg. The dropped ranking needs part 4 and is held by its test alone, which Not checked says.
+- **M3**: taken in decision 5 and Tests: a query of zeros sends no vector statement. The review's note that SQLite sorts a missing distance first does not hold for the statement that the leg sends: with `NULLS LAST` both engines sort it last (the missing distance). So a merged list shorter than its window is the one end of an exact read, and stored zeros cannot lengthen one either.
+- **M4**: taken in Cost, with a row for each repeated read, and in decision 6 and Tests, with the rule before a reread as written.
+- **L1**: taken in decision 5, as written. Part 5's test of a short walk holds it.
+- **L2**: taken in decision 5: the loop ends at `widest`, and `cut` is part 5's. The two rules on what fills a window are now one, the merged list, because of what M3's probe found.
+- **L3**: taken in What the docs must say, as written, and in The outcome wanted, which now names the `truncated` record.
+- **L4**: taken in What the docs must say, Scope and Earlier decisions this reverses, as written.
+
+## Round 2
+
+Dated 2026-12-25, the last round, by a fresh reader that wrote neither the spec nor round 1. The amended text (SHA-256 beginning `a7292b0c13e3`) was read whole from the working tree against round 1, its Disposition and the outputs under [`probes/part-7/round-1/`](../probes/part-7/round-1/). The decisions of parts 4, 5 and 6 that it names were read again. Three probes were run. **The later prototype**, run again on SQLite, gave its saved output line for line. **The set probe** compared what `view.holds` keeps with the joined visible set and with `view.row_predicate()`, live and in the trash. **The window probe** counted what a wide vector window holds in Python. The box was 45 minutes and every step was reached inside it. The labels are those of the first paragraph.
+
+**The questions, answered again on the amended text.**
+
+1. **Steps 4 and 5 answer one set.** EXECUTED on SQLite and Postgres 16, over the whole store and two folders, for a caller with no name, one with a grant inside a shut folder, and one whose grant lies deep beneath a closed root: the three spellings of the rights gave equal ids in every case. Directories counted where readable, road directories in none, and a path deleted twice gave its newest row alone. No row beneath `/.vfs` stood in that store, so for those the answer is READ: both steps carry one side term, and the rights know nothing of `/.vfs` but the path. For a join, a term past the fourth is tested as `/term/` in the path. That is the same fact as its posting, since postings name the folders above an entry and never its own name (READ, `segments.py:63`), and `LIKE` keeps case on SQLite (READ, `dialects.py:491`).
+2. **No field, score, record or count was found that follows hidden files**, on either rung. What is left is time: which statement the wall or the half falls on, and how many statements the ids of many folders take. The spec says both.
+3. **"Nothing left" ends rightly in each case asked.** A missing distance sorts last, because the exact statement says `NULLS LAST` (READ, `distance.py`, `nearest`). A filled statement of distances makes the merged list at least as long, so a chunk named twice cannot shorten it falsely. The loop ends at `widest`. A probe after a reread is exact and takes the same test.
+4. **Memory and repeated reads** are now stated for pages, and for the word leg's memory. The rows that a wide vector window holds are not stated (L5).
+5. **Leaving part 5's decision 7 on the exact rung is right**, since the rung follows readable entries on every path to it. The two tests of part 5 that change are named, and no third was found (READ).
+6. **The promise holds as worded now.** A file that part 3's rule drops was not matched by a word, and that rule runs after the word leg has ended. Ids stopped at the wall leave a record. A declined filter leaves more to the gates, and the leg deepens.
+
+**The findings of round 1.**
+
+- **H1: closed.** Step 5 reads under the rights predicate where there is no visible set (EXECUTED, the set probe and the prototype).
+- **H2: closed.** `readable_ids` never declines or widens (READ), and the cases of 201 folders and of five terms were equal (EXECUTED).
+- **M1: closed.** Each statement of a deeper probe reads the second deadline. In `chunk_ranking` part 4 reads it before the statements of round two alone. The first round is one statement for any usual query, so "at most one statement" stands (READ, `lexical.py:270`).
+- **M2: closed.** A ranking that is not complete is dropped, a stopped vector probe is merged, and each has its test.
+- **M3: closed.** A query of zeros sends nothing. Were such a statement sent, the merged list would be short and the leg would end after one probe.
+- **M4: closed**, but for the memory (L5). The rows of the table follow from part 5's figures, 9,313 among them.
+- **L1, L2, L3, L4: closed**, each with its text.
+
+**The departures, judged.**
+
+- **`view.row_predicate()` in place of the one clause: sound.** It is the same law, and the joins need it.
+- **A partial caller's join skips `ids`, and every term is tested: sound, and better than the fix text**, which left a set that follows hidden postings. Which term drives the statement still follows them. That moves its cost and not its answer.
+- **201 readable files under a floor of 500: sound.** The rule that round 1 refused would count more than 500 there, so the test fails for it.
+- **M3's note on SQLite: the spec is right and round 1 was not.** The leg's own statement sorts a missing distance last on both engines.
+
+**L5 (new, Low). The table counts a deep vector window in pages and not in the rows it holds, and names no exact read of a whole caller** ([Cost](../part-7-a-search-beneath-a-folder-or-over-a-list-ranks-what-is-inside-it.md#cost)). `_entries_for_chunks` now drops refused rows statement by statement, but the vector leg must keep its whole window to merge it. EXECUTED on SQLite: with an exclusion that refuses every file, a window took all 4,000 chunks of the store, at about 1,240 bytes a row. So a window of 102,400 is about 130 MB, and one that takes all 536,870 chunks of a partial caller about 670 MB (INFERRED). `dev` stops at 400 rows for the usual limit. An exclusion such as `globs_not=("**/*.md",)` over a store of mostly such files is enough to go deep. The half of the wall is read before each statement, so it bounds how often this happens and not how much the last window holds. Consequence if built: a true cost that the page does not tell. Fix text, a new item of Cost after "Deeper vector probes are ended by half the wall":
+
+> - **A deep vector window is held in Python whole**, about 1,240 bytes a row, because the lists of its statements are merged before they are judged. A window of 1,600 is 2 MB, and one of 102,400 is about 130 MB. The most is one row for each chunk that the read admits: about 670 MB for the 536,870 chunks of a partial caller who is not served, and the scope's chunks on SQLite, where every read is exact and each window reads them again. It takes an exclusion, or a filter that part 6 declines, that refuses nearly all of the nearest files; a scope that the statement carries drops its rows in the engine. The known direction is to fetch the chunk, the entry and the distance alone, and the other columns for the entries that are kept.
+
+Disposition of round 2, on 2026-12-25: **L5** is taken in Cost, in a table row for the exact read of a whole caller and two new items, in What the docs must say and in Not checked, and [a saved probe](../probes/part-7/round-2/what_a_deep_vector_window_holds_output.md) on both engines gives 860 to 1,300 bytes a row in the wide windows. Three departures from the fix text: a whole caller's exact read is named on Postgres too, where no index can serve or the store is small; a chunk that two rights clauses name is counted twice before the merge; and decision 7 now drops the refused rows of a probe before a deeper one begins, with a test, because the probe found that the window before was held beside the new one. H1, H2, M1 to M4 and L1 to L4 were closed by the round and are unchanged; no third round is held.
 
 ## Verdict
 
 Not yet: H1, H2, M1, M2, M3 and M4. On the draft whose SHA-256 begins `def4b2ad25f3`.
+
+2026-12-25, round 2, re-read on the amended draft whose SHA-256 begins `a7292b0c13e3`: Fit to build. H1, H2, M1 to M4 and L1 to L4 are closed, and L5 is a write-in.

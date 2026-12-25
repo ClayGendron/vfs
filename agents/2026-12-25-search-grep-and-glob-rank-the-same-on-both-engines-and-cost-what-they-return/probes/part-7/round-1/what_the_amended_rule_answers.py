@@ -131,7 +131,7 @@ async def deep_joins(home: str) -> None:
             fs, _, schema = await store(inner, files, ["/g"], "bob")
             rule.FLOOR, rule.Scope.folders, rule.Scope.joins = 30, [], [("/g", ("a", "b", "c", "d", "e"))]
             COUNTS.reset()
-            result = await fs.search("refund item", globs=["/m/g/**/a/**/b/**/c/**/d/**/e/**"], limit=30, authority=BOB)
+            result = await fs.search("refund item", paths=["/m/g"], globs=["**/a/**/b/**/c/**/d/**/e/**"], limit=30, authority=BOB)
             seen.append(answer(result))
             print(f"- 200 hidden files beneath a folder named {common!r}: {said(result)}")
             await drop(fs, schema)
@@ -162,7 +162,7 @@ async def ends(home: str) -> None:
     for left in (None, 0, 1, 2):
         rule.Planted.left = left
         COUNTS.reset()
-        result = await fs.search("words", paths=["/m/low"], globs_not=["/m/low/f[1-5]?.txt"], limit=20, authority=SYSTEM)
+        result = await fs.search("words", paths=["/m/low"], globs_not=["f[1-5]?.txt"], limit=20, authority=SYSTEM)
         print(f"- second deadline passes after {left} readings: {said(result)}; vector hits {result.legs['vector']['hits']}")
     rule.Planted.left, rule.Scope.folders, rule.PER_IDS = None, [], None
 
@@ -171,7 +171,7 @@ async def ends(home: str) -> None:
 
     storage._host.embedder.embed_query = zeros
     COUNTS.reset()
-    result = await fs.search("words", paths=["/m/low", "/m/top"], limit=10, authority=SYSTEM)
+    result = await fs.search("filler", paths=["/m/low", "/m/top"], limit=10, authority=SYSTEM)
     print(f"- a query of zeros: {said(result)}")
     await drop(fs, schema)
 

@@ -1,6 +1,8 @@
 # A trial of the decisions of part 7, on a scratch copy of `0b0dbfda`
 
-`probes/part-6/the_amended_trial.patch` was applied to a copy of `src/` first, and `a_trial_of_the_decisions.patch` of this directory after it. The patch is evidence and not code to land: it has few docstrings, no new tests and long lines. It was amended on 2026-12-25, after the first review, with the check of a mount's root. The five probes of this directory were then run on the copy, each with its output beside it.
+`probes/part-6/the_amended_trial.patch` was applied to a copy of `src/` first, `probes/part-6/the_fix_after_the_second_review.patch` after it, and `a_trial_of_the_decisions.patch` of this directory last. The patch is evidence and not code to land: it has few docstrings, no new tests and long lines. It was amended twice on 2026-12-25: after the first review with the check of a mount's root, and after the second with the rule on a slow failure, the table read at the moment of a mark, and the pairs of `Cursor.failed`. The six probes of this directory were then run on the copy, each with its output beside it.
+
+The second review probe was also run on the trial as it stood before the second amendment, on the amended trial of part 6 alone. There no failure of any kind set a mark, however slow. All five `grep` calls over the silent peer waited and were cut, on both drivers. After the mount was replaced the old storage was asked once more, and one check was out.
 
 Fifteen existing tests were run against the amended copy with `-n 0` and `PYTHONPATH` set to the copy.
 

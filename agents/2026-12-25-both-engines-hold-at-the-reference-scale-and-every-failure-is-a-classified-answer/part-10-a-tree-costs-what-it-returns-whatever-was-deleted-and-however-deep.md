@@ -1,11 +1,12 @@
 # A tree costs what it returns, whatever was deleted and however deep
 
-A draft, written on 2026-12-25 against `dev` at `0b0dbfda`. It was reviewed once on 2026-12-25 and amended: every finding of [the review](reviews/part-10-spec-review.md) is answered in the text. Nothing is built. It is part 10 of [the plan](plan.md), which cuts the second half of spec 9 of [the ten specs that stand before 0.1.0](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md). It serves stories K7 and D4 of [the roadmap](../../context/standards/roadmap.md). It is converted from [a tree by a named caller](../2026-12-04-a-tree-by-a-named-caller-reads-no-deleted-row/spec.md), [a shallow page](../2026-11-21-a-shallow-tree-page-reads-only-its-depth/spec.md), [whole read rights on Postgres](../2026-12-18-a-caller-with-whole-read-rights-on-postgres-is-never-served-a-generic-plan/spec.md), and the `tree` half of a draft on an unmerged branch, `origin/claude/pensive-pasteur-uxfqb3:agents/2026-12-17-tree-and-search-on-postgres-cost-what-they-return-before-the-store-is-analyzed/spec.md`. It rests on parts 4 and 9.
+A draft, written on 2026-12-25 against `dev` at `0b0dbfda`. It was reviewed twice on 2026-12-25; every finding of [the review](reviews/part-10-spec-review.md) is answered in the text. Nothing is built. It is part 10 of [the plan](plan.md), which cuts the second half of spec 9 of [the ten specs that stand before 0.1.0](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md). It serves stories K7 and D4 of [the roadmap](../../context/standards/roadmap.md). It is converted from [a tree by a named caller](../2026-12-04-a-tree-by-a-named-caller-reads-no-deleted-row/spec.md), [a shallow page](../2026-11-21-a-shallow-tree-page-reads-only-its-depth/spec.md), [whole read rights on Postgres](../2026-12-18-a-caller-with-whole-read-rights-on-postgres-is-never-served-a-generic-plan/spec.md), and the `tree` half of a draft on an unmerged branch, `origin/claude/pensive-pasteur-uxfqb3:agents/2026-12-17-tree-and-search-on-postgres-cost-what-they-return-before-the-store-is-analyzed/spec.md`. It rests on parts 4 and 9.
 
 Claims carry a label. EXECUTED means a probe ran. READ means the code was read at `0b0dbfda`. INFERRED means neither. Postgres is 16.16 in every probe.
 
 - Six probes measured `dev` and the first prototype, [`candidate.py`](probes/part-10/candidate.py): [what a page costs](probes/part-10/a_page_costs_what_it_returns_output.md) (the page probe), [whether a page returns the right rows](probes/part-10/the_page_returns_the_rows_of_the_whole_set_output.md), [a store with no statistics](probes/part-10/a_store_with_no_statistics_and_many_grants_output.md) (the statistics probe), [a lookup of one path](probes/part-10/a_path_looked_up_on_a_store_with_no_statistics_output.md) (the lookup probe), [the sixth call](probes/part-10/the_sixth_call_by_the_system_actor_output.md) (the sixth-call probe) and [the road walks](probes/part-10/the_road_walks_read_the_live_half_output.md) (the walk probe).
-- **The read this spec decides is the amended prototype, [`amended.py`](probes/part-10/round-1/amended.py).** Five probes measure it: [which index each branch seeks](probes/part-10/round-1/which_index_each_branch_seeks_output.md) (the index probe), [every page against the rights](probes/part-10/round-1/every_page_against_the_rights_output.md) (the rows probe), [the first tables again](probes/part-10/round-1/the_first_tables_again_output.md) (the second page probe), [the weight of the indexes](probes/part-10/round-1/what_the_amended_indexes_weigh_output.md) (the weight probe) and [what an index pass reads](probes/part-10/round-1/what_a_pass_reads_through_rows_output.md) (the pass probe).
+- **The read this spec decides is the amended prototype, [`amended.py`](probes/part-10/round-1/amended.py), with [`whole.py`](probes/part-10/round-2/whole.py) for a whole call.** Five probes measure the first: [which index each branch seeks](probes/part-10/round-1/which_index_each_branch_seeks_output.md) (the index probe), [every page against the rights](probes/part-10/round-1/every_page_against_the_rights_output.md) (the rows probe), [the first tables again](probes/part-10/round-1/the_first_tables_again_output.md) (the second page probe), [the weight of the indexes](probes/part-10/round-1/what_the_amended_indexes_weigh_output.md) (the weight probe) and [what an index pass reads](probes/part-10/round-1/what_a_pass_reads_through_rows_output.md) (the pass probe). Where one of them reads a call whole, it does so in pages of 10,000, which decision 9 does not take.
+- Two probes measure the whole call: [its cost, and that of a large page](probes/part-10/round-2/what_a_whole_call_and_a_large_page_cost_output.md) (the whole-call probe) and [the rows probe again](probes/part-10/round-2/every_whole_call_against_the_rights_output.md), with each whole call one statement for each stream.
 
 ## The outcome wanted
 
@@ -17,12 +18,13 @@ Claims carry a label. EXECUTED means a probe ran. READ means the code was read a
 
 No name, argument, row or order of an answer changes. It is seen by counting work: steps on SQLite, and rows visited on Postgres.
 
-Four bounds are looser than the first line.
+Five bounds are looser than the first line.
 
 - **Many grants.** A caller with many grants beneath the folder may read one page for each range that lies in the window. 1,000 grants of 1,000 files and a page of 1,000 rows can read 1,000,000 rows, and never more than the caller may see there. Where the statement reads the grants itself, a range that ends before the key still costs one empty seek a page.
 - **`max_depth`.** A named caller's page may also read rows at the levels it lists that are closed to that caller. Decision 11 says when, and [Choices to confirm](#choices-to-confirm) holds the way to close it.
 - **A change of posture in flight.** While it runs, the labels of its region are not trusted. A page whose window holds the region passes the rows there that are labelled open. EXECUTED, by the index probe: 2,046 rows for 11, past a region of 2,000 files. `dev` passes them too.
-- **A whole call**, one with no `limit`, reads the folder's live rows once, in pages of 10,000. Where the folder is a large share of a small store, or a filled store was last analyzed while nearly empty, Postgres may scan the table for it. Decision 9 has the figures.
+- **A whole call**, one with no `limit`, reads the folder's live rows once for each source of rights that reaches them, in one statement for each stream. Where the folder is a large share of a small store, or a filled store was last analyzed while nearly empty, Postgres may scan the table for it, once for each branch. Decision 9 has the figures.
+- **A large page on Postgres.** Where a page is a large share of what is left of the folder, Postgres may read all that is left and sort it, because that touches fewer blocks. EXECUTED, by the whole-call probe: 24,000 rows for a page of 10,001 of an open folder, by 1,099 blocks. Pages of 1,001 stayed on the index at 8,000 files and at 24,000. In a store last analyzed while it held folders alone, such a page may scan the table once for each branch, until the next analyze: 612,036 rows for 10,001.
 
 ## Builds on
 
@@ -121,7 +123,7 @@ A key with the generation in the middle, `everyone_level, name_generation, path`
 | Statistics | Call | Generation in the middle | Expression |
 |---|---|---|---|
 | gathered before the deletes | a page of `/own` | 11 | 11 |
-| gathered before the deletes | `/own` whole, 2,000 rows | 6,000 | 2,000 |
+| gathered before the deletes | `/own` to its end, 2,000 rows | 6,000 | 2,000 |
 | gathered while the store held folders alone | a page of `/own` | 4,011 | 11 |
 
 The two carry `.ddl_if(dialect=("sqlite", "postgresql"))`, as `uq_vfs_edges_fs_parent` does. Reason: the generic floor does not read them (decision 16), and an engine without indexes on expressions would refuse the table.
@@ -152,7 +154,7 @@ The word ranking keeps `"both"`, and its answers do not change. READ: it counts 
 
 `ranges.py` gains two names.
 
-- `PageWindow`, a `NamedTuple` of `lo: str`, `hi: str`, `limit: int` and `depth: int | None`. `lo` and `hi` are exclusive. `lo` is the later of the page's key and `descendant_bounds(root)`'s first value.
+- `PageWindow`, a `NamedTuple` of `lo: str`, `hi: str`, `limit: int | None` and `depth: int | None`. A `limit` of `None` is a whole call (decision 9). `lo` and `hi` are exclusive. `lo` is the later of the page's key and `descendant_bounds(root)`'s first value.
 - `visible_page(entry, columns, window, terms, rights, read, profile) -> Select`. `terms` are the liveness and metadata terms of `liveness_filters`. `rights` is the caller's `Rights`, or `None` when every row passes. `read` is the `GrantsRead`, or `None`. With a `depth` it takes one more argument, `admitted: ColumnElement[bool] | None`, the row filter of decision 11, and builds one branch.
 
 `Visibility.page(columns, window, terms)` in `rights.py` calls it with the view's own rights. In `listings.py`, `tree_rows`, `_TreePage` and `_TreePage._roads_among` use it for a live folder on a dialect with a range source. That covers a page, a whole call and the check of a road.
@@ -176,7 +178,7 @@ A hole is a region where a change of posture is in flight and the everyone level
 
 **"The everyone leg does not return the row" is spelled `everyone_level + 0 < need`** (`_FENCE`). Reason: SQLite pushes the plain term into the driven read of decision 10 and walks an index over it.
 
-Where the statement reads the grants (`GrantsRead`), the shape is the same. *Sealed* stands inside every branch but the everyone leg and *joined*. *Widened* is a grant leg of its own. The grants' leg leaves out the widened pieces and the caller's own rows, outside its limit. *Joined* is a leg with nothing outside. The grants' leg limits each range to one row more than the page, because a range that does not include its upper bound reads that row and drops it.
+Where the statement reads the grants (`GrantsRead`), the shape is the same. *Sealed* stands inside every branch but the everyone leg and *joined*. *Widened* is a grant leg of its own. The grants' leg leaves out the widened pieces and the caller's own rows, outside its limit. *Joined* is a leg with nothing outside. The grants' leg limits each range to one row more than the page, because a range that does not include its upper bound reads that row and drops it. A whole call has no limit to add to.
 
 Reason: the page is right only if no branch stops early without saying so. Every row inside a limit is one the caller may see. Take the branch that fills its limit at the earliest path. It holds a whole page of visible rows at or before that path, and every other branch is complete up to there. So the first rows of the merge are the first rows of the folder. If a term that keeps branches apart stood inside, a branch would walk on past rows another branch returns, and a closed folder would cost its whole size.
 
@@ -211,19 +213,34 @@ EXECUTED, by the index probe, a page of 11 rows on Postgres by a caller with one
 | a folder everyone may read, with deletes at one path | 22 | 22 |
 | a folder of the caller's own files, with deletes at one path | 11 | 11 |
 
-**A whole call is read in pages of `LISTING_FILL_CEILING` (10,000) rows, for every caller and on both engines.** Each stream of a live folder, asked for no batch, reads pages by its own last path until one comes back short, and `filled` does not change. `tree_rows` reads a whole live call through `filled` with no limit, in place of `_visible_rows`, and works out its bare road folders as today. Reason: a statement with no limit has no use for the order, so the order holds no index. The pages are statements of one transaction and see one state, as every chunked read does. EXECUTED: a whole call of a named caller's own 2,000 files visits 2,000 rows with no statistics and with statistics gathered before or after 2,000 deletes there.
+**A whole call is one statement for each stream, with the same branches and no limit, on both engines.** `filled` asks a stream for no batch, as it does today, and `PageWindow.limit` is then `None`: no branch, no range and no merge has a limit. Each branch keeps its order. A call with an `after` and no `limit` is read the same way from its key. `tree_rows` reads a whole live call through `filled` with no limit, in place of `_visible_rows`, and works out its bare road folders as today.
 
-A page of 10,000 is more than a small folder holds, so for a whole call Postgres may still prefer to scan. EXECUTED: the system actor's whole call over a folder of 4,001 rows was one scan of the table's 18,288 rows, with statistics gathered before the deletes. Where the statistics were gathered while the store held folders alone, each branch scanned the table, and a named caller's 2,000 rows cost 120,168. Autovacuum analyzes a table once about a tenth of it has changed, so it ends that state soon after a load (INFERRED), and a page with a `limit` does not meet it. In a large store a page of 10,000 is a small share, and the index is the cheaper way (INFERRED from the cost of a limited ordered read).
+Reason: pages would read a late branch again on every page, and Postgres would sort what is left of the folder once a page. EXECUTED, by the whole-call probe: a whole call of `/` by a caller with forty folders granted, of 16,000 files in all, beside 16,000 open files, 16,000 of the caller's own and 16,000 closed. Postgres is in rows visited, SQLite in steps, and 48,041 rows come back. 2,000 deletes lie at one path of each part the caller sees.
+
+| Statistics | One statement | Pages of 10,000 |
+|---|---|---|
+| Postgres, never gathered | 48,001 | 102,162 |
+| Postgres, gathered while the store held folders alone | 48,001 | 140,205 |
+| Postgres, gathered before the deletes, and after them | 48,001 | 140,205 |
+| SQLite | 2,722,240 | 5,581,660 |
+
+No older index holds the expression that leads a branch, so with no limit a named caller's branches still read no deleted row. Postgres may prefer to scan the table, deleted rows with it, in two cases.
+
+- **The system actor's call over a large share of the store.** EXECUTED: `/` whole was one scan of 70,045 rows for 64,044.
+- **A store last analyzed while nearly empty.** It then scans once for each branch. EXECUTED, with one folder granted and 24,000 files a part: 612,036 rows for an open folder's 24,000, six scans of the table. Autovacuum analyzes a table once about a tenth of it has changed, so it ends that state soon after a load (INFERRED).
 
 #### 10. On SQLite each branch is held to its index by the hint, and more than eight ranges drive one seek each
 
 - Every single-table branch takes `INDEXED BY` through `pinned`, with the index of the table above.
 - Up to `INLINE_OPENS` ranges are branches of their own on both engines. Their bounds are values of the statement.
-- Past that, the unpacked ranges drive. On Postgres each drives a `LATERAL` select with its own order and limit.
+- Past that, the unpacked ranges drive. On Postgres each drives a `LATERAL` select with its own order and limit. In a whole call the select keeps its range and its order, and takes `OFFSET 0` in place of the limit.
 - SQLite has no lateral join, and a table function there takes a value of the row before it. So each range drives a list of ids, `json_each((SELECT json_group_array(id) FROM (SELECT id ... ORDER BY path LIMIT :limit)))`, and each id drives the entries by `one.id = hit.value`, where `one` is an alias of the entries. Both joins are written with the profile's keyword, `CROSS JOIN`, which holds the order.
-- SQLAlchemy checks that every table of a statement is joined, and it does not see through that argument. The join of the ranges to the list carries one more term, `hit.key + 0 >= 0 * length(rng.lo)`. It is true of every pair, and it ties the two sides.
+- With no limit there is no list of ids on SQLite. The unpacked ranges drive the entries themselves, joined by the profile's keyword, with the hint on `LIVE_PATH_INDEX` and the range's two bounds as the term.
+- SQLAlchemy checks that every table of a statement is joined, and it does not see through that argument. Where there is a list, the join of the ranges to it carries one more term, `hit.key + 0 >= 0 * length(rng.lo)`. It is true of every pair, and it ties the two sides.
 
 Reason: SQLite's planner chooses by statistics that can be old. A first shape, `one.id IN (SELECT id ...)`, was dropped for that. EXECUTED: with forty ranges and the statistics a new store starts with, it read the entries whole for each range, 1,136,700 steps at 100 files a folder and 67,193,300 at 2,000, in a trial whose run was not kept. The shape decided costs 8,020 and 20,020, and the same with statistics gathered last. It grows until each range holds a page and then stops.
+
+Reason for the order in a whole call's `LATERAL` select: without it any index over the live rows answers the range, and the planner believes each nearly empty in a store with no statistics. EXECUTED, by the whole-call probe: forty folders of 30 files, never analyzed, visited 390,081 rows for the 3,641 of `/` without the order, through the index of children, and 3,681 with it.
 
 ### Depth
 
@@ -233,7 +250,7 @@ Reason: SQLite's planner chooses by statistics that can be old. A first shape, `
 - If the folder's depth plus `max_depth` reaches it, there is nothing deeper to leave out. The call is read with no bound.
 - Otherwise each level is a stream of its own with `depth = :level`, and `filled` merges the streams by its frontier, as it does those of any listing.
 - A call that would need more than `LEVEL_STREAMS = 16` streams is read as one stream with the term `depth <= :deepest_wanted`. The constant is in `listings.py`. It bounds statements and not depth: 12 to 15 levels is the tail of the reference deployment. The term is one more of `terms`, so for a named caller it stands inside the limit of each branch of decision 7. Such a call reads the deeper rows in its range, as today.
-- A whole call with no `limit` reads the same streams, each in pages (decision 9).
+- A whole call with no `limit` reads the same streams, each as one statement (decision 9).
 
 **For a named caller a level is one branch and not a union.** It is the led read of `(depth, path)` with the row filter inside its limit. The filter is `Visibility.row_predicate()`, which `grep.py:729` and `scope.py:347` already use and which spells the same law as `Rights.admits`, holes and sealed regions included. Its bound values are few, since more than `INLINE_OPENS` ranges ride as one. `Visibility.page` passes it to `visible_page` as `admitted`.
 
@@ -283,9 +300,10 @@ A listing in the trash view keeps its statement, its order and its road rule. It
 
 Multipliers are the reference deployment's.
 
-- **Per verb call, SQLite and Postgres.** A page by a named caller has at most five everyone branches, since a listing needs level 1 and the levels end at 5, and one or two for each other source. Each branch reads at most a page of index entries. EXECUTED, by the index probe: a page of 11 rows visited 45 rows or fewer on Postgres for a caller with one folder or five files granted, and 513 for one with forty folders. At the default page of 32,768 rows over MCP, five everyone branches, one own leg and one range read at most about 230,000 index entries. More than one range adds up to a page for each range, as the outcome says. Past one page for each branch a page never reads more than the rows the caller may see in the window, but for the rows of a change of posture in flight.
-- **Per verb call, statements.** `tree` with a `limit` sends what it sends today. With `max_depth` it sends one more, and one for each level in place of one, 16 at most. A whole call sends one for each 10,000 rows of a stream, and one that ends exactly at a page sends one more to find nothing.
-- **In memory.** On SQLite the ids of one range are one value of at most a page, 10,000 ids or about 90 KB in a whole call.
+- **Per verb call, SQLite and Postgres.** A page by a named caller has at most five everyone branches, since a listing needs level 1 and the levels end at 5, and one or two for each other source. Each branch returns at most a page, and by its index it reads no more. EXECUTED, by the index probe: a page of 11 rows visited 45 rows or fewer on Postgres for a caller with one folder or five files granted, and 513 for one with forty folders. At the default page of 32,768 rows over MCP, five everyone branches, one own leg and one range read at most about 230,000 index entries, unless Postgres prefers to read what is left of a small folder whole. More than one range adds up to a page for each range, as the outcome says. Past one page for each branch a page never reads more than the rows the caller may see in the window, but for the rows of a change of posture in flight and a scan of a store that was last analyzed while nearly empty.
+- **Per whole call.** The rows beneath the folder that the caller may see, once for each source that reaches them, and never the pages times the ranges.
+- **Per verb call, statements.** `tree` with a `limit` sends what it sends today. With `max_depth` it sends one more, and one for each level in place of one, 16 at most. A whole call sends one for each stream, as today.
+- **In memory.** On SQLite the ids of one range are one value of at most a page, and a whole call sends no such list. The rows of a whole call are held at once, as today.
 - **Per verb call, Postgres.** The settings are one short statement and one round trip. A partial caller pays it today. A caller with whole read rights pays it now. All reads together are 112,000 a day, so that is the ceiling: index passes send none.
 - **Per file write.** A new row adds three index entries. SQLite's own statistics list 19 indexes on the table today. On Postgres an edit that changes an indexed column adds an entry to every index, these three included. At 1,050,000 file writes a day that is about 3,000,000 more entries. In a 10,000-file batch it is 30,000, in the same statements.
 - **Per index visit.** No statement is added to a pass, and none writes a column of the three keys. But a pass stamps the rows it visits (READ, `indexing.py:717` and `:747`), and `encoded` is an indexed column. On Postgres an update that changes one adds an entry to every index of the row, these three included. At 11,000,000 visits a day that is at most 33,000,000 more entries, beside about 19 indexes that take theirs today. It is fewer where a stamp leaves `encoded` as it was (INFERRED), and the share was not counted.
@@ -307,12 +325,12 @@ Each is written first and seen failing. "Both engines" is SQLite in a file and `
 
 `tests/storage/database/test_tree_cost.py`, new, over both engines. Each builds one world twice, small and large, and asserts that the large one costs less than twice the small one.
 
-**On Postgres each test of a page runs in four states of the statistics**: never analyzed, analyzed when the store held its folders alone, analyzed after the live rows and before the deletes, and analyzed last. The test of a whole call runs in all but the second. Autovacuum is off for the table, by `ALTER TABLE ... SET (autovacuum_enabled = false)`, which the test's own login may send (EXECUTED).
+**On Postgres each test of a page runs in four states of the statistics**: never analyzed, analyzed when the store held its folders alone, analyzed after the live rows and before the deletes, and analyzed last. The tests of a whole call run in all but the second. Each page asked is of 10 rows, but where a test says another size. Autovacuum is off for the table, by `ALTER TABLE ... SET (autovacuum_enabled = false)`, which the test's own login may send (EXECUTED).
 
-- `test_a_page_of_a_tree_costs_the_same_in_a_large_folder`: 100 and 3,000 files. Cases: the system actor, a caller granted the folder, a caller who sees it through its posture, a caller who owns its rows, and a caller with five single files granted in it who lists the folder above.
+- `test_a_page_of_a_tree_costs_the_same_in_a_large_folder`: 100 and 3,000 files. Cases: the system actor, a caller granted the folder, a caller who sees it through its posture, a caller who owns its rows, and a caller with five single files granted in it who lists the folder above. It asks a page of 1,000 rows too, over 8,000 and 24,000 files, analyzed last.
 - `test_a_page_of_a_tree_reads_no_deleted_row`: 0 and 2,000 deletes at one path, in the same cases. Deleted rows are owned by the caller in one case and open to everyone in another, so each new index is needed.
 - `test_a_whole_tree_reads_no_deleted_row`: the same with no `limit`, over a folder of 2,000 live files that is a tenth of the store or less, and without the last case, which lists the folder above.
-- `test_a_whole_tree_is_read_in_pages`: with `LISTING_FILL_CEILING` set to 50, a folder of 120 files is three page statements for the system actor and for a named caller, and the rows are those of one statement.
+- `test_a_whole_tree_reads_each_row_once`: with `keyset.LISTING_FILL_CEILING` set to 50, a named caller's `tree /` with no `limit`, over forty folders of 30 files granted, an open folder, one of the caller's own and a closed one, of 1,200 files each. No file is reached by two sources. The call is one page statement. On Postgres it visits no more than 1.2 times the rows it returns, never analyzed and analyzed last. On SQLite twice the files cost less than three times the steps.
 - `test_a_page_under_max_depth_reads_nothing_below_the_bound`: 100 and 3,000 files three folders down. One case is a caller who owns the deep rows, and one a caller whose own folder sorts last in the store.
 - `test_many_grants_cost_a_page_each`: forty folders granted, with 10 and with 200 files each and a page of 5. It runs on SQLite with the statistics a new store starts with and with statistics gathered last.
 - `test_a_late_page_costs_what_the_first_did`: the first page of 3,000 files and one past the 2,900th.
@@ -327,11 +345,12 @@ Each is written first and seen failing. "Both engines" is SQLite in a file and `
 - `test_a_level_is_one_branch_with_the_row_filter_inside_its_limit`.
 - `test_a_point_on_postgres_names_no_deletion_time`: on the rendered text.
 - `test_a_window_inside_one_range_is_one_branch`.
+- `test_a_window_with_no_limit_limits_nothing_and_keeps_its_order`: on the rendered text for both engines, with nine ranges. No `LIMIT` stands anywhere, and on Postgres the driven select holds `ORDER BY path` and `OFFSET 0`.
 - `test_a_hole_is_outside_the_everyone_leg_and_inside_the_grant_leg`: the pages of a view whose rights hold a hole, against `Rights.admits`.
 
 `tests/storage/database/test_tree_pages.py`, new, the leak test, over both engines:
 
-- `test_every_page_is_the_rows_the_caller_may_list`: the rows probe with fixed seeds, for pieces sent and grants read, with a hole, a sealed region, a folder joined inside it and a widened region. The expected rows come from `Rights.admits` over all rows. It fails on a row too many and on a row lost.
+- `test_every_page_is_the_rows_the_caller_may_list`: the rows probe with fixed seeds, for pieces sent and grants read, with a hole, a sealed region, a folder joined inside it and a widened region, by pages and by whole calls. The expected rows come from `Rights.admits` over all rows. It fails on a row too many and on a row lost.
 - `test_no_page_names_a_closed_row_at_the_wanted_level`: a closed folder beside an open one under `max_depth`.
 - `test_a_bound_past_sixteen_levels_answers_the_same`: a folder 20 levels deep, with `max_depth` of 16 and 17. The first sends 16 page statements and the second one.
 - `test_a_bound_with_nothing_below_it_is_one_stream`: one page statement when no live row lies deeper than the bound.
@@ -359,7 +378,7 @@ Each is written first and seen failing. "Both engines" is SQLite in a file and `
 - Tests that update `path` alone: `test_coherence.py:102` and `:192`, `test_writes.py:2383` and `test_session_folder_index.py:229`. Each sets both.
 - `test_dialects.py:203` to `:209` and `test_rights.py:353`, for the new name.
 - Callers of `visible_entries`, `entries`, `narrow` and `prepare`: `test_ranges.py`, `test_rights.py:279` and `test_grants_read.py`. Where the last asserts which indexes a `tree` walked, it names the new ones.
-- Counts of statements on Postgres go up by one for a read verb by a caller with whole rights. In `EXPECTED_STATEMENTS` of part 9 that is the `postgres` formula of each verb whose read goes through `_rows`, `accept_body` among them. The formula of `tree` also gains the second page of its store of 10,000 files, on both engines. The formulas of `write`, `edit`, `chmod`, `delete`, `restore`, `move` and `copy` do not move.
+- Counts of statements on Postgres go up by one for a read verb by a caller with whole rights. In `EXPECTED_STATEMENTS` of part 9 that is the `postgres` formula of each verb whose read goes through `_rows`, `accept_body` among them. The formula of `tree` moves by that alone. The formulas of `write`, `edit`, `chmod`, `delete`, `restore`, `move` and `copy` do not move.
 
 `TestHiddenRoadCost` in `test_rights.py` stays as it is and must pass.
 
@@ -395,6 +414,7 @@ One pull request, green when it lands. The build takes the column and its writer
 - A real change of posture in flight and a real session's folder. The rows probe set the regions on the caller's rights by hand, as the resolver would state them.
 - The index probe is at 2,000 files a folder and about 10,000 to 20,000 rows. That Postgres keeps the same choice at 10,000,000 is INFERRED: a scan or a sort grows with the table, and a limited read of the one index that answers the order does not.
 - The sizes at 10,000,000 files. The index weights are from 20,000.
+- A page of 32,768 rows, the default over MCP, was not counted at 10,000,000 files. That Postgres stays on the index there is INFERRED from 1,001 rows of 8,000.
 - What three more indexes add to a 10,000-file batch, to the nightly million or to a rebuild. The entries were counted by reason and no batch was run.
 - `search` and a graph walk were not in the sixth-call probe.
 - On SQLite the probes insert rows past the store's own statistics pass, so "no statistics" there means old statistics.
