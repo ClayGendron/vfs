@@ -1,0 +1,249 @@
+Captured at `0b0dbfda` on 2026-12-25 by `timeout 90 uv run python agents/2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/probes/part_1_which_heads_say_unbuilt.py`.
+
+- files opened, tonight's directories left out: {'part': 52, 'plan': 5, 'spec': 328}
+- files whose first six lines say unbuilt: 235
+    - part, recorded as later than the fold: 24
+    - plan, recorded as later than the fold: 4
+    - spec, recorded as built: 16
+    - spec, recorded as held: 3
+    - spec, recorded as later than the fold: 49
+    - spec, recorded as part: 9
+    - spec, recorded as study: 2
+    - spec, recorded as superseded: 4
+    - spec, recorded as unbuilt: 124
+- the files:
+    - built: 2026-11-20-vfs-serves-sqlite-and-postgres-only/spec.md
+    - built: 2026-11-21-grep-reads-a-pattern-as-its-matcher-does/spec.md
+    - built: 2026-11-22-a-file-carries-its-executable-bit/spec.md
+    - built: 2026-11-22-a-row-carries-a-vid-and-a-change-can-require-it/spec.md
+    - built: 2026-11-22-the-kernel-keeps-records-of-its-own/spec.md
+    - built: 2026-11-25-a-commit-whose-connection-drops-answers-in-doubt/spec.md
+    - built: 2026-11-25-a-failed-engine-call-carries-the-engines-own-code-as-a-field/spec.md
+    - built: 2026-11-25-a-keyed-call-stores-its-answer-with-its-change-and-a-resend-gets-it-back/spec.md
+    - built: 2026-11-25-a-router-is-refused-as-a-mount-and-a-dot-dot-path-meets-the-siblings-gate/spec.md
+    - built: 2026-11-25-durability-is-read-from-the-live-connection/spec.md
+    - built: 2026-11-25-request-key-is-an-argument-of-every-keyed-verb-at-the-router/spec.md
+    - built: 2026-11-25-search-says-how-many-bytes-rows-it-could-not-read/spec.md
+    - built: 2026-11-25-the-seam-states-its-atomic-unit-and-its-two-atomicity-models/spec.md
+    - built: 2026-11-25-the-verb-renderer-is-bounded-never-silent-and-marks-kind-and-rank/spec.md
+    - built: 2026-12-04-the-bulk-insert-path-has-a-module-of-its-own/spec.md
+    - built: 2026-12-06-a-builtin-of-the-shell-prints-its-own-manual-and-is-named-a-builtin/spec.md
+    - held: 2026-12-05-a-served-vfs-is-mounted-at-a-path-of-another-and-its-files-appear-there/spec.md
+    - held: 2026-12-06-each-changing-verbs-rights-judgement-is-one-function-and-a-storage-answers-admits-with-it/spec.md
+    - held: 2026-12-06-jq-is-built-into-the-shell-as-a-filter-every-line-can-use/spec.md
+    - later than the fold: 2026-12-07-story-m1s-criteria-are-read-through-the-rulings-on-serving/spec.md
+    - later than the fold: 2026-12-09-a-failures-hint-and-its-place-are-true-for-the-line-that-failed/spec.md
+    - later than the fold: 2026-12-09-a-line-that-is-ended-is-ended-everywhere/spec.md
+    - later than the fold: 2026-12-09-a-program-reads-the-options-gnus-reads-and-prints-what-gnus-prints-in-the-forms-still-left/spec.md
+    - later than the fold: 2026-12-09-a-program-that-takes-a-long-input-reads-it-as-it-goes-and-a-files-time-is-shown/spec.md
+    - later than the fold: 2026-12-09-cp-and-mv-onto-an-occupied-target-replace-in-one-verb-call-and-merge-a-directory-as-gnu-does/spec.md
+    - later than the fold: 2026-12-09-the-directory-stack-and-a-temporary-assignment-answer-as-bash-and-each-manual-line-is-run/spec.md
+    - later than the fold: 2026-12-09-the-lines-of-one-router-are-bounded-per-caller-and-a-library-programs-own-loop-draws-on-a-budget/spec.md
+    - later than the fold: 2026-12-09-the-rust-gates-cover-every-crate-on-a-named-toolchain/spec.md
+    - later than the fold: 2026-12-09-the-shell-language-matches-bash-in-the-forms-the-known-failures-list-still-holds/spec.md
+    - later than the fold: 2026-12-10-the-wire-adapter-declares-the-mcp-tool-surface-schemas-and-hints/spec.md
+    - later than the fold: 2026-12-10-the-wire-adapter-emits-media-blocks-resource-links-and-vfs-uris/spec.md
+    - later than the fold: 2026-12-10-the-wire-adapter-projects-a-verbs-structured-answer-within-budget/spec.md
+    - later than the fold: 2026-12-10-the-wire-adapter-reads-an-mcp-reply-back-into-an-answer/spec.md
+    - later than the fold: 2026-12-10-vfs-serve-and-router-from-url-start-a-server-from-one-command/spec.md
+    - later than the fold: 2026-12-11-specs-that-still-describe-mcp-resources-are-brought-up-to-date/spec.md
+    - later than the fold: 2026-12-12-a-deleted-file-is-kept-a-year-before-it-is-destroyed-for-good/spec.md
+    - later than the fold: 2026-12-12-a-policy-is-shown-the-objects-the-storage-is-handed/spec.md
+    - later than the fold: 2026-12-12-a-principal-has-an-id-and-an-optional-display-name-that-a-reply-prints/spec.md
+    - later than the fold: 2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/part-10-a-rewind-with-files-puts-back-every-file-the-session-changed-in-the-removed-turns-all-or-nothing-only-where-nobody-else-changed-it-and-a-preview-reports-the-same.md
+    - later than the fold: 2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/part-2-a-session-is-made-for-a-principal-or-an-audience-and-stored-under-its-owner-id-and-its-id.md
+    - later than the fold: 2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/part-3-a-sessions-folder-under-tmp-is-reached-only-through-that-session-is-in-no-index-and-ends-with-its-session.md
+    - later than the fold: 2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/part-4-a-stream-a-call-through-a-session-prints-past-its-reply-is-saved-whole-in-the-sessions-folder-and-the-reply-names-its-whole-path.md
+    - later than the fold: 2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/part-5-a-session-keeps-the-version-of-each-file-it-was-shown-and-a-change-to-a-file-that-moved-on-is-refused-as-changed.md
+    - later than the fold: 2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/part-6-a-turn-is-stored-at-once-a-handle-files-under-its-turn-the-shell-keeps-its-directory-and-exported-variables-and-a-calls-row-names-its-turn.md
+    - later than the fold: 2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/part-7-a-rewind-removes-the-named-turn-and-every-later-one-with-what-they-were-shown-puts-the-shell-where-the-last-kept-turn-left-it-and-changes-no-file.md
+    - later than the fold: 2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/part-8-a-fork-copies-the-turns-before-the-cut-shares-every-file-and-carries-what-was-shown-and-the-shells-state-only-to-people-who-were-all-in-the-session.md
+    - later than the fold: 2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/part-9-every-entry-a-session-changes-is-recorded-on-the-mount-in-the-changes-own-transaction-with-what-it-was-before.md
+    - later than the fold: 2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/plan.md
+    - later than the fold: 2026-12-12-a-verbs-arguments-are-stated-once/spec.md
+    - later than the fold: 2026-12-12-every-call-is-a-row-and-a-rights-or-trash-change-keeps-its-callers-name/part-2-a-principal-name-is-one-every-engine-stores-and-every-listing-prints-on-one-line.md
+    - later than the fold: 2026-12-12-every-call-is-a-row-and-a-rights-or-trash-change-keeps-its-callers-name/part-3-a-rights-change-leaves-one-history-row-in-its-own-transaction.md
+    - later than the fold: 2026-12-12-every-call-is-a-row-and-a-rights-or-trash-change-keeps-its-callers-name/part-4-a-trash-change-leaves-its-callers-name-once-and-one-short-row-for-each-file.md
+    - later than the fold: 2026-12-12-every-call-is-a-row-and-a-rights-or-trash-change-keeps-its-callers-name/part-5-every-call-leaves-one-row-and-every-change-it-makes-names-it.md
+    - later than the fold: 2026-12-12-every-call-is-a-row-and-a-rights-or-trash-change-keeps-its-callers-name/part-6-a-lost-row-is-counted-where-a-reader-of-the-log-can-see-it.md
+    - later than the fold: 2026-12-12-every-call-is-a-row-and-a-rights-or-trash-change-keeps-its-callers-name/part-7-a-row-holds-what-its-call-was-asked-and-what-it-printed-and-never-a-body.md
+    - later than the fold: 2026-12-12-every-call-is-a-row-and-a-rights-or-trash-change-keeps-its-callers-name/part-8-a-calls-row-is-kept-a-year-and-removed-by-destroy-and-a-host-may-keep-no-log.md
+    - later than the fold: 2026-12-12-every-call-is-a-row-and-a-rights-or-trash-change-keeps-its-callers-name/part-9-three-pages-list-every-column-and-a-test-holds-each-page-to-its-tables-and-its-queries.md
+    - later than the fold: 2026-12-12-every-call-is-a-row-and-a-rights-or-trash-change-keeps-its-callers-name/plan.md
+    - later than the fold: 2026-12-12-the-files-one-write-call-changed-are-found-by-that-call/spec.md
+    - later than the fold: 2026-12-13-a-batch-move-sends-a-number-of-statements-that-does-not-grow-with-its-files/spec.md
+    - later than the fold: 2026-12-13-a-read-of-a-bytes-file-returns-its-body-when-no-columns-are-named/spec.md
+    - later than the fold: 2026-12-13-a-served-request-is-given-a-session-made-from-its-authority/spec.md
+    - later than the fold: 2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/part-14-a-lines-skills-lists-every-skill-its-caller-may-read-found-by-the-skill-md-its-directory-holds.md
+    - later than the fold: 2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/part-19-the-shells-own-words-and-wasiverses-programs-are-in-bin-from-the-start-and-a-posture-decides-them-for-a-caller-with-no-name.md
+    - later than the fold: 2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/part-3-a-storage-answers-the-rung-a-caller-holds-at-each-of-many-paths-in-one-call.md
+    - later than the fold: 2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/plan.md
+    - later than the fold: 2026-12-15-the-stored-session-closes-what-its-reviews-left/spec.md
+    - later than the fold: 2026-12-16-a-deep-text-window-reads-only-its-own-bytes/spec.md
+    - later than the fold: 2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/part-12-exec-of-a-stored-webassembly-module-runs-it.md
+    - later than the fold: 2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/part-14-a-program-that-needs-an-approval-is-stopped-asked-about-and-continues.md
+    - later than the fold: 2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/part-7-every-wasiverse-word-is-listed-in-bin-with-its-manual.md
+    - later than the fold: 2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/part-8-each-name-has-one-home-and-sed-leaves-the-shell.md
+    - later than the fold: 2026-12-17-a-tools-manual-is-an-entry-of-the-root-storage-and-read-runs-it/plan.md
+    - later than the fold: 2026-12-17-a-tools-manual-is-an-entry-of-the-root-storage-and-read-runs-it/spec.md
+    - later than the fold: 2026-12-17-a-traversal-sends-fewer-statements-and-ships-what-it-shows/spec.md
+    - later than the fold: 2026-12-17-an-approved-exec-judges-each-call-its-script-makes/spec.md
+    - later than the fold: 2026-12-17-man-and-help-print-the-manual-of-a-word-in-bin/spec.md
+    - later than the fold: 2026-12-18-a-caller-with-whole-read-rights-on-postgres-is-never-served-a-generic-plan/spec.md
+    - later than the fold: 2026-12-19-the-vector-page-tests-pass-under-coverage-of-one-module/spec.md
+    - later than the fold: 2026-12-22-a-file-system-carried-across-a-fork-is-refused-and-never-hangs/spec.md
+    - later than the fold: 2026-12-22-a-pattern-grep-cannot-read-is-refused-as-invalid-input/spec.md
+    - later than the fold: 2026-12-22-a-stored-sqlite-database-keeps-another-callers-save-and-is-never-stored-half-changed/spec.md
+    - later than the fold: 2026-12-22-vfs-sh-shows-the-warnings-of-a-line/spec.md
+    - later than the fold: 2026-12-23-a-grep-skips-a-file-the-index-refuses-when-it-cannot-match/spec.md
+    - later than the fold: 2026-12-23-a-partial-callers-search-counts-only-the-text-an-entry-holds-now/spec.md
+    - later than the fold: 2026-12-23-a-shared-argument-graph-is-walked-once/spec.md
+    - later than the fold: 2026-12-23-the-row-model-builds-every-stored-row/spec.md
+    - later than the fold: 2026-12-23-the-scorer-visits-each-block-once/spec.md
+    - later than the fold: 2026-12-23-the-second-round-of-a-ranked-search-fetches-every-block-its-top-can-need/spec.md
+    - later than the fold: 2026-12-23-vfs-runs-on-sqlalchemy-2-1/spec.md
+    - later than the fold: 2026-12-24-a-file-with-several-strong-chunks-may-outrank-a-file-with-one/spec.md
+    - later than the fold: 2026-12-24-a-pass-survives-a-stored-body-that-is-not-text/spec.md
+    - later than the fold: 2026-12-24-the-close-out-of-budget-test-holds-on-a-slow-postgres-leg/spec.md
+    - later than the fold: 2026-12-24-the-pass-splits-text-outside-sqlites-writer-transaction/spec.md
+    - later than the fold: 2026-12-24-touching-regions-of-one-file-are-joined-into-one-span/spec.md
+    - later than the fold: 2026-12-24-yaml-is-split-as-plain-text/spec.md
+    - part: 2026-11-18-a-call-that-reaches-several-mounts-bounds-each-mount/spec.md
+    - part: 2026-11-21-a-write-beside-a-batch-on-sqlite-is-refused-after-twenty-seconds/spec.md
+    - part: 2026-11-25-a-batch-with-one-bad-row-writes-nothing-on-any-engine/spec.md
+    - part: 2026-11-25-a-read-refuses-a-body-that-fails-its-recorded-hash/spec.md
+    - part: 2026-11-25-every-written-row-reports-its-hash-and-no-verb-launders-a-damaged-body/spec.md
+    - part: 2026-11-25-sort-uniq-tr-and-tee-run-as-kernels-pinned-by-gnu-fixtures/spec.md
+    - part: 2026-11-25-the-shell-parses-the-whole-bash-grammar-before-anything-runs/spec.md
+    - part: 2026-12-04-a-shell-read-program-prints-the-warnings-its-verb-returned/spec.md
+    - part: 2026-12-06-exec-is-the-one-verb-that-runs-the-thing-at-a-path/spec.md
+    - study: 2026-11-21-a-grep-under-many-sessions-on-sqlite-serves-fewer-calls-than-one-session/spec.md
+    - study: 2026-11-21-a-managed-sqlite-is-studied-before-it-is-served/spec.md
+    - superseded: 2026-11-21-changing-a-mount-restores-nothing-it-refuses/spec.md
+    - superseded: 2026-11-21-the-sync-session-twin-imports-nothing-above-it/spec.md
+    - superseded: 2026-11-25-a-spike-asks-whether-the-wasi-python-runner-can-host-quickjs/spec.md
+    - superseded: 2026-11-25-every-shell-call-leaves-a-run-record-as-rows-in-the-root-bindings-storage/spec.md
+    - unbuilt: 2026-11-21-a-cancelled-call-is-whole-on-every-path/spec.md
+    - unbuilt: 2026-11-21-a-key-list-is-one-array-bind/spec.md
+    - unbuilt: 2026-11-21-a-listing-at-a-mount-point-is-read-again/spec.md
+    - unbuilt: 2026-11-21-a-shallow-tree-page-reads-only-its-depth/spec.md
+    - unbuilt: 2026-11-21-an-append-keeps-only-what-it-added/spec.md
+    - unbuilt: 2026-11-21-an-old-index-epoch-is-dropped-as-a-table/spec.md
+    - unbuilt: 2026-11-21-docstrings-and-words-follow-the-rules/spec.md
+    - unbuilt: 2026-11-21-grep-query-planner/spec.md
+    - unbuilt: 2026-11-21-search-and-grep-agree-over-rows-in-hand/spec.md
+    - unbuilt: 2026-11-21-the-shell-crosses-its-boundary-in-binary/spec.md
+    - unbuilt: 2026-11-21-the-topology-lock-is-held-for-a-commit/spec.md
+    - unbuilt: 2026-11-22-a-job-is-interrupted-and-resumed/spec.md
+    - unbuilt: 2026-11-22-a-policy-judges-each-step/spec.md
+    - unbuilt: 2026-11-22-a-rewind-puts-a-sessions-files-back/spec.md
+    - unbuilt: 2026-11-22-a-served-grep-hands-its-matches-to-the-line-a-page-at-a-time/spec.md
+    - unbuilt: 2026-11-22-a-session-works-in-turns-and-rewinds-or-forks-at-one/spec.md
+    - unbuilt: 2026-11-22-an-interrupted-line-replays-its-replies/spec.md
+    - unbuilt: 2026-11-22-the-library-grep-reads-as-gnu-grep-in-four-more-forms/spec.md
+    - unbuilt: 2026-11-22-the-session-remembers-what-it-read/spec.md
+    - unbuilt: 2026-11-22-the-shell-acts-as-bash-where-it-refused/spec.md
+    - unbuilt: 2026-11-24-a-deleted-file-keeps-only-what-a-restore-needs/spec.md
+    - unbuilt: 2026-11-24-one-file-is-restored-out-of-a-deleted-directory/spec.md
+    - unbuilt: 2026-11-24-the-kernel-module-gives-back-the-lines-its-records-added/spec.md
+    - unbuilt: 2026-11-24-the-postgres-ranking-pin-holds-under-load/spec.md
+    - unbuilt: 2026-11-24-the-trash-is-emptied-without-being-asked/spec.md
+    - unbuilt: 2026-11-24-the-vector-leg-leaves-the-database-storage/spec.md
+    - unbuilt: 2026-11-25-a-cross-mount-file-copy-is-a-read-on-one-mount-and-a-write-on-the-other/spec.md
+    - unbuilt: 2026-11-25-a-files-replaced-versions-are-listed-newest-first-in-pages-with-who-wrote-each/spec.md
+    - unbuilt: 2026-11-25-a-gauge-reports-how-much-garbage-a-mount-holds/spec.md
+    - unbuilt: 2026-11-25-a-generic-wasm-host-runs-stored-programs-with-the-callers-verbs/spec.md
+    - unbuilt: 2026-11-25-a-mounted-server-is-called-with-the-credential-the-host-resolves-for-the-caller/spec.md
+    - unbuilt: 2026-11-25-a-named-caller-revalidates-its-rights-in-one-statement/spec.md
+    - unbuilt: 2026-11-25-a-ranged-read-meets-the-integrity-check/spec.md
+    - unbuilt: 2026-11-25-a-readable-row-reports-its-owner-and-no-row-reports-the-entrys-id/spec.md
+    - unbuilt: 2026-11-25-a-replay-corpus-measures-shell-coverage-and-a-reference-page-lists-the-surface/spec.md
+    - unbuilt: 2026-11-25-a-retention-pass-resumes-from-where-the-last-call-stopped/spec.md
+    - unbuilt: 2026-11-25-a-session-narrows-by-a-subtractive-profile-and-a-child-session-inherits-it/spec.md
+    - unbuilt: 2026-11-25-a-small-binary-write-renders-its-own-bytes-before-it-returns/spec.md
+    - unbuilt: 2026-11-25-a-trusted-subsystem-names-the-members-of-a-room-and-the-authority-says-attested/spec.md
+    - unbuilt: 2026-11-25-an-image-written-as-bytes-renders-a-metadata-header/spec.md
+    - unbuilt: 2026-11-25-any-prior-version-of-a-file-is-read-back-whole-and-verified-by-its-hash/spec.md
+    - unbuilt: 2026-11-25-binary-bodies-are-documented-on-the-docs-site/spec.md
+    - unbuilt: 2026-11-25-diff-and-cmp-run-as-kernels-that-answer-as-gnu-does/spec.md
+    - unbuilt: 2026-11-25-each-kernel-verbs-access-path-is-a-reviewed-golden-table/spec.md
+    - unbuilt: 2026-11-25-every-mutating-verb-sent-twice-answers-as-a-pinned-replay-table-says/spec.md
+    - unbuilt: 2026-11-25-every-routed-op-sits-in-one-group-and-every-face-lists-the-verbs-in-that-order/spec.md
+    - unbuilt: 2026-11-25-move-and-copy-take-replace-and-a-move-keeps-the-moved-file/spec.md
+    - unbuilt: 2026-11-25-python-imports-become-imports-edges-in-the-index-pass/spec.md
+    - unbuilt: 2026-11-25-serve-answers-each-request-under-its-own-authority-and-refuses-an-open-mount/spec.md
+    - unbuilt: 2026-11-25-the-cli-tool-runs-one-shell-line-per-call-at-the-wire/spec.md
+    - unbuilt: 2026-11-25-the-conformance-battery-is-split-by-kernel-operation-with-no-test-lost/spec.md
+    - unbuilt: 2026-11-25-the-full-index-pass-packs-cold-history-into-snapshots-and-verified-forward-diffs/spec.md
+    - unbuilt: 2026-11-25-the-storage-protocols-are-regrouped-into-families-before-the-freeze/spec.md
+    - unbuilt: 2026-11-25-the-system-actor-accepts-a-damaged-body-as-found/spec.md
+    - unbuilt: 2026-11-25-the-trash-retention-pass-reclaims-in-short-slices-one-transaction-each/spec.md
+    - unbuilt: 2026-11-25-the-wire-adapter-projects-a-result-to-mcp-blocks-within-budget/spec.md
+    - unbuilt: 2026-12-01-a-directory-scope-is-bounded-by-its-path-range/spec.md
+    - unbuilt: 2026-12-01-the-cached-potion-model-tests-pass-where-the-model-is-cached/spec.md
+    - unbuilt: 2026-12-03-a-kernel-store-commit-whose-connection-drops-is-not-retried-blindly/spec.md
+    - unbuilt: 2026-12-03-a-long-grep-pattern-does-not-hold-the-event-loop/spec.md
+    - unbuilt: 2026-12-03-a-refusal-that-no-retry-helps-does-not-read-retry-shortly/spec.md
+    - unbuilt: 2026-12-03-a-relabel-chunk-keeps-its-row-cap-where-rows-share-a-path/spec.md
+    - unbuilt: 2026-12-03-a-restore-that-names-a-vid-brings-back-that-deleted-row/spec.md
+    - unbuilt: 2026-12-03-a-shell-line-whose-write-is-unavailable-prints-a-word-of-its-own/spec.md
+    - unbuilt: 2026-12-03-a-wire-mutation-whose-transport-fails-is-not-retried-blindly/spec.md
+    - unbuilt: 2026-12-03-the-grep-gate-reads-a-pattern-with-the-matchers-parser/spec.md
+    - unbuilt: 2026-12-04-a-close-during-the-planning-hop-raises-keyerror-under-two-workers/spec.md
+    - unbuilt: 2026-12-04-a-commit-in-doubt-carries-the-drivers-error-code/spec.md
+    - unbuilt: 2026-12-04-a-connect-the-driver-refuses-is-answered-as-vfs-and-never-escapes-raw/spec.md
+    - unbuilt: 2026-12-04-a-connection-lost-under-psycopg-is-called-lost-as-under-asyncpg/spec.md
+    - unbuilt: 2026-12-04-a-glob-pattern-that-holds-a-dot-dot-segment-is-refused-as-invalid/spec.md
+    - unbuilt: 2026-12-04-a-globs-literal-prefix-is-read-by-its-range/spec.md
+    - unbuilt: 2026-12-04-a-line-ended-by-its-verb-budget-says-so-on-stderr-in-words/spec.md
+    - unbuilt: 2026-12-04-a-page-asks-no-mounted-root-whose-row-it-does-not-hold/spec.md
+    - unbuilt: 2026-12-04-a-partial-callers-search-reads-the-vector-index/spec.md
+    - unbuilt: 2026-12-04-a-payload-never-raises-on-bytes-outside-a-row/spec.md
+    - unbuilt: 2026-12-04-a-postgres-database-in-sql-ascii-is-refused-at-first-touch/spec.md
+    - unbuilt: 2026-12-04-a-principal-id-is-printed-as-signed-control-characters-included/spec.md
+    - unbuilt: 2026-12-04-a-restore-refused-for-a-missing-folder-says-how-to-bring-the-folder-back/spec.md
+    - unbuilt: 2026-12-04-a-scan-grep-over-stored-text-that-is-not-utf8-raises/spec.md
+    - unbuilt: 2026-12-04-a-server-too-old-to-serve-is-not-told-to-retry-shortly/spec.md
+    - unbuilt: 2026-12-04-a-shell-line-reads-a-damaged-file-as-an-input-output-error/spec.md
+    - unbuilt: 2026-12-04-a-slice-keeps-its-bounds-on-merge-and-the-renderer-marks-it/spec.md
+    - unbuilt: 2026-12-04-a-small-insert-on-postgres-goes-as-an-insert-not-a-copy/spec.md
+    - unbuilt: 2026-12-04-a-sqlite-mount-in-an-attached-schema-gets-its-own-settings/spec.md
+    - unbuilt: 2026-12-04-a-storage-closed-under-a-call-holds-no-connection-after-close/spec.md
+    - unbuilt: 2026-12-04-a-tree-by-a-named-caller-reads-no-deleted-row/spec.md
+    - unbuilt: 2026-12-04-extglob-lists-match-in-linear-time/spec.md
+    - unbuilt: 2026-12-04-grep-says-how-many-bytes-rows-it-could-not-read/spec.md
+    - unbuilt: 2026-12-04-postgres-storage-states-its-pool-and-what-a-burst-beyond-it-gets/spec.md
+    - unbuilt: 2026-12-04-regex-empty-iterations-answer-as-bash/spec.md
+    - unbuilt: 2026-12-04-search-on-postgres-answers-the-same-before-and-after-the-store-is-analyzed/spec.md
+    - unbuilt: 2026-12-04-the-engine-crate-is-held-clean-by-clippy-and-rustfmt-in-ci/spec.md
+    - unbuilt: 2026-12-04-the-first-tutorial-shows-what-a-notebook-prints/spec.md
+    - unbuilt: 2026-12-04-the-kernel-stores-close-test-left-side-files-once-in-a-full-run/spec.md
+    - unbuilt: 2026-12-04-the-line-ratchet-refuses-only-growth/spec.md
+    - unbuilt: 2026-12-04-the-seam-docstring-states-its-fault-model-and-the-two-halves-of-the-gate/spec.md
+    - unbuilt: 2026-12-04-the-token-verifier-takes-a-set-of-keys-and-a-leeway-the-host-sets/spec.md
+    - unbuilt: 2026-12-04-two-batches-that-bump-the-same-parents-take-their-row-locks-in-path-order/spec.md
+    - unbuilt: 2026-12-04-two-storages-on-one-shared-memory-sqlite-database-lock-each-other-out/spec.md
+    - unbuilt: 2026-12-05-a-delete-a-restore-and-a-destroy-leave-their-callers-name-in-the-mount/spec.md
+    - unbuilt: 2026-12-05-a-rights-change-leaves-a-history-row-in-its-own-transaction/spec.md
+    - unbuilt: 2026-12-05-an-approval-is-asked-and-answered-over-mcp/spec.md
+    - unbuilt: 2026-12-05-clipped-output-is-saved-as-a-normal-file-in-a-temporary-directory/spec.md
+    - unbuilt: 2026-12-05-every-verb-call-leaves-one-row-in-a-documented-table-kept-a-year/spec.md
+    - unbuilt: 2026-12-06-a-change-to-a-page-runs-the-tests-that-read-pages/spec.md
+    - unbuilt: 2026-12-06-a-keyed-batch-across-two-database-mounts-replays-only-the-mount-that-committed/spec.md
+    - unbuilt: 2026-12-06-a-keyed-call-sent-again-is-judged-by-the-policies-before-its-stored-answer-is-found/spec.md
+    - unbuilt: 2026-12-06-a-list-of-paths-handed-to-search-is-scored-exactly-at-any-length/spec.md
+    - unbuilt: 2026-12-06-a-root-that-is-a-file-is-read-by-membership/spec.md
+    - unbuilt: 2026-12-06-an-edge-weight-or-distance-may-not-be-finite/spec.md
+    - unbuilt: 2026-12-06-the-builtins-of-bash-print-their-manuals-through-help/spec.md
+    - unbuilt: 2026-12-06-the-potion-tests-fail-where-the-model-is-cached/spec.md
+    - unbuilt: 2026-12-06-the-schema-format-number-is-pinned-to-the-tables-it-names/spec.md
+    - unbuilt: 2026-12-06-the-shells-code-calls-a-builtin-a-builtin/spec.md
+    - unbuilt: 2026-12-06-two-chmod-and-cp-forms-are-recorded-against-gnu/spec.md
+    - unbuilt: 2026-12-06-what-a-builtin-prints-for-version/spec.md
+    - unbuilt: 2026-12-07-a-line-refuses-a-wrong-typed-argument-as-every-verb-does/spec.md
+    - unbuilt: 2026-12-07-a-row-or-an-answer-built-in-code-refuses-a-keyword-it-does-not-have/spec.md
+    - unbuilt: 2026-12-07-a-run-read-from-a-payload-with-a-bad-field-does-not-read-as-success/spec.md
+    - unbuilt: 2026-12-07-a-sequence-argument-takes-what-its-annotation-admits/spec.md
+    - unbuilt: 2026-12-07-a-time-on-an-answer-carries-its-zone-on-every-engine/spec.md
+    - unbuilt: 2026-12-07-the-examples-and-the-planned-pages-name-the-answers-of-today/spec.md
+    - unbuilt: 2026-12-07-the-renderer-gives-its-errors-section-and-its-budget-modules-of-their-own/spec.md

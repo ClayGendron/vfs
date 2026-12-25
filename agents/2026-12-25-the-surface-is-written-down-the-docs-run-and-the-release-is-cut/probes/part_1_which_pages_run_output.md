@@ -1,0 +1,87 @@
+Captured at `0b0dbfda` on 2026-12-25 by `timeout 400 uv run python agents/2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/probes/part_1_which_pages_run.py`. A page that needs a name the reader brings, or is a signature or a sketch, counts as a fault here; a width fault on README.md is a rule of the site's pages alone.
+
+- README.md: 5 fences, 5 faults, held by no test
+    - One namespace, mounted from your stack: python line of 68 characters exceeds 64
+    - One namespace, mounted from your stack: python line of 103 characters exceeds 64
+    - Sending a call twice: python line of 99 characters exceeds 64
+- documentation/get-started.md: 1 fences, 0 faults, held by no test
+- documentation/how-to/connect-an-mcp-server.md: 6 fences, not run here (it opens a server); held by a test
+- documentation/how-to/expose-over-mcp.md: 5 fences, not run here (it opens a server); held by a test
+- documentation/how-to/find-things-in-steps.md: 1 fences, 0 faults, held by no test
+- documentation/how-to/give-an-agent-a-tool.md: 14 fences, 0 faults, held by a test
+- documentation/how-to/give-an-agent-skills.md: 5 fences, 0 faults, held by a test
+- documentation/how-to/give-each-caller-a-home.md: 8 fences, 0 faults, held by a test
+- documentation/how-to/hand-one-search-to-the-next.md: 8 fences, 0 faults, held by no test
+- documentation/how-to/interrupt-a-job-and-ask-a-person.md: 25 fences, 24 faults, held by no test
+    - Step 1: Write a Policy: python fence raised ImportError: cannot import name 'require_approval' from 'vfs' (/home/user/vfs/src/vfs/__init__.py)
+    - Step 2: Create the File System: python fence raised NameError: name 'contracts_need_a_person' is not defined
+    - Step 3: Make a Call That Is Interrupted: python fence raised TypeError: Principal.__init__() got an unexpected keyword argument 'name'
+- documentation/how-to/keep-a-session-for-each-conversation.md: 15 fences, 5 faults, held by no test
+    - Step 4: Start a Turn: printed "('msg_4', 1)\nShip on Wednesday.\n\nBudget: 45,000\n\n" where the page states "('msg_4', 1)\nShip on Wednesday.\n\nBudget: 45,000\n"
+    - Step 4: Start a Turn: printed 'Edited /notes/plan.md\nBudget: 45,000\n\n' where the page states 'Edited /notes/plan.md\nBudget: 45,000\n'
+    - The Shell Carries On: printed '/notes\n\n' where the page states '/notes\n'
+- documentation/how-to/load-a-folder-of-files.md: 13 fences, 1 faults, held by no test
+    - Load Only the Files Git Tracks: python fence raised CalledProcessError: Command '['git', '-C', 'vfs', 'ls-files']' returned non-zero exit status 128.
+- documentation/how-to/rewind-a-conversation-and-put-its-files-back.md: 8 fences, 1 faults, held by no test
+    - Step 4: A File Somebody Else Changed Stops the Rewind: printed '/notes/plan.md\n/notes/risks.md\n' where the page states "/notes/plan.md\n/notes/risks.md\n['msg_1', 'msg_2']"
+- documentation/how-to/take-vfs-to-production.md: 8 fences, 0 faults, held by a test
+- documentation/maintainers/kernel-store.md: 2 fences, 2 faults, held by no test
+    - The two transactions: python fence raised NameError: name 'store' is not defined
+    - Written behind: python fence raised NameError: name 'store' is not defined
+- documentation/reference/call-log.md: 1 fences, 0 faults, held by no test
+- documentation/reference/planned-api/jobs-and-interrupts.md: 3 fences, 3 faults, held by no test
+    - Raise an Interrupt: python fence raised SyntaxError: expected ':' (<Raise an Interrupt>, line 1)
+    - Resume a Job: python fence raised SyntaxError: Invalid star expression (<Resume a Job>, line 1)
+    - List Jobs: python fence raised SyntaxError: Invalid star expression (<List Jobs>, line 2)
+- documentation/reference/planned-api/policies-and-steps.md: 4 fences, 3 faults, held by no test
+    - Decision: python fence raised NameError: name 'reason' is not defined
+    - Give a File System Its Policies: python fence raised NameError: name 'VirtualFileSystem' is not defined
+    - Give a File System Its Policies: python fence raised ImportError: cannot import name 'policies' from 'vfs' (/home/user/vfs/src/vfs/__init__.py)
+- documentation/reference/planned-api/sessions-and-turns.md: 6 fences, 6 faults, held by no test
+    - Ask for a Session: python fence raised SyntaxError: Invalid star expression (<Ask for a Session>, line 3)
+    - The Audience: python fence raised NameError: name 'session' is not defined
+    - Turns: python fence raised SyntaxError: invalid syntax (<Turns>, line 1)
+- documentation/reference/programs.md: 2 fences, 2 faults, held by no test
+    - The Programs a Line Can Run: python fence raised NameError: name 'alice' is not defined
+    - Python and a Stored Database: python fence raised NameError: name 'sqlite3' is not defined
+- documentation/reference/python-api/async-virtual-file-system.md: 1 fences, 0 faults, held by no test
+- documentation/reference/python-api/authority.md: 5 fences, 1 faults, held by no test
+    - From a Verified Token: python fence raised NameError: name 'pem' is not defined
+- documentation/reference/python-api/credentials.md: 1 fences, 0 faults, held by no test
+- documentation/reference/python-api/embedding.md: 1 fences, 0 faults, held by no test
+- documentation/reference/python-api/entry.md: 2 fences, 0 faults, held by no test
+- documentation/reference/python-api/errors.md: 1 fences, 0 faults, held by no test
+- documentation/reference/python-api/mounts.md: 4 fences, 0 faults, held by no test
+- documentation/reference/python-api/operations.md: 1 fences, 0 faults, held by no test
+- documentation/reference/python-api/path.md: 1 fences, 0 faults, held by no test
+- documentation/reference/python-api/permissions.md: 2 fences, 0 faults, held by no test
+- documentation/reference/python-api/policies.md: 1 fences, 0 faults, held by no test
+- documentation/reference/python-api/ranking.md: 2 fences, 0 faults, held by no test
+- documentation/reference/python-api/rendering.md: 1 fences, 0 faults, held by no test
+- documentation/reference/python-api/results.md: 16 fences, 15 faults, held by no test
+    - An Answer of Rows: python fence raised NameError: name 'fs' is not defined
+    - The Row of Each Verb: python fence raised NameError: name 'fs' is not defined
+    - The Row of Each Verb: printed '' where the page states "['created']"
+- documentation/reference/python-api/sessions.md: 9 fences, 0 faults, held by no test
+- documentation/reference/python-api/skills.md: 1 fences, 0 faults, held by no test
+- documentation/reference/python-api/steps.md: 1 fences, 0 faults, held by no test
+- documentation/reference/python-api/storage.md: 3 fences, 0 faults, held by no test
+- documentation/reference/python-api/tools.md: 1 fences, 0 faults, held by no test
+- documentation/reference/python-api/virtual-file-system.md: 1 fences, 0 faults, held by no test
+- documentation/reference/rights-history.md: 1 fences, 0 faults, held by no test
+- documentation/reference/shell.md: 3 fences, 3 faults, held by a test
+    - The Shell: python fence raised NameError: name 'fs' is not defined
+    - The Result: python fence raised NameError: name 'fs' is not defined
+    - Running a Stored Script: python fence raised NameError: name 'fs' is not defined
+- documentation/reference/trash-history.md: 1 fences, 0 faults, held by no test
+- documentation/tutorials/build-your-first-file-system.md: 6 fences, 1 faults, held by no test
+    - Step 2: Write a File: printed '' where the page states 'write success: 1 file\n\n  created /hello_world.py'
+- documentation/tutorials/control-who-can-access-files.md: 12 fences, 0 faults, held by no test
+- documentation/tutorials/give-an-ai-agent-the-file-system.md: 3 fences, 3 faults, held by no test
+    - Step 2: Define the Tool: python fence raised ModuleNotFoundError: No module named 'anthropic'
+    - Step 3: Ask a Question: python fence raised ModuleNotFoundError: No module named 'anthropic'
+    - Step 3: Ask a Question: printed '' where the page states '$ grep -rni "password" /\n$ cat /policies/passwords.md\nYes. The password policy says that MFA is required to reset a password.'
+- documentation/tutorials/keep-your-files-in-a-database.md: 7 fences, 1 faults, held by no test
+    - Step 2: Write a File: printed '' where the page states 'write success: 1 file\n\n  created /hello_world.py'
+- documentation/tutorials/use-the-cli.md: 10 fences, 0 faults, held by no test
+- pages with no fault: 30; pages with a fault: 16

@@ -1,0 +1,57 @@
+# Where the gate and the matcher's parser differ
+
+Output of [part_8_where_the_two_parsers_differ.py](part_8_where_the_two_parsers_differ.py) at `0b0dbfda`, run on 2026-12-25. The gate is Python's parser and vfs's walk over it.
+
+- `\p{L}`: ONLY THE GATE REFUSES; gate refused: bad escape \p at position 0; matcher admitted
+- `\PN`: ONLY THE GATE REFUSES; gate refused: bad escape \P at position 0; matcher admitted
+- `\x{41}`: ONLY THE GATE REFUSES; gate refused: incomplete escape \x at position 0; matcher admitted
+- `\u{41}`: ONLY THE GATE REFUSES; gate refused: incomplete escape \u at position 0; matcher admitted
+- `\u0041`: same; gate admitted; matcher admitted
+- `\x41`: same; gate admitted; matcher admitted
+- `(?x)a b`: same; gate admitted; matcher admitted
+- `(?x: a b)`: same; gate admitted; matcher admitted
+- `(?U)a+`: ONLY THE GATE REFUSES; gate refused: unknown extension ?U at position 1; matcher admitted
+- `(?u)a`: same; gate admitted; matcher admitted
+- `(?s)a.b`: same; gate admitted; matcher admitted
+- `(?m)^a$`: same; gate admitted; matcher admitted
+- `(?i)a`: same; gate admitted; matcher admitted
+- `(?a)a`: same; gate refused: the ASCII flag (?a) is not supported; matcher refused: error: unrecognized flag
+- `a**`: ONLY THE GATE REFUSES; gate refused: multiple repeat at position 2; matcher admitted
+- `a+*`: ONLY THE GATE REFUSES; gate refused: multiple repeat at position 2; matcher admitted
+- `a++`: ONLY THE GATE REFUSES; gate refused: possessive quantifiers are not supported; matcher admitted
+- `a?+`: ONLY THE GATE REFUSES; gate refused: possessive quantifiers are not supported; matcher admitted
+- `a{2}{3}`: ONLY THE GATE REFUSES; gate refused: multiple repeat at position 4; matcher admitted
+- `a{2}*`: ONLY THE GATE REFUSES; gate refused: multiple repeat at position 4; matcher admitted
+- `(?>a)`: same; gate refused: atomic groups are not supported; matcher refused: error: unrecognized flag
+- `(?=a)`: same; gate refused: look-around assertions are not supported; matcher refused: error: look-around, including look-ahead and look-behin
+- `(a)\1`: same; gate refused: backreferences are not supported; matcher refused: error: backreferences are not supported
+- `\Aa`: ONLY THE GATE REFUSES; gate refused: the text anchor \A is not supported; use ^; matcher admitted
+- `a\z`: ONLY THE GATE REFUSES; gate refused: bad escape \z at position 1; matcher admitted
+- `a\Z`: same; gate refused: the text anchor \Z is not supported; use $; matcher refused: error: unrecognized escape sequence
+- `a\b{start}`: same; gate admitted; matcher admitted
+- `\<a`: same; gate admitted; matcher admitted
+- `[a&&b]`: ONLY THE MATCHER REFUSES; gate admitted with a warning; matcher refused: pattern matches a line terminator
+- `[a--b]`: ONLY THE GATE REFUSES; gate refused: bad character range a-- at position 1; matcher admitted
+- `[a~~b]`: same; gate admitted with a warning; matcher admitted
+- `[[:alpha:]]`: same; gate admitted with a warning; matcher admitted
+- `[[a]b]`: same; gate admitted with a warning; matcher admitted
+- `(?<n>a)`: ONLY THE GATE REFUSES; gate refused: unknown extension ?<n at position 1; matcher admitted
+- `(?P<n>a)`: same; gate admitted; matcher admitted
+- `a{,2}`: ONLY THE MATCHER REFUSES; gate admitted; matcher refused: error: repetition quantifier expects a valid decimal
+- `a{,}`: ONLY THE MATCHER REFUSES; gate admitted; matcher refused: error: repetition quantifier expects a valid decimal
+- `a{2`: ONLY THE MATCHER REFUSES; gate admitted; matcher refused: error: unclosed counted repetition
+- `\h`: same; gate refused: bad escape \h at position 0; matcher refused: error: unrecognized escape sequence
+- `\-`: same; gate admitted; matcher admitted
+- `\ `: same; gate admitted; matcher admitted
+- `\#`: same; gate admitted; matcher admitted
+- `\N{DIGIT ONE}`: ONLY THE MATCHER REFUSES; gate admitted; matcher refused: error: unrecognized escape sequence
+- `(?R)a`: ONLY THE GATE REFUSES; gate refused: unknown extension ?R at position 1; matcher admitted
+- `(?#c)a`: ONLY THE MATCHER REFUSES; gate admitted; matcher refused: error: unrecognized flag
+- `[]a]`: same; gate admitted; matcher admitted
+- `()`: same; gate admitted; matcher admitted
+- `(?i-u)a`: ONLY THE GATE REFUSES; gate refused: bad inline flags: cannot turn off flags 'a', 'u' and 'L; matcher admitted
+- `\141`: ONLY THE MATCHER REFUSES; gate admitted; matcher refused: error: backreferences are not supported
+- `\0`: ONLY THE MATCHER REFUSES; gate admitted; matcher refused: error: backreferences are not supported
+- `a(?i)b`: ONLY THE GATE REFUSES; gate refused: global flags not at the start of the expression at posi; matcher admitted
+- `a|`: same; gate admitted; matcher admitted
+- `*a`: same; gate refused: nothing to repeat at position 0; matcher refused: error: repetition operator missing expression

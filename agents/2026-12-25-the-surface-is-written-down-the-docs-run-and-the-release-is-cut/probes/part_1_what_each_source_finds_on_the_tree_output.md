@@ -1,0 +1,25 @@
+Captured at `0b0dbfda` on 2026-12-25 by `timeout 60 uv run python agents/2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/probes/part_1_what_each_source_finds_on_the_tree.py`, on an in-memory store.
+
+- vfs.__all__ names: 179
+- vfs.storage.__all__: ['ADMITS', 'AcceptBodyCall', 'AddMemberCall', 'Beneath', 'CHANGING_CALL_TYPES', 'ChangeCursor', 'ChangePage', 'ChangeWhat', 'ChangingCall', 'ChmodCall', 'CopyCall', 'DeleteCall', 'DestroyCall', 'EditCall', 'EntryNow', 'Filing', 'FolderLeft', 'GrantCall', 'HOLDS', 'KEYED_CALL_TYPES', 'KeyedStorageCall', 'MkdirCall', 'MkedgeCall', 'MoveCall', 'PathNow', 'RUNGS_AT', 'RecordPlace', 'RemoveMemberCall', 'ResolvedPair', 'RestoreCall', 'RevokeCall', 'RmedgeCall', 'SessionChange', 'SetPostureCall', 'StorageBackend', 'StoredTool', 'SupportsAcceptBody', 'SupportsAdmits', 'SupportsClose', 'SupportsExec', 'SupportsGrants', 'SupportsHistory', 'SupportsHolds', 'SupportsHomes', 'SupportsInstallExtensions', 'SupportsModes', 'SupportsMutation', 'SupportsOpenPostures', 'SupportsPatternSearch', 'SupportsRankedSearch', 'SupportsRead', 'SupportsRebuild', 'SupportsRecordPlace', 'SupportsReplayLookup', 'SupportsRungsAt', 'SupportsSessionChanges', 'SupportsSessionFolders', 'SupportsToolEntries', 'SupportsTraits', 'SupportsTraversal', 'TOOL_HEADS', 'TRAIT_KEYS', 'TRAIT_VALUES', 'ToolText', 'TraitKey', 'TransportError', 'VersionReadTarget', 'WriteCall', 'changing_call', 'keyed_call', 'storage_ops', 'targets_of']
+- ops, agent ops, management, front: (28, 23, 14, ['cli'])
+- EntryRow fields: ['can_read', 'can_write', 'content', 'content_hash', 'created_at', 'data', 'deleted_at', 'executable', 'kind', 'mime_type', 'path', 'populated', 'range_length', 'range_start', 'range_verified', 'render_status', 'size_bytes', 'source', 'updated_at', 'version', 'vid']
+- Principal: (sub: 'str', kind: 'PrincipalKind' = 'user', scopes: 'frozenset[str]' = <factory>) -> None
+- str() of a grep count: '/a.md'
+- counts in the rows: [('/a.md', 2)]
+- cli(authority='nobody'): RAISED AttributeError: 'str' object has no attribute 'actor'
+- cli(3): RAISED TypeError: 'int' object is not an instance of 'str'
+- cli(None): RAISED TypeError: 'None' is not an instance of 'str'
+- ls(authority='nobody'): success=False errors=[(<ErrorKind.invalid: 'vfs.invalid'>, 'Invalid: ls authority must be an Authority, got str')]
+- glob(paths=list): success=True errors=[]
+- glob(paths=UserList): success=False errors=[(<ErrorKind.invalid: 'vfs.invalid'>, 'Invalid: glob paths must be a tuple of strings, got UserList')]
+- glob(paths=deque): success=False errors=[(<ErrorKind.invalid: 'vfs.invalid'>, 'Invalid: glob paths must be a tuple of strings, got deque')]
+- glob(ext=UserList): success=False errors=[(<ErrorKind.invalid: 'vfs.invalid'>, 'Invalid: glob ext must be a tuple of strings, got UserList')]
+- EntryRow with an unknown keyword: built; holds it: False
+- Rows with an unknown keyword: built; extra={'row': []}
+- Entry that names entry_id: built
+- Principal with a name: TypeError: Principal.__init__() got an unexpected keyword argument 'name'
+- stat of an owned file, its mask: ['content_hash', 'created_at', 'deleted_at', 'executable', 'kind', 'mime_type', 'path', 'render_status', 'size_bytes', 'source', 'updated_at', 'version', 'vid']
+- ls -l prints: '-rw-rw-rw- file      /owned.md\n'
+- stat prints: '  File: /owned.md\n  Size: 1         \tregular file\n'
+- a backend without tree: TypeError: storage must implement the read family (see vfs.storage), got Thin

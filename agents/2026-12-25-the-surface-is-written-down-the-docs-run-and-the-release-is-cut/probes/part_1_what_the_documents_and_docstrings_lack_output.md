@@ -1,0 +1,28 @@
+Captured at `0b0dbfda` on 2026-12-25 by `timeout 60 uv run python agents/2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/probes/part_1_what_the_documents_and_docstrings_lack.py`. The first count reads each object's own `__doc__`, so a method that repeats another's contract with no text of its own is counted.
+
+- exported classes, functions and own methods: 584; with no docstring of their own: 175
+    - VirtualFileSystem: 36
+    - AsyncToolContext: 29
+    - ToolContext: 29
+    - Session: 27
+    - AsyncSession: 26
+    - DatabaseStorage: 18
+    - Versions: 3
+    - Authority: 2
+    - Principal: 2
+    - CredentialStore: 1
+    - MountError: 1
+    - StorageBackend: 1
+- directories recorded as built: 66; whose first six lines still say unbuilt: 12
+    - 2026-11-20-vfs-serves-sqlite-and-postgres-only
+    - 2026-11-21-grep-reads-a-pattern-as-its-matcher-does
+    - 2026-11-22-a-file-carries-its-executable-bit
+    - 2026-11-22-a-row-carries-a-vid-and-a-change-can-require-it
+    - 2026-11-22-the-kernel-keeps-records-of-its-own
+    - 2026-11-25-a-commit-whose-connection-drops-answers-in-doubt
+    - 2026-11-25-a-keyed-call-stores-its-answer-with-its-change-and-a-resend-gets-it-back
+    - 2026-11-25-request-key-is-an-argument-of-every-keyed-verb-at-the-router
+    - 2026-11-25-search-says-how-many-bytes-rows-it-could-not-read
+    - 2026-11-25-the-verb-renderer-is-bounded-never-silent-and-marks-kind-and-rank
+    - 2026-12-04-the-bulk-insert-path-has-a-module-of-its-own
+    - 2026-12-06-a-builtin-of-the-shell-prints-its-own-manual-and-is-named-a-builtin
