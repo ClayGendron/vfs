@@ -1,6 +1,6 @@
 # A pull request's tests finish in five minutes
 
-A draft, written on 2026-12-25. It is not reviewed, and nothing is built. It was checked against `dev` at `0b0dbfda`. It serves no roadmap story; it changes how the project is checked and not what vfs does. It rests on [study 01](studies/01-the-suite-is-an-hour-of-processor-work-run-by-two-workers-on-one-machine.md), whose figures it cites by section. Its times are predictions, since no workflow has been run.
+A draft, written on 2026-12-25. It is not reviewed. Stage 1 is built, and its section stands near the end; stages 2 and 3 are not. It was checked against `dev` at `0b0dbfda`. It serves no roadmap story; it changes how the project is checked and not what vfs does. It rests on [study 01](studies/01-the-suite-is-an-hour-of-processor-work-run-by-two-workers-on-one-machine.md), whose figures it cites by section. Its times are predictions, since no workflow has been run.
 
 ## The outcome wanted
 
@@ -144,6 +144,80 @@ Out:
 4. **Whether to require a check before a merge.** Nothing is required today. Taken: require `checks` alone on `dev`, once stage 2 has run for a week. It is a setting of the repository and is changed by its owner.
 5. **Whether to spend money.** Options: none; an organization on the Team plan with 60 jobs at once; or 64-core runners there. Taken: none. A 64-core machine for each of five Python legs is about $3.24 a push and $1,600 a month, and gives about the same time as the shards. It would buy choices 1 and 3 back.
 6. **Whether a slow tail is acceptable.** The 90th percentile of stage 2 is 5.6 minutes. Taken: yes. More shards would shorten it, and leave less room for a second push.
+
+## As built: stage 1
+
+Built on 2026-12-25 over `dev` at `0b0dbfda`. No workflow has run. Every check that ran on a pull request before still runs on it.
+
+### What each decision became
+
+1. **Cancelling.** The four workflows that run on a pull request share one concurrency group: the workflow and the pull request's number. A push to `dev` keeps its group, and a push to `main` or a run by hand has a group of its own.
+2. **One build for each platform.** `.github/workflows/extension.yml` is called by `test.yml`, `lint.yml` and `test-dialects.yml`, and passes on the artifact `extension-<platform>`. `test.yml` calls it once for Linux, and once more for macOS and Windows together.
+3. **The key.** `scripts/built_extension.py inputs` prints one digest over the name and the bytes of each input. The key adds the platform, the image, the compiler and the profile. There is no fallback key.
+4. **Cargo's cache.** A miss restores the registry and the target folder by the platform, the image, the compiler, the profile and `Cargo.lock`. Only a push to `dev` saves it.
+5. **The quick profile.** The workflow sets the two environment variables for a pull request. A push to `dev` or `main`, or a run by hand, builds the released profile and tests it. The job `extension-kept` makes the quick build beside it on `dev`, so that a pull request finds both caches.
+6. **The shell crate's profile** is two environment variables of the job `shell`.
+7. **`scripts/install_built.sh`** syncs the dependencies without the project, and hands over to `scripts/built_extension.py install`. That refuses other inputs, a missing part, or a library that is not the recorded one. It then installs an editable wheel of the metadata, and a fresh interpreter proves the version, the library's path and the protocol.
+8. **`-n logical`** is one line of the `Tests` step in `test.yml`. Deleting it goes back to `-n auto`.
+9. **`-n 4`** is on the `run` line of the `Conformance suite` step in `test-dialects.yml`. `-n 0` goes back.
+10. **The job `quick`** runs lint, format and types with no extension, and the five Python legs no longer do. It starts at once, and no job waits for it.
+
+### Departures
+
+- **A script in Python holds the logic of decisions 3 and 7.** The spec names `install_built.sh` alone. One digest read by both the key and the installer cannot disagree with itself, and one file works on three platforms.
+- **The digest names more than the spec does:** `README.md` and `LICENSE`, which are in the metadata, the workflow and the script themselves, and `.cargo` and `rust-toolchain.toml`, which do not exist yet. A change to the README is therefore a miss.
+- **The version of maturin and of the C compiler is not in the key.** Maturin is resolved when the wheel is built, and the C compiler comes with the image, which is named by its family. Neither can make a library from other code.
+- **A miss always rebuilds the three crates of this repository.** The workflow cleans them first, because cargo judges a source by its date. It costs nothing: a fresh checkout has new dates anyway.
+- **The wheel is built with `uv build --wheel`,** and not by a sync. It is the form that ships.
+- **Linux is built once in each workflow, not once a push.** An artifact is taken from the same run alone, so on a miss `test.yml`, `lint.yml` and `test-dialects.yml` each build it.
+- **`lint.yml` and `test-dialects.yml` also run when the install scripts or `extension.yml` change,** and `test.yml` when the scripts do.
+- **The key's test is in `tests/scripts/test_built_extension.py`,** since `tests/test_shards.py` belongs to stage 2.
+- **`test-dialects.yml` and `test.yml` now hold `permissions: contents: read`.** They named none, and so took the repository's default.
+- **Two tests in `tests/scripts/test_check_release_tag.py`** read the job `conformance` by its name, because the workflow now has two jobs.
+
+### What was left
+
+- A newer push to `dev` still cancels the older run there, as [how we work](../../documentation/maintainers/how-we-work.md) says.
+- The `test` job on 3.13 still gives the coverage service's token to its upload step, as before. A pull request from a fork gets no token. The job `coverage` of decision 16 is where the upload leaves the job that runs a pull request's code.
+
+### What was checked here
+
+- **Workflows:** all seven parse, and actionlint 1.7.12 reports nothing. It ran without shellcheck.
+- **The build:** 160 s from nothing with the quick profile, and 36 s over a kept target folder in a fresh checkout at the same path. The second compiled the three crates of this repository and nothing else. `Cargo.toml` and `Cargo.lock` were unchanged.
+- **The install:** 3 s in a second checkout with no target folder and a warm `uv` cache. 1,104 tests then passed on the quick library in 78 s with `-n logical`: the native, grammar, shell host, shell budget, command line, package, script, lint and documentation tests.
+- **Python 3.11:** the same library installed there. 266 tests passed and two plan tests failed, on a system interpreter whose SQLite is 3.45.1. The same two fail there on the released library, and pass on 3.13.
+- **Refusals:** another commit's inputs, a missing library and a cut library each stopped the install with the older library still in place. A changed protocol number stopped it at the import.
+- **The shell crate:** 368 tests passed with link-time optimisation off and one unit, in 117 s with the build. The corpus score is 3,495 of 3,533.
+- **The quick job's three checks** passed in 3 s in a checkout with no extension.
+- **The new tests:** 39. Each of 19 changes to the script or a workflow turned at least one red.
+- **The gate's quick parts:** ruff, the format check and ty are at zero, and 320 tests of `tests/lint`, `tests/documentation`, `tests/scripts`, `test_package.py` and `test_suite_guards.py` pass.
+
+macOS, Windows, the caches, the artifacts and Postgres with four workers were not tried here. The whole suite was not run.
+
+### What the first runs must measure
+
+The first run of the pull request misses every cache. A later push that changes no input of the extension finds the library that run kept, and is the one to judge by. A miss over cargo's cache is seen only after a merge, on the first pull request that changes Rust.
+
+| Job | Step or figure | Before, median | Predicted |
+|---|---|---|---|
+| `extension / build`, Linux | whole job, hit | none | 20 s |
+| `extension / build`, Linux | whole job, miss from nothing | 210 s | about 2.5 min |
+| `extension-engines`, macOS and Windows | whole job, miss from nothing | 320 s and 660 s, with the sync | about 3 and 6 min, by Linux's ratio |
+| `quick` | whole job | none | about 30 s |
+| `test (3.11)` to `test (3.15)` | dependencies and the extension | 211 to 215 s | under 15 s |
+| `test (3.13)` | `Tests`, `-n logical` | 1,931 s | 1,380 to 1,610 s |
+| The other `test` legs | `Tests`, `-n logical` | 1,924 to 2,109 s | 1,370 to 1,760 s |
+| `conformance (postgres 15)` to `(postgres 19)` | `Conformance suite`, `-n 4` | 1,000 to 1,047 s | about 500 s, and no failed test |
+| `conformance (postgres 19, psycopg)` | `Conformance suite`, `-n 4` | 469 s | about 235 s, and no failed test |
+| `engines (macos-latest)` | whole job | 390 s | about 75 s |
+| `engines (windows-latest)` | whole job | 746 s | about 100 s |
+| `shell` | whole job | 414 s | about 200 s |
+| `lint` | whole job, after the extension | 242 s | about 45 s |
+| `check` | whole job | 122 s | unchanged |
+| The push | creation to the last check | 50 min | about 30 min |
+| The push | job-minutes | 340 | about 230 |
+
+`-n logical` is kept if three runs of each setting show a shorter `Tests` step. `-n 4` is kept if six runs in a row are green.
 
 ## One line
 
