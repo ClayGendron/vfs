@@ -2,7 +2,7 @@
 
 Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the spec. Read: [part 8](../part-8-a-topology-verb-waits-only-for-a-verb-on-the-same-subtree.md), whole, as an uncommitted draft over `0b0dbfda` (SHA-256 beginning `44b30c485b42`); [the plan](../plan.md), whole; its sources, [the topology lock](../../2026-11-21-the-topology-lock-is-held-for-a-commit/spec.md) at its terms, problem and measurement, and the draft on eight first makes on `origin/claude/kind-keller-2rolsb`; the saved outputs under [probes/part-8](../probes/part-8/); and the tree, whose `src/` and `tests/` are those of `0b0dbfda`. Six questions came with it, and no answer, summary or expected verdict. The box was 45 minutes and every step was reached. Two saved probes were run again and gave the saved answers: [what breaks when the mount lock goes](../probes/part-8/what_breaks_when_the_mount_lock_goes.py) and [what a purge reports](../probes/part-8/what_a_purge_reports_when_a_row_leaves_its_set.py). One throwaway probe of three cases was run on Postgres 16.16. It put the locks of decisions 5 and 7 in the place of `serialize`, and ran the restores and the grant again under today's lock. It showed that two restores out of one delete set pass one another and leave damage (H1), that the versions slice reports a row it did not reclaim (M1), and that a grant elsewhere waits for a held delete (M2). Labels: EXECUTED means a command ran for this review; READ means the cited file was read; INFERRED means reasoning. A bare file name is under `src/vfs/storage/backends/database/`.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **Do anchors, roots, path guards and `prove_held` close every overlapping pair?** For live rows, yes. For deleted rows, no. INFERRED from the code: every change of a live row's path or side needs `FOR UPDATE` on the row, and every verb that works beneath a directory holds that directory `FOR KEY SHARE`, so a rewrite by id finds what it read. A copy needs no lock at its source, because its rows come from one statement and its bodies are guarded. But the members of a delete set lie beneath a directory that is not live, so no anchor stands above them. EXECUTED: two restores out of one set take locks that do not meet, and leave a live file with no live parent, or a live file listed under a directory it is not in (H1).
 2. **Can a directory arrive or leave unseen by `prove_held`?** No, for the live rows it is asked about. INFERRED: a held row cannot leave its path, so a held path names one row to the end. A directory that arrives later is not held and is refused as stale. The exemption for *landed* is sound: what lies beneath a landed destination is a row this call inserted or rewrote, and a rival sees none of it. A rival that wants the vacated or the landed path waits on the unique key. The check never looks at a parent that the same call brings back from a delete set, which is H1.
@@ -50,7 +50,7 @@ Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the
 - **Locks.** The roots are held for the whole body. The part says who waits on them, but for one group: every rights change on the mount, behind a relabel that waits on a root (M2).
 - **Reads.** None waits.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 - Primitives: Entry and Namespace are worked on. No sixth is added.
 - No numpy, no scale cap, no clock in a test, no spec named in a comment.

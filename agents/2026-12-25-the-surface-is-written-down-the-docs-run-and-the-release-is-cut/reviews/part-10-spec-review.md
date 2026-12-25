@@ -6,7 +6,7 @@ Four throwaway probes were run on SQLite in memory. The first handed 22 bad argu
 
 Labels: EXECUTED means a command ran for this review; READ means the cited file was read; INFERRED means reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **Are the three kinds of evidence enough, and does each of the 32 "through" rows meet the third?** No to both. All 32 older specs are named by their successor (EXECUTED). No successor says in words that it takes an older spec's place: they say "converted from", "adapting", "implements" or "completing landing 2 of" (READ). Most name the decisions they take. At least three of the 32 are not built whole through the page named, so the third kind of evidence passes a false mark (H1).
 2. **What of an older spec built in part through a successor, or a plan with a withdrawn part?** The spec does not say. No form joins the two, and the three rows of H1 need exactly that form. A withdrawn part is a smaller gap: part 7 of the programs plan already opens "Withdrawn on 2026-12-22", which is true and can stand (READ). Both are closed by the text under H1.
@@ -58,7 +58,7 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 Nothing grows with input: no statement, loop, table or lock is added. No multiplier of the reference deployment is touched. The sweep is one pass over some 400 files, made once.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 - Primitives: none is changed, and no sixth is added. Decision 15 records where the page and the tree differ and edits neither.
 - `AGENTS.md`: the change keeps the 10,000-file contract word for word. No comment names a document, and no test reads a clock.

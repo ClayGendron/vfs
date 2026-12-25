@@ -2,7 +2,7 @@
 
 Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the spec. It read [part 9](../part-9-grep-and-the-index-pass-name-a-file-they-could-not-read-and-go-on.md), whole, as an uncommitted draft over `0b0dbfda` whose SHA-256 begins `cb448d58fa2b`, with [the plan](../plan.md) whole, [part 2](../part-2-the-index-of-a-mount-is-built-with-one-call-from-either-face.md) at decisions 5 to 10, [the source on a pass and a damaged body](../../2026-12-24-a-pass-survives-a-stored-body-that-is-not-text/spec.md) and the tree. The other three sources were not opened. Six questions came with it, and no answer and no expected verdict. The box was 45 minutes and every step was reached inside it. The saved outputs of the part's three probes were read. The stamp probe was run again and gave the same output. Two throwaway probes were run on SQLite. The first compared the pending rows of `grep`'s first scan with the record of `search` where one PDF waits beneath `/tmp`, wrote a file at the seam `before-chunk-split`, raised a driver's error from a read after the publish, damaged a chunk row, and put a rendering back to pending where its bytes are gone. The second tried to repair a damaged chunk row by writing the file again, and asked `read` about a damaged text. Labels: EXECUTED means run for this review; READ means read in the file cited, at `0b0dbfda`; INFERRED means reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **The seven columns and the deleted rows.** They leave no such state for a damaged text or rendering. The seven columns are written by one function from both places. `encoded` false keeps the file on the side that both verbs scan, and the old postings and `lex_docs` rows are dropped by the join on `encoded` (READ, `search.py:640`, `grep.py:738`). No probe for work takes the row up again, since each asks for `indexable` (READ, `indexing.py:1070`, `:1156`, `:1168`). A repair clears `chunked`, and the null hash makes the split happen (EXECUTED, the stamp probe). Damage found by the build is stamped in the publish, after the word index was built from the healthy files alone, so the order is safe (READ, `indexing.py:561-565`). A damaged chunk row is another matter: the part leaves it out and names a repair that does not work (M3).
 2. **A rendering put back to pending.** No pass renders it for ever, since every text a renderer gives is cleaned of lone surrogates before it is stored (READ, `src/vfs/rendering/seam.py:231-242`). One state is rendered by no pass: a file whose own bytes are gone stays pending, and each pass says "run rebuild again" (EXECUTED) (L1).
@@ -45,7 +45,7 @@ The standing questions. (a) A builder would guess at two things: what becomes of
 - The damaged pairs of a build are held in memory and grow with the damage, as `covered` does with the corpus. The bound of 4,096 paths cuts what is named and not what is stamped or counted.
 - No table lock is taken, no lock is held longer in a healthy store, and no read waits.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 - Primitives: it reads and stamps Entry rows and adds no sixth.
 - No numpy, no designed cap on the corpus, no Python fallback for a kernel. Tests count and never time.

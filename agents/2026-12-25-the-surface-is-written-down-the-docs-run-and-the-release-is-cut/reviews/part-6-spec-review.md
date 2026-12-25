@@ -2,7 +2,7 @@
 
 Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the spec. It read [part 6](../part-6-one-checked-page-names-every-public-name-and-says-what-a-patch-release-may-change.md) whole, as an uncommitted draft over `0b0dbfda` (SHA-256 beginning `8d7597e42bee`), with [the plan](../plan.md) whole, the lines of parts [4](../part-4-every-op-sits-in-one-group-and-a-storage-implements-small-families.md), [7](../part-7-every-page-and-example-runs-or-says-why-not-and-the-older-docs-tree-is-gone.md) and [11](../part-11-a-wheel-is-proven-on-postgres-before-it-is-published-and-again-from-the-index.md) that meet it, decision 22 of [the stored-format part](../../2026-12-25-both-engines-hold-at-the-reference-scale-and-every-failure-is-a-classified-answer/part-4-a-change-of-stored-format-says-which-side-is-older-and-a-store-can-be-migrated.md), stories K9 and R5 of [the roadmap](../../../context/standards/roadmap.md), the saved outputs of the part's probes, `scripts/docs_export.py`, and the renderer of the docs site. Six questions came with it, and no answer and no expected verdict. Three probes were run. The first ran the saved draft script again and read the page it draws: 4,266 lines, the counts of the spec, and no line twice. The second made five edits, each to a copy of `src/vfs`, and compared the drawn pages: three breaks changed no line (H1, M2), and two changes a patch might make each removed one (M1). The third listed the shape of every listed class: its tuple order, its special methods and where its constructor comes from. The box was 45 minutes and every step was reached. The docs site was not built. Labels: EXECUTED means a command ran for this review; READ means the cited file was read; INFERRED means reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **Breaks that leave the page unchanged, beyond the two of decision 13.** Yes, several. The order of a `NamedTuple`'s fields and the arguments of `Path(...)` can change with no line changed (EXECUTED, H1). So can an overload, the arguments of the served `cli` tool, a flag's default that only its help states, the `request_key` that a storage is passed, and the type of an attribute with no annotation (M2). The reverse also happens: additions that the versioning table allows show as a removed line (M1).
 2. **The rule of decision 15.** It fits the protocols. It misses two classes a host extends that are no protocol, and it does not name the tree's own additive way to pass a new argument, a declared trait (M3). One piece of work planned for after 0.1.0 meets the rule: a request key for `exec`, by ruling 56 in [the rulings write-up](../../2026-12-05-the-hard-specs-are-ruled-in-part-and-what-each-group-still-needs/work.md). It can be a trait, so nothing found needs an addition to a protocol that every implementer must meet. Narrowing a session by a profile is placed at 0.2.
@@ -49,7 +49,7 @@ A builder would guess at: which special methods are plumbing (L1), how a `NamedT
 
 Nothing grows with input: no statement, lock, table or path of a verb is touched, so no multiplier applies. The page is built once a run of the suite. Both engines are untouched.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 No primitive is added; the page lists the names of all five. No numpy, no designed cap, no clock in a test, and no code comment is told to name a spec. The new public names follow [how we name things](../../../documentation/maintainers/how-we-name.md).
 

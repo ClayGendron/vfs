@@ -46,7 +46,7 @@ async def _dropped(*_: Any, **__: Any) -> Any:
 
 
 def dropped_storage() -> Any:
-    """A storage with `stat` and every method of the write and the exec protocols, whose transport fails after each was sent."""
+    """A storage with `stat` and every method of the write and exec protocols, whose transport fails under each."""
     names = {name for kind in (SupportsMutation, SupportsExec) for name in dir(kind) if not name.startswith("_")}
     return type("Dropped", (), dict.fromkeys({"stat", *names}, staticmethod(_dropped)))()
 

@@ -2,7 +2,7 @@
 
 Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the spec. It read [part 3](../part-3-the-embedder-is-named-in-one-string-and-its-vectors-add-no-unrelated-file.md) whole, as an uncommitted draft over `0b0dbfda` with a SHA-256 that begins `6de792d13ffa`, then [the plan](../plan.md) whole, stories E1 to E6 and row D20 of [the roadmap](../../../context/standards/roadmap.md), the saved outputs of the part's probes, and the tree. The two potion test specs were not opened, and the part was checked against the plan's ruling on them instead. Six questions came with it, and no answer and no expected verdict. Probes run for this review: the part's own prototype of the slow provider, fed a healthy provider that times out now and then, a provider that works on threads and one that answers a malformed piece (H1, M2, L2); a factory module that fails while it is imported, through the real `open_kernel` (M1); the two model2vec wheels compared; and eleven test nodes under the part's pytest plugin. Two of the eleven failed first. The one of `tests/shell/test_host.py` failed without the plugin too and then passed with it, and the page of tools ran whole under the rule outside pytest, so both failures are put down to the loaded machine and neither is a finding. The box was 45 minutes and every step was reached. Labels: EXECUTED means a command ran for this review; READ means the cited file was read; INFERRED means reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **Can any order of timeouts, refusals and waits deadlock, send above the ceiling, or lose an answered vector?** No deadlock: every batch takes a slot and then `turn`, the holder of `turn` waits only for the canary, and a batch gives its slot back before its pieces ask for one (INFERRED from decisions 6 and 7; the prototype ends in every order run). Above the ceiling: yes, by one road. A request that sleeps for a `Retry-After` is sent again by `_embed_with_retry` without a second look at the ceiling or at `ended` (READ, `src/vfs/storage/backends/database/embed.py`, `_embed_with_retry`), L1. A lost vector: yes, where one piece's answer is malformed and raises, L2. The larger fault is another: the ceiling only falls, so a few passing timeouts hold a healthy provider at one text a request for the rest of the pass, H1.
 2. **Can a file that holds a word of the query disappear without a record?** Not by an incomplete `hits`. The wall, a cut overlay scan and a word window too short to fill the page each append to `truncations` before `_fuse`, and a moved generation raises `StaleSnapshot`, so the whole read runs again (READ, `search.py:440-565`). One silent case is left and decision 3 names it: a file past the word leg's window while the page is already full. That is what a store with no embedder answers today.
@@ -53,7 +53,7 @@ The questions asked of every review. A builder would guess at the import failure
 - The slow provider: per corpus. The Cost table bounds the halvings and not what the pass costs after them. At 100,000,000 chunks a ceiling of 1 is 100,000,000 requests, where 256 is 390,625 (H1).
 - No statement is added and no transaction is open across a request.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 The part changes how an Entry's text is ranked and embedded and adds no primitive. No numpy in vfs's own code, no designed scale cap, no document named in a comment, counts and no clocks. Imports at the top are at risk in one place (L5).
 

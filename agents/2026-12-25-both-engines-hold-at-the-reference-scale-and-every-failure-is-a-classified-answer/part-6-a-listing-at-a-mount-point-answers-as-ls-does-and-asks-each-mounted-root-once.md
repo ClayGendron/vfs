@@ -253,7 +253,7 @@ The cursor keeps two things beside its keys, both filled by `_asked`. `passed` i
 
 ### 16. `gather_settled` and `PathFilters` move to `src/vfs/gathering.py`, unchanged.
 
-The plan names the module. Its docstring says that it holds how the kernel gathers the answers of several storages, and the filters it hands them. `listing.py`, `base.py` and `mcp_servers/fanout.py` import from it, and `listing.py` gives neither name any more. On the ladder it joins the rung of `vfs.mounts` and `vfs.views`, above `vfs.exceptions` and beneath `vfs.listing`.
+The plan names the module. Its docstring says that it holds how the kernel gathers the answers of several storages, and the filters it hands them. `listing.py`, `base.py` and `mcp_servers/fanout.py` import from it, and `listing.py` gives neither name any more. On the ladder it joins the rung of `vfs.mounts` and `vfs.views`, above `vfs.exceptions` and beneath `vfs.listing`. [Part 5](part-5-a-call-cancelled-closed-or-carried-across-a-fork-leaves-nothing-half-done.md), decision 4, changes the body of `gather_settled` and not its name or argument; the second of the two parts to land merges the first.
 
 ## Cost
 
@@ -275,6 +275,7 @@ A batch of 10,000 paths in `read` or `stat` is still one call for each mount. Th
 
 - **A mount that lies after the page is asked for its rows on every page** until the key reaches it, in `tree` and `glob`. To ask the mounts in turn would save it, and would make each page wait for them one after another. Only the question of a mounted root is in this part.
 - **A fault in a mounted storage raises out of the listing.** See the choices.
+- **The rules of `_skip_covered` in `cursor.py`.** [Part 10 of the search half](../2026-12-25-search-grep-and-glob-rank-the-same-on-both-engines-and-cost-what-they-return/part-10-grep-answers-a-page-at-a-time-and-a-shell-line-stops-when-its-reader-does.md) narrows one of them later, for `grep` alone: a `truncated` record that came with a key does not end the mount's listing.
 - **`grep` and `search` may still return a hit in a file that replaced a road.** It takes a second file system on the same database, and `read` of that path says `wrong_kind`.
 - **`stat` of a mount point still fails when its storage fails** (decision 3).
 - **A record may name a mount beneath a storage that cannot answer the verb.** That storage was not asked, so nothing says that the caller is refused there. A page after a made-up key beneath such a storage can likewise show a mount beneath it. To ask it would add a call to every search.

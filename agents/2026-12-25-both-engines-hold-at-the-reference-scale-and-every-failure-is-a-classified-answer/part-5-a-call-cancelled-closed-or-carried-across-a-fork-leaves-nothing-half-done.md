@@ -156,7 +156,7 @@ Decided 2026-12-25 by the plan. `_transact` commits through the guard. `CommitIn
 
 ### 10. `record_after` says what it knows
 
-For a doubt the warning has the kind `vfs.unavailable.in_doubt` and says: "the change is committed, and the kernel's record of it may or may not have been written: …". For any other failure it keeps today's kind and "was not written", since the record is then known to be missing. The severity stays a warning in both, because the change itself stands.
+For a doubt the warning has the kind `vfs.unavailable.in_doubt` and says: "the change is committed, and the kernel's record of it may or may not have been written: …". For any other failure it keeps today's kind and "was not written", since the record is then known to be missing. The severity stays a warning in both, because the change itself stands. The flag is false in both, as part 2 sets it.
 
 ### 11. A flush in doubt keeps its keyed rows and counts the others as lost
 
@@ -214,7 +214,7 @@ Decided 2026-12-25 by the plan, on both engines. `_chunk_slices` runs them in tu
 
 ### 15. The write step writes for the entries that still stand as they were read
 
-- **It begins with one locking read** of the slice's entries: `locked_lookup(entry.c.id, …)` ordered by `entry.c.path`. A slice is at most one membership chunk, so it is one statement. The order is the one that part 8 gives to the locking reads of the topology verbs and to the parents of a write. EXECUTED on Postgres 16: the plan sorts by path under the lock step. On SQLite the read locks nothing, and the writer is held already.
+- **It begins with one locking read** of the slice's entries: `locked_lookup(entry.c.id, …)` ordered by `entry.c.path`. A slice is at most one membership chunk, so it is one statement. The order is the one that part 8 gives to the locking reads of the topology verbs and to the parents of a write. EXECUTED on Postgres 16: the plan sorts by path under the lock step. On SQLite the read locks nothing, and the writer is held already. Where part 8 has landed, `locked_lookup` orders by its key, so the slice clears that order with `.order_by(None)` before it orders by `entry.c.path`, and it takes the default level, `FOR NO KEY UPDATE`, since it changes no key column.
 - **Postgres may still stop a slice or a write with `40P01`.** The update of a batch's own files has no row order (`writes.py`, `_update_materials`), and a path can change while its lock is awaited. The code is in the retryable set (`dialects.py:431`), so `with_retry` runs that one again, and a slice keeps its split. Today's flips have no order either.
 - **An entry stands** when its row is live and its version and path are those that were read. The path is compared because a move of a folder changes the path of each file below it and leaves the version alone (`writes.py:917`), and a relative link is resolved from the path.
 - **For the entries that stand, and for no other, it does what the slice does today**: the flips, the clearing of `indexed_epoch`, the carried embeddings, the delete and insert of chunk rows, the links, and the stamps of the rows beneath `/tmp`. On a refresh it runs `reclaim_encoded` for those last rows, as today. A unique violation in the insert of chunk rows still raises `StaleSnapshot`. The flips keep the guard on version and on being live. An entry that does not stand is not written at all.

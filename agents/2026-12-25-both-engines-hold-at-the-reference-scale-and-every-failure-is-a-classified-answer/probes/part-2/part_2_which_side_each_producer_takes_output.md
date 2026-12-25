@@ -39,10 +39,10 @@ default                    mounts.py:443                                 backend
 default                    mounts.py:470                                 backend_unavailable                      replay_lookup 
 False                      pairs.py:672                                  unavailable                              _read_page_bodies 
 False                      programs/caller_files.py:1023                 unavailable                              _gathered 
-default                    programs/words.py:300                         answer.kind                              _error_of 
+not stopped part way       programs/words.py:300                         answer.kind                              _error_of 
 default                    rewind.py:919                                 kind                                     _block 
-default                    shell/budgets.py:254                          cancelled                                ended_fact 
-default                    shell/budgets.py:256                          timeout                                  ended_fact 
+the line never started     shell/budgets.py:254                          cancelled                                ended_fact 
+the line never started     shell/budgets.py:256                          timeout                                  ended_fact 
 default                    shell/host.py:756                             _FAILURE_KIND.get(kind, ErrorKind.intern _driven 
 default                    storage/backends/database/backend.py:1734     unavailable                              make_session_folder 
 default                    storage/backends/database/backend.py:2259     unavailable                              _homed 
@@ -63,7 +63,7 @@ deployment                 storage/backends/database/schemas.py:204      unavail
 deployment                 storage/backends/database/schemas.py:167      unavailable                              first_touch_refusal 
 deployment                 storage/backends/database/schemas.py:173      unavailable                              first_touch_refusal 
 False                      storage/backends/database/signals.py:232      unavailable                              signal_factors advisory
-op not in WRITE_GATED_OPS  storage/dispatch.py:145                       backend_unavailable                      dispatch_storage 
+the op only reads          storage/dispatch.py:145                       backend_unavailable                      dispatch_storage 
 False                      sync.py:1104                                  backend_unavailable                      _run 
 False                      sync.py:1086                                  backend_unavailable                      _result 
 False                      sync.py:1095                                  backend_unavailable                      _line 
@@ -76,6 +76,6 @@ default                    tool_input.py:652                             unavail
 False                      views.py:157                                  unavailable                              ask_rungs 
 default                    views.py:151                                  backend_unavailable                      ask_rungs 
 False                      views.py:154                                  unavailable                              ask_rungs 
-73 calls pass no flag: {'False': 28, 'default': 26, 'deployment': 7, "the carrier's own flag": 9, 'corrupt': 1, 'op not in WRITE_GATED_OPS': 1, 'the call never started': 1}
+73 calls pass no flag: {'False': 28, 'default': 23, 'deployment': 7, "the carrier's own flag": 9, 'not stopped part way': 1, 'the line never started': 2, 'corrupt': 1, 'the op only reads': 1, 'the call never started': 1}
 of them build an advisory: 16
 ```

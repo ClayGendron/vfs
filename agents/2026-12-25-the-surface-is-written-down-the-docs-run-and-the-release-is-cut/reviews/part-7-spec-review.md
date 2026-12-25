@@ -2,7 +2,7 @@
 
 Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the spec. It read [part 7](../part-7-every-page-and-example-runs-or-says-why-not-and-the-older-docs-tree-is-gone.md) whole, as an uncommitted draft over `0b0dbfda`, with [the plan](../plan.md) whole, the saved outputs of the five probes of the part, [parts 3](../part-3-a-principal-has-an-optional-display-name-and-a-reply-prints-it.md) and [9](../part-9-a-threat-model-and-a-disclosure-policy-exist-and-no-log-record-holds-a-secret.md) where they name this part, two of the three source specs, the 30 pages of `docs/` against their stated heirs, and the runner, the tests, the workflows and the scripts it changes. Six questions came with it, and no answer and no expected verdict. The box was 45 minutes and every step was reached. Seven throwaway probes were run. One ran 43 pages as decision 2 says, under the suite's own `conftest.py` and warning filters: 39 passed, 3 failed for reasons the spec names or for a path the probe had not set, and one failed for a reason the spec does not name (M1). One sorted every `text` block of `documentation/` by what stands before it. One applied the lint rule of decision 10 to the tree. One ran the link rule of `tests/lint` with the older tree hidden (M5). One listed every link into that tree. One compared the two glossaries and asked the tree for one fact of the older one (M3). One touched one storage from both faces on Postgres 16 over asyncpg (M3). Labels: EXECUTED means a command ran for this review; READ means the cited file was read; INFERRED means reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **Decisions 2 and 3 from their text alone.** Yes, but for one thing: the runner closes file systems and nothing else, and one corrected cell opens a database (M1). The rule of blank lines sorts every page correctly: no `text` block directly after a cell is anything but that cell's output, and each block with words before it is not one (EXECUTED). There are 8 of the second kind and not 6 (L2).
 2. **The unbuilt line.** It refuses an unbuilt step that carries the words after the first `##`, and one without them fails when it runs. It refuses no page that is right today: the interrupt guide passes, and the explanation of jobs begins its quotation otherwise and holds no Python (READ). It does not refuse a marker left on a landed design under `planned-api/`, which is where the tree's one stale page stands today (M2).
@@ -49,7 +49,7 @@ The questions every review of this set answers. (a) A builder would guess at M1,
 
 No statement, loop, lock or structure of the product is added, so no multiplier of the reference deployment applies. The 10,000-file batch and both engines are untouched. The cost is one job on a page change and about 36 tests a run.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 No primitive is touched and no sixth is added. No numpy, no clock in a test, no cap, no document named in a docstring. Tests come first and each is said to be seen failing. The move of the pages keeps to the rule that `context/` takes no new work: two standards are corrected and none is added.
 

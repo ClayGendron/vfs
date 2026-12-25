@@ -4,7 +4,7 @@ Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the
 
 Labels: EXECUTED means a command was run for this review; READ means the cited file was read; INFERRED means reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **Decision 19: no.** A PDF whose text is what the reply prints is now charged for bytes the reply never holds. Ten rendered 1 MiB PDFs in one batch answer ten rows today and three with the change; 3,145,755 bytes are loaded and none is sent (EXECUTED). This is H1.
 2. **Decision 14: yes, `read_rows` is the one place that needs the change.** The trash view goes through it (READ, `src/vfs/storage/backends/database/point_reads.py:85`, by the address of each target). A read of a version and a read of an `/mcp` resource return `data` already (READ, `version_reads.py:689`, `directory.py:600`). Tool leaves, manuals and `/dev/null` hold text. A mount of another kind of storage is held by the contract of decision 21 alone, which is right.
@@ -67,7 +67,7 @@ Labels: EXECUTED means a command was run for this review; READ means the cited f
 - The guard: the arithmetic of 127 and 255 is right; what is counted is misnamed (L3).
 - Locks: none taken or held longer.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 - Primitives: the spec works on Entry and on the rows and answers that report one. No sixth is added.
 - `AGENTS.md`: no numpy, no scale cap, no pure-Python hot path, imports at the top, counts and never clocks. "A read must cost in proportion to what it returns" is broken by decision 19 (H1).

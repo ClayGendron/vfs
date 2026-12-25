@@ -4,7 +4,7 @@ Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the
 
 Labels: EXECUTED means a command ran for this review; READ means the cited file was read; INFERRED means reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **Is one digest the same on every Python and SQLAlchemy?** On every leg CI runs, yes as far as reading shows; across the allowed range, not proven, and decision 4 covers it. CI runs Python 3.11 to 3.15 and installs with `uv sync` from a lock file that holds SQLAlchemy 2.0.52 alone (READ, `.github/workflows/test.yml:60`, `:72`, `uv.lock:4090`). The digest does not follow the hash seed (EXECUTED). The text is built by SQLAlchemy's compiler from names and types, and nothing in it reads the interpreter's version (INFERRED). No version from 2.0.46 to 2.0.51 was run. A respelling there would fail one test with words that say to set the digest alone, and would touch no store, since nothing in `src/` reads the digest.
 2. **Does decision 9 miss a damaged store, and is `vfs_entries` the right table?** The table is right: a store's names are its rows, and a file with no row there can be reached by no path. Two stores are missed (EXECUTED, on the code of today, with decision 9 read over it). The first has its `vfs_meta` **table** gone, with the other single rows and the root, and one file left. It is served today, and decision 9 would still serve it, because the meta table is then new and the statement is never sent (L2). The second has every row of `vfs_entries` gone and two rows of `vfs_versions` left. It is served as a new store. No name is left to lose, so that is harmless, and L2 has it named. The unique violation caught the other three.
@@ -61,7 +61,7 @@ The standing questions. (a) A builder would guess at one small place, the retry 
 - A step's cost is per corpus, 10,000,000 rows or 100,000,000, and is left to the step that has it. None is registered.
 - A step holds the first-touch point and its tables until its commit. The departure from "a read never waits" is named with its reason, and the reason holds: no build of either format is meant to be reading.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 - Primitives: the part works on the store beneath a Mount and adds no sixth.
 - No numpy, no designed scale cap, no fallback in Python, no `assert` that validates, no clock in a test.
@@ -152,3 +152,5 @@ Disposition of round 2, on 2026-12-25: L6 is taken in decision 24, Tests and "No
 Not yet: M1. On the uncommitted draft over `0b0dbfda`, SHA-256 beginning `e43034f91b3d`.
 
 2026-12-25, round 2, re-read on the amended draft over `0b0dbfda`, SHA-256 beginning `70568372d3b5`: Fit to build. M1 and L1 to L5 are closed. L6, L7 and L8 are write-ins that carry their fix text.
+
+2026-12-25, after round 2, with no review held of it: two sentences were added to the account of `migrate` under "Running the steps". Part 3's decision 14 claims a shared-memory database in `_first_touch`, and `migrate` proves the database without a first touch, so as written it made no claim. `migrate` now makes the same claim.

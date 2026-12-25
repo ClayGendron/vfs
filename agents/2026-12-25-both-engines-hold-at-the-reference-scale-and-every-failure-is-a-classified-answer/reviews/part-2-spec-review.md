@@ -2,7 +2,7 @@
 
 Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the spec. It read [part 2](../part-2-an-error-line-and-its-flag-agree-about-a-retry-and-a-time-carries-its-zone.md), an uncommitted draft over `0b0dbfda` whose SHA-256 begins `6276322f8712`, whole; [the plan](../plan.md), whole; [part 4](../part-4-a-change-of-stored-format-says-which-side-is-older-and-a-store-can-be-migrated.md) where it names part 2; [the source on the refusal line](../../2026-12-03-a-refusal-that-no-retry-helps-does-not-read-retry-shortly/spec.md); the saved outputs of the part's probes; and the tree. Six questions came with it, and no answer, summary or expected verdict. Three things were run. (1) The side probe, again: 73 calls and 16 advisories, with the sides the text states. (2) The saved prototype on a copy of the tree, with one shell line that changes a file and then meets its deadline, sent twice, and one `exec` over a storage whose transport fails (H1, H2). (3) Seventeen whole test files on that copy, SQLite legs, one at a time, and three nodes of two more files, where the saved run had taken single nodes: five test functions that no table of the spec names fail (M2). The source of `tower-http` 0.6.2, a common layer of Rust web servers, was read for what sends a 408 (H3). The box was 45 minutes and every step was reached in it, but for the items under "Not reached" at the end of "Checked and found clean". Labels: EXECUTED means a command ran for this review; READ means the file cited was read; INFERRED means reasoning. A path with no folder is under `src/vfs/`.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **The sides of the producers.** Of the 28 marked false, three can be cleared by the same call: `kernel_store/sessions.py:554`, `:803` and `:806`, once the row has been closing for an hour (READ, `kernel_store/sessions.py:525-528`; `tests/kernel_store/test_sessions.py:1140-1153` does it). False is still the better advice there, and the reason given is not the true one (L2). Of the 20 that become true, two repeat a change: `shell/budgets.py:254` and `:256` (EXECUTED, H1). Of the six that "choose their kind", `programs/words.py:300` does the same for a program (H1). The choice at `storage/dispatch.py:145` marks an `exec` that may have run as true (EXECUTED, H2).
 2. **An MCP call that may have run.** The carriers are covered along every path that was followed from `transport.py` and `owner.py`: the timeout after the send, a cancelled command, a dropped connection, a withheld reply, an unreadable one and a JSON-RPC error (READ). Two holes are left. 408 is sent after a server has begun the tool, by ordinary timeout layers (H3). And a tool that ran, whose blocks could not be saved, answers with a warning copied from the failed write, flag and all (M1). For 429 no ordinary server was found that sends it after beginning the tool; it is a limit judged before the work, so true stands (INFERRED).
@@ -42,7 +42,7 @@ Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the
 
 Nothing the part adds grows with a batch but one Python call for each time bound or read: two for each row of a 10,000-file write, 20,000 in all, and no statement (INFERRED from the text's own arithmetic, which is right). No lock is added. The faster insert path lost on asyncpg is lost by five tables that hold no row for a file or a chunk (EXECUTED by the part's probe, READ here). The flag is itself a cost at 150,000 calls a day: a wrong true is a loop, and in H1 and H2 the loop writes.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 The part changes errors and a column's type, and touches none of the five primitives. It adds no sixth. No numpy, no designed cap, no fallback in Python, no clock in a test, and no document named in a docstring. The `ValueError` of decision 4 refuses a defect of vfs's own code and never a caller's input, so it is no validation by assertion.
 
@@ -116,8 +116,56 @@ And in decision 6's row of storages that broke their contract: "`programs/caller
 
 ## Disposition
 
-Awaits the answers.
+2026-12-25, after round 1. Every finding was checked against the tree and taken. Two probe files are new: [what a call stopped part way is told](../probes/part-2/part_2_what_a_call_stopped_part_way_is_told_output.md), on the tree and on a prototype that now holds decisions 6 and 7, and [which tests change over whole files](../probes/part-2/part_2_which_tests_change_over_whole_files_output.md).
+
+- **H1**: taken in decision 6, Scope, the docs, choice 7 and tests 20 and 21. `ended_fact` gains `started`, `_timed_out` passes it false, and `_error_of` reads `End.deadline`. The counts are 23, 18 and five, and the side probe is moved with them. Two departures. The line's test is in `tests/shell/test_host.py`, where the helper and the clock that move a deadline without waiting are. The cancellation is asked of `ended_fact` itself, because a cancelled call raises and answers no line. `programs.md:187` gains its sentence as well as `shell.md:424`.
+- **H2**: taken in decision 6, test 7 and choice 5, with the fix text as written. EXECUTED on the prototype: `stat` true, `write` and `exec` false.
+- **H3**: taken in decision 7, test 11 and Not checked. `_TRY_AGAIN_STATUSES` is gone, 408 is false, and an expired session and 429 stay true.
+- **M1**: taken in decision 7 and test 22, which is in `tests/mcp_servers/test_reply.py`, beside the test of a failed save, and not in `test_call.py`. The other eight places that make a warning with `model_copy` were read for the same fault. Decision 11 rules them, choice 8 lists the one that could go the other way, and test 23 holds it.
+- **M2**: taken in the table of changed tests, test 18 and Scope. The run asked for was made over 181 files on SQLite and 12 on Postgres 16.16, one at a time. It confirms the five rows and finds four more test functions, now in the table: three in `tests/storage/database/test_sqlite_vec.py` and one in `tests/storage/database/test_slices.py`. The Postgres nodes that were only read before were run and fail as listed.
+- **L1**: taken in "The outcome wanted" and decisions 5, 6 and 7, with the fix texts as written. `test_claim.py`'s test asserts no words today, so it gains them and the flag.
+- **L2**: taken in decision 6 with the fix text.
+- **L3**: taken in decision 6. The producer is in the first bullet and the last bullet is gone.
+
+## Round 2
+
+Dated 2026-12-25, the last round, by a fresh reader that did not write the spec. The amended text, whose SHA-256 begins `f0a6cf12e91c`, was read whole from the working tree against round 1, its Disposition, the plan, and the places where parts 3, 4, 5 and 7 quote it. `src/` and `tests/` are as at `0b0dbfda`. Five things were run. (1) The side probe: 73 calls, 16 advisories, and 28, 23, 9, 8, 3 and 2 as the text counts them. (2) The stopped-call probe, on the tree and on a copy with both saved diffs: both blocks of the saved output came back. (3) `classify_call_error` on that copy, over nine statuses, each with and without a JSON-RPC error body. (4) Each keyed verb but `mkdir`, `mkedge` and `rmedge`, sent twice with one key on SQLite, on the tree and on the copy, and the line of every kind of class `refresh` with each flag, on the tree (L4). (5) `tests/shell/test_refusal_words.py` and `tests/base/test_session_guard.py`, whole, on the copy: green. The box was 45 minutes and every step was reached in it. The labels are those of the first paragraph.
+
+- **H1: closed.** A line stopped part way is false and ends `never`; one stopped before its machine was made is true, and so for a program (EXECUTED). `_timed_out` is reached only where no machine was made (READ, `shell/host.py:733-752`), and `End.not_started` only before the run's task is made (READ, `programs/limits.py:357-365`).
+- **H2: closed.** `stat` true, `write` and `exec` false (EXECUTED). `WRITE_GATED_OPS` holds the grant writes as well as the mutations, so `grant`, `set_posture` and the membership verbs are false too (READ, `ops.py`).
+- **H3: closed.** Of 400, 401, 404, 408, 425, 429, 499, 500 and 503, only 404 for an expired session and 429 are true, and only with no JSON-RPC error body (EXECUTED).
+- **M1: closed.** The copied warning is false (EXECUTED). The other warning such an answer can carry, that of the claim's settlement, comes from `record_after`, which decision 6 marks false (READ, `kernel_store/claims.py:92`).
+- **M2: closed.** Every failed case of the saved run over 181 files on SQLite and 12 on Postgres was matched to a row of the table (READ).
+- **L1, L2, L3: closed**, with their fix texts.
+
+**The departures, judged.**
+
+- **The line's test is in `tests/shell/test_host.py`, and the cancellation is asked of `ended_fact`: sound.** `_answered` and `_Clock` are there and already stop a line after its write (READ, `test_host.py:999`, `:1051`). A cancelled call raises out of `_driven` (READ, `shell/host.py:793-795`).
+- **The test of the unsaved blocks is in `test_reply.py`: sound.**
+- **Decision 11, a kept warning keeps its own flag: sound.** Nine is the right count of the places that lower a severity to `warning` with `model_copy` (READ, every `model_copy` in `src/vfs`). The warning names the path and the kind of the verb that failed, and that verb can be sent alone. The error of a stopped line is separate, and false. Choice 8 lists the other side.
+- **A line stopped between its machine and its first command is false: sound**, the side that repeats nothing.
+
+**The questions of this round.**
+
+1. Of the 28, the three of `kernel_store/sessions.py` can still be cleared by the same call after an hour, and the text now says so and why false stands. Of the 18 that now become true, none repeats a change: the races at `/tmp` and `/home` end with the verb's own try rolled back, and the advisories name a pass that the same call goes on with (READ).
+2. Yes. Every path from `transport.py` and `owner.py` to `classified` that may follow a send carries false, or is `in_doubt`, whose class is `refresh` (READ). 408 is false. For 429 no counterexample was found, and the text labels it INFERRED.
+3. None was found. `kernel_store/store.py:884` matches `schema_mismatch` exactly, and the only producer that leaves that kind is the mount's encoding probe, which the kernel store never calls (READ). `exceptions.py:100` gives an unmapped kind the base class, as it gives `unavailable` today (READ).
+4. None was found. The cast at `writes.py:1034` is the one test of the type in `storage/backends/database/`. No expression there does arithmetic on a time, and the bulk plan takes its processor from the column's type, under a key that holds the type (READ). Every keyed answer compared equal on the copy (EXECUTED).
+5. No. The new words give a reason and a way out, and both producers with nothing to say gained a detail.
+6. Yes. The one place that would stop a builder who follows the text to the letter is L4.
+
+**L4 (new, Low). Two more of the new tests pass before the code** ("Each new test is written first and seen to fail, but test 23"). Test 4: every kind of class `refresh` prints `(retry: refresh)` with either flag today (EXECUTED), because the line reads the contract. Test 16: a kept answer already equals the first one, times included (EXECUTED on SQLite: a keyed `grant` and a keyed `delete` hold UTC in both answers), as the text's own table says of "a keyed `grant` sent again". Both are worth having: the first holds the rule that `refresh` ignores the flag, and the second holds the removal of `_utc`. A builder told to see them fail would look for a fault that is not there. Fix text, for the first line of Tests:
+
+> Each new test is written first and seen to fail, but tests 4, 16 and 23, which hold what is so today: that a `refresh` kind keeps its line, that a kept answer's time equals the first answer's once `_utc` is gone, and decision 11. On Postgres with asyncpg test 14 passes before the code too; it fails first on SQLite.
+
+**A note, and no finding.** A server that answers an expired session with 404 and a JSON-RPC error body is false, since `is_session_expired` asks for no such body (EXECUTED). That is the safe side and today's reading of the reply.
+
+Not reached: the Postgres legs, which were read from the saved run and not run again; and the lint of decision 8, which no prototype holds.
+
+Disposition of round 2, on 2026-12-25: **L4** is taken in the first paragraph of Tests with its fix text, and with one addition: test 15 is named beside test 14, since the zone probe shows every time it asks for as UTC on asyncpg today, so it too passes there before the code and fails first on SQLite. That a `refresh` kind prints one line with either flag was run again on the tree and holds. Nothing is left open; no third round is held.
 
 ## Verdict
 
 Not yet: H1, H2 and H3, each a flag that tells a caller to repeat a change, and M1 and M2. On the draft whose SHA-256 begins `6276322f8712`.
+
+2026-12-25, round 2, on the amended draft whose SHA-256 begins `f0a6cf12e91c`: Fit to build. H1, H2, H3, M1, M2 and L1 to L3 are closed. L4 stands, and its fix text is a write-in.

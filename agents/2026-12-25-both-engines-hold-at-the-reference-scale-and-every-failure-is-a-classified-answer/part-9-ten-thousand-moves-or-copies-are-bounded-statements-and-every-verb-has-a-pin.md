@@ -267,7 +267,9 @@ EXPECTED_STATEMENTS: Final[dict[str, Callable[[Shape], int]]] = {...}
 - `rebuild` and `refresh` are not in the table. They are index passes, run in slices whose number is their size, and part 5 rewrites the slice. `NOT_PINNED` names them with that reason. It also names the methods that are not verbs, such as `close`.
 - **A test fails for a public method of `DatabaseStorage` that is in neither.** So a new verb cannot arrive without a pin.
 
-The counts of `grep`, `glob` and `search` are those of the tree on the day this part lands. [The search plan](../2026-12-25-search-grep-and-glob-rank-the-same-on-both-engines-and-cost-what-they-return/plan.md) changes them in the pull request that changes the statements.
+The counts of `grep`, `glob` and `search` are those of the tree on the day this part lands. [The search plan](../2026-12-25-search-grep-and-glob-rank-the-same-on-both-engines-and-cost-what-they-return/plan.md) changes them in the pull request that changes the statements. If [part 6 of that plan](../2026-12-25-search-grep-and-glob-rank-the-same-on-both-engines-and-cost-what-they-return/part-6-a-folder-is-read-by-its-path-range-and-a-listed-file-by-its-path.md) lands first, the pins of `grep` and `search` over listed files, and of a `glob` past one statement, take the formulas of its Cost section. A call of `grep` with neither `after` nor `limit` keeps the pinned count; a paged call has its own formula, given by [part 10 of that plan](../2026-12-25-search-grep-and-glob-rank-the-same-on-both-engines-and-cost-what-they-return/part-10-grep-answers-a-page-at-a-time-and-a-shell-line-stops-when-its-reader-does.md).
+
+[Part 10](part-10-a-tree-costs-what-it-returns-whatever-was-deleted-and-however-deep.md) changes some of these formulas in its own pull request: on Postgres, one more statement for a read verb by a caller with whole rights, `accept_body` among them.
 
 Decided 2026-12-25: a formula beside a name, and not a number in each test, because the same count is asserted at three sizes and on two engines, and one change must be one line.
 
@@ -328,7 +330,7 @@ The page for Postgres says:
 - "A delete, move, copy, restore or destroy waits only for another one on the same files or on a directory above them, and a read never waits." This is the sentence of part 8.
 - "VFS 0.1.0 does not work behind a transaction pooler, which lends one server connection for one transaction at a time. Connect to the server itself, or to a pooler in session mode."
 
-The page for SQLite says that one file has one writer, that every writer waits for every other, that a reader never waits, and that the vector extension is installed with the package. It says what a call is answered when the Python in use cannot load extensions.
+The page for SQLite says that one file has one writer, that every writer waits for every other, that a reader never waits, and that the vector extension is installed with the package. It says what a call is answered when the Python in use cannot load extensions. It says that a write waits about twenty seconds for the file's one writer and is then answered `vfs.unavailable.busy`, or `vfs.conflict` where [part 3](part-3-every-failure-to-reach-a-database-is-a-classified-answer-on-both-drivers.md) has not landed yet, and that a deployment whose writers meet often belongs on Postgres.
 
 `PostgresStorage`'s docstring gains a paragraph with the pool sentence, before the one on the kernel's records. The sizes do not change: how many calls run at once is the host's to know.
 

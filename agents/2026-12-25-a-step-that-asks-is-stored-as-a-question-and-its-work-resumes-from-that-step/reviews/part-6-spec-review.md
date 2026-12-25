@@ -2,7 +2,7 @@
 
 Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the spec. Read whole: [the spec](../part-6-a-session-has-policies-of-its-own-and-its-jobs-end-with-its-turns.md), an uncommitted draft over `0b0dbfda`, SHA-256 beginning `c1e78f6a5b41`; [the plan](../plan.md); and parts [3](../part-3-a-job-is-a-record-in-the-roots-database-that-one-caller-at-a-time-may-claim.md), [4](../part-4-a-policy-that-asks-stops-the-call-and-stores-it-with-its-question-and-a-preview.md) and [5](../part-5-an-answer-carries-the-stored-call-out-once-as-its-caller-in-any-process.md). Read in part: decisions 13 to 16 of [part 2](../part-2-a-question-an-answer-and-a-job-are-values-that-print-and-a-call-is-written-down-and-read-back.md), the three sources, and the tree at the lines cited. The spec's three probes were run again and showed what their saved outputs show; on Postgres, 16 of 24 stops were left waiting with the cancel in the close, and none with it in the free. `src/`, `tests/` and `documentation/` are the same at `0b0dbfda` and at the head the probes ran on, `e7c28eb9`. Two throwaway probes of the live tree were run on SQLite. The first showed that a `SessionLabel` of six fields makes a session's call raise `ValueError`, that a policy typed for a write is not among those of an `exec`, and that a call back to a first file system finds no label. The second showed that a replayed delete, stamped as decision 8 says, lets a session write over text it was never shown. The time box was 45 minutes, and all thirteen steps were reached. The database plans of the cancel, and `send` on Postgres, were not looked at. EXECUTED means a command ran for this review; READ means the file cited was read; INFERRED means reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **Does `send` leave the same stamps as each verb's own method, and is the table complete?** On a first claim, yes, keyed or not. On a replayed answer, no.
    - The table holds every method of `SessionGuard` that leaves a stamp (READ, `src/vfs/session_guard.py`). `destroy`, `mkdir`, `mkedge`, `rmedge` and the grant verbs leave none today, and fall in its last row.
@@ -63,7 +63,7 @@ The part has no list of criteria, as its siblings have none. Its tests stand for
 - A 10,000-file batch through a session adds one read of its life when it stops, and nothing for each file.
 - The free holds rows of closed sessions and their jobs for a commit. No read verb waits for either.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 - Primitives: none is added. A policy and a job are records of the kernel beside the namespace.
 - Access is never widened: a session's policies only add. H1 is the one place where they are lost.

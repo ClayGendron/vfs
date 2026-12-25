@@ -2,7 +2,7 @@
 
 Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the spec. It is a plan, so this is the only round held and every finding carries the text that closes it. It read [the plan](../plan.md) whole, as an uncommitted draft over `0b0dbfda` (SHA-256 beginning `f1b9eed7d60e`); [the ten specs](../../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md) whole, with section 3 of [the fold](../../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/folded.md) and the rows on interrupts of [the stories](../../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/stories.md); the four short sources whole; the decisions of [the job source](../../2026-11-22-a-job-is-interrupted-and-resumed/spec.md) and [the line source](../../2026-11-22-an-interrupted-line-replays-its-replies/spec.md) that meet a seam; [part 14 of spec 6](../../2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/part-14-a-program-that-needs-an-approval-is-stopped-asked-about-and-continues.md), but for its last pages; the two published pages; and the tree. Six questions came with it and no expected verdict. Three probes ran. The plan's own probe, run again, printed its saved output. A second refused 19 verbs by a policy, handed the mapping `_admit` held back to the same public verb, and got an equal mapping every time. A third showed that a partial unique index on the state `interrupted` lets a second row in while the first is being carried on, and then refuses to let the first wait again; and that a `copy(replace=True)` sent twice writes over what was written between. The box was 45 minutes and every step was reached inside it. Not reached: Postgres, and the bodies of the source decisions that meet no seam. Labels: EXECUTED means a command ran for this review; READ means the cited file was read; INFERRED means reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **Is every source placed in exactly one part, or left out with a reason?** All ten directories of the fold are placed or named as built. Inside them, a few decisions are not: the ask source's decision 7 (`decisions.guarded`) is in no part and is not in the tree, and it is the one that matters. Several decisions are listed under two parts without the half each takes (L1).
 2. **Is anything called unbuilt already on `dev`, or the reverse?** No. Every claim checked holds, by search and by reading; they are listed under "Checked and found clean".
@@ -47,7 +47,7 @@ A plan has none of its own. The second column of "The parts" states what is true
 - Locks: each is one job's rows for one commit. No read verb touches these tables, so no read waits.
 - What removes orphaned pages cannot yet tell them from pages being written (M1).
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 - Primitives: the work composes Entry, Mount and Revision. A job is a record of the kernel, and no sixth primitive is added.
 - No numpy, no designed cap, no clock in a test, no memory image. The caller of a stored call is data read back by a checked codec and never a pickle.

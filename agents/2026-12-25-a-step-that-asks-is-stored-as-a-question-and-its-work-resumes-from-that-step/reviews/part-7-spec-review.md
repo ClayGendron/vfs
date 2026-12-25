@@ -2,7 +2,7 @@
 
 Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the spec. It read [part 7](../part-7-a-line-run-again-on-its-recorded-replies-does-what-it-did-and-says-when-it-cannot.md) whole, as an uncommitted draft over `0b0dbfda` (SHA-256 beginning `ef8a7eb1d6bb`); [the plan](../plan.md) whole; [the line source](../../2026-11-22-an-interrupted-line-replays-its-replies/spec.md) to its decision 22, and decision 7 of [the ask source](../../2026-12-06-a-policy-may-ask-its-caller-and-a-call-that-names-no-person-fails-instead/spec.md); the four probes of the part with their saved outputs; and the tree at the places cited. No summary of the spec, account of its writing or expected verdict was given. Probes run, all on SQLite: the part's first probe again, which gave the twelve rows the spec states and the order of the nested line, none of which its saved output holds (M5); one that lists the kind of every reply for nine lines, which showed `grep -c` answered `library`, a script run inside a `feed`, and `/bin/sort` run as a nested line; and one that carries out decision 8's proof as written over nine states of a file, two of them on added mounts. It never proved a wrong entry, and missed one right one, a file read in the trash (M4). The second table of the SQLite and Postgres probe was read and not run again. The time box was 45 minutes, and all thirteen steps were worked inside it. Labels: EXECUTED means a command ran for this review; READ means the cited file was read; INFERRED means reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **Does the host's own code rebuild the same state for a stop at every point?** Yes at three of the four points, and in part at the fourth.
    - *Between a start and its first feed, and between two feeds*: yes. All the state is `_running[key]`, a list popped once a feed, and the kept writes rebuild it (READ, `src/vfs/shell/host_components.py:265-321`, `:456-527`).
@@ -73,7 +73,7 @@ Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the
 - **A replay**: one fetch a file opened, 4 or 5 statements. A line that opened thousands of files spends its new deadline on them; the direction, fetching in lists, is named, so this is no finding.
 - **Locks**: none is taken and no row is written. A 10,000-file batch is not touched, since a line has no batch verb of its own.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 The part composes Entry, Mount and Revision, and adds no primitive: a journal has no path. No numpy, no designed cap on scale, no fallback in Python for a hot path, no clock in a test, and no document named in a comment. The standing rule that a read never waits holds.
 

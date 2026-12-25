@@ -2,7 +2,7 @@
 
 Dated 2026-12-25. Round 1, the only round held for a plan, by a fresh reader that did not write the spec. It read [the plan](../plan.md) whole, as an uncommitted draft over `0b0dbfda` (SHA-256 beginning `41c617835cc3`); [the ten specs](../../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md), section 9 of [the fold](../../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/folded.md) and the lines of [the stories](../../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/stories.md) on K7, D2, D4, D7 and H6; those stories in [the roadmap](../../../context/standards/roadmap.md); [the topology lock](../../2026-11-21-the-topology-lock-is-held-for-a-commit/spec.md) and the main sections of eleven other sources, not all of the thirty-one; parts of [the other half's plan](../../2026-12-25-search-grep-and-glob-rank-the-same-on-both-engines-and-cost-what-they-return/plan.md) and of [the release plan](../../2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/plan.md); and the unmerged branches the plan names, with two it does not. Four throwaway probes ran, all on SQLite or in memory. The first counted the sources: 44 rows in section 9, 26 of them linked here, none in two parts, and no dead link. The second read every producer of a transient kind with a syntax-tree pass (H1). The third printed the line of three kinds built with the default flag (H1). The fourth staged a kernel-store commit that lands and then loses its connection, once as `dev` retries and once with the second attempt of part 3 (H2). The three saved outputs of the plan's own probes were read and agree with the text that cites them; those probes were not run again, and no probe of this review ran on Postgres. The time box was 45 minutes, and all thirteen steps were reached. No summary, reasoning or expected verdict was given. Labels: EXECUTED means a command ran for this review; READ means the cited file was read; INFERRED means reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **Is every source placed in exactly one part, or left out with a reason?** The 26 folded sources are (EXECUTED). One later source is owned by nobody: each half of spec 9 gives the index pass that splits text under SQLite's writer to the other (M1). Several drafts of spec 9's kind are not mentioned at all (M2).
 2. **Is anything called unbuilt already on `dev`, or the reverse?** No false claim of that kind was found. The session gate, the removals, the retention slices, the format number 45 and the two slash counts stand as the plan says (READ). Criterion 4 of K7 is built and the plan does not say so (L6).
@@ -52,7 +52,7 @@ A plan holds none. The column "What is true when it is done" is read in their pl
 - Part 10 adds a column and an index on every entry. The index is the cost and the table names only the column (L5).
 - No part adds a whole-table operation on a call or a write.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 - Primitives: the parts compose Entry, Mount and Namespace, and Revision through the guards. No sixth is added.
 - No numpy, no designed scale cap, no Python fallback for a hot path.
@@ -103,7 +103,7 @@ A link inside a quoted fix text is written from the plan, where the text goes, a
 
 ## Disposition
 
-2026-12-25, after round 1. Every finding was checked against the tree and taken. The producers of H1 were counted again by [a saved probe](../probes/part_1_which_producers_leave_the_retryable_flag_output.md), and the counts agree.
+2026-12-25, after round 1. Every finding was checked against the tree and taken. The producers of H1 were counted again by [a saved probe](../probes/part-1/part_1_which_producers_leave_the_retryable_flag_output.md), and the counts agree.
 
 - **H1**: taken in the rules and the names of part 2, in the reversals and in choice 6: `classified` makes the flag agree with the kind, each producer that leaves the default is read, and then the line and `retry_class` follow the flag. Departure: the 18 calls that choose their kind while running are read too, and the counts stand under What the tree holds.
 - **H2**: taken in The order and the rules of part 3: part 3 waits on parts 2 and 5 and lands after both, and the bare commits of first touch are named with the reason they are safe.

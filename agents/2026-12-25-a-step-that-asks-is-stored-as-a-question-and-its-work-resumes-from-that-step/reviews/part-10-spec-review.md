@@ -2,7 +2,7 @@
 
 Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the spec. It read [part 10](../part-10-over-mcp-the-question-goes-to-the-client-and-the-same-call-made-again-finishes.md) whole, as an uncommitted draft over `0b0dbfda` (SHA-256 beginning `02d3d5b7390f`), with [the plan](../plan.md) and [part 5](../part-5-an-answer-carries-the-stored-call-out-once-as-its-caller-in-any-process.md) whole, the decisions of parts [2](../part-2-a-question-an-answer-and-a-job-are-values-that-print-and-a-call-is-written-down-and-read-back.md), [3](../part-3-a-job-is-a-record-in-the-roots-database-that-one-caller-at-a-time-may-claim.md) and [4](../part-4-a-policy-that-asks-stops-the-call-and-stores-it-with-its-question-and-a-preview.md) it rests on, [the MCP source](../../2026-12-05-an-approval-is-asked-and-answered-over-mcp/spec.md), the served front in `src/vfs/mcp/` and the SDK's `request_state.py`. Six questions came with it, and no answer and no expected verdict. The box was 45 minutes and every step was reached inside it. Two throwaway probes were run. The first asked which types pydantic refuses from JSON values though their schema is flat, what `run_of` keeps of an answer's verb, and how a Markdown reader draws a preview. The second asked which callers share an owner key, and what a batch's reply says when it holds one mount's failure alone. The saved probe of the sealed state was run again and showed what its output says; the outputs of the other two were read. Labels: EXECUTED means run for this review; READ means read in the file cited; INFERRED means reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **Every row of decision 6 against part 5's states.** The rows for waiting, finished, cancelled and lapsed hold (READ, part 5, decisions 4, 5 and 9). The row for a running job does not hold in full. The look and the resume are two reads. Between them the holder may stop again, or put the job back on the same question (part 5, decision 7). `resume` then finds an `interrupted` job and offers `None` to the policy as the answer. The text also does not say whether `interrupt=` goes with it. `Approval` and `Choice` refuse `None`, so nothing is approved by it. A host's own type may take it: a text type with a validator that runs first has a flat schema and read `None` as `''` (EXECUTED). M1.
 2. **The reply that leaves out the waiting job.** It is wrong in the case the question names. A call that stops again carries the new question and also the facts of the parts that were refused (READ, part 4, decision 6, step 4). Where such a part failed for a while, every fatal fact but `vfs.interrupted` is retryable, and the new question is hidden. H1. For a call that did not stop again the rule is right.
@@ -45,7 +45,7 @@ Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the
 - No statement grows with a batch. The arguments sent twice are bounded by the cap on a request body, the message by part 4's 64 KiB, and a result is read in pages.
 - No lock is taken, nothing is held between the two calls, and no read waits.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 - No sixth primitive: the state names a kernel record, and nothing new is stored.
 - No numpy, no scale cap, no clock in a test, no cipher written here. Imports stand at the top, with the guard the module beside it uses.

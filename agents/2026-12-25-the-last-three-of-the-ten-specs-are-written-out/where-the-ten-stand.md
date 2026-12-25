@@ -4,7 +4,7 @@ This page says, for each of the ten specs that [the plan of 0.1.0](../2026-12-08
 
 READ marks a fact read in a file or in `git log`. A claim with no mark is READ in the page linked beside it, in the plan of 0.1.0, or in `git log`. EXECUTED marks a fact a command or a probe answered. "Built" means in the tree of `dev`. A *pull request* is written as its number, as in #133. A *choice* is a point a spec leaves for a ruling. A *side taken* is a choice that was built one way without a recorded ruling.
 
-Four plans dated 2026-12-25 are being written at the time of this page: the second part of spec 3, two halves of spec 9, and spec 10. They are not read here.
+Four plans dated 2026-12-25 are being written at the time of this page: the second part of spec 3, two halves of spec 9, and spec 10. They are not read here. They were finished later on the same day, and [the page of this work](work.md) says where each of their parts stands.
 
 State lines cannot be trusted alone. READ: the plans of specs 2 and 4, and specs of specs 1 and 3, still say "nothing is built", while #133, #135 and #130 built them.
 

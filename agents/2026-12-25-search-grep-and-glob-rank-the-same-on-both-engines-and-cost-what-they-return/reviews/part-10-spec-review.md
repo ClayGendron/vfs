@@ -2,7 +2,7 @@
 
 Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the spec. It read [part 10](../part-10-grep-answers-a-page-at-a-time-and-a-shell-line-stops-when-its-reader-does.md), whole, as an uncommitted draft over `0b0dbfda` whose SHA-256 begins `4f964c0e13e7`, with [the plan](../plan.md) and [part 6](../part-6-a-folder-is-read-by-its-path-range-and-a-listed-file-by-its-path.md) whole, [part 8](../part-8-grep-reads-a-pattern-as-its-matcher-does-and-refuses-one-it-cannot.md), [part 9](../part-9-grep-and-the-index-pass-name-a-file-they-could-not-read-and-go-on.md) and [part 6 of the other half](../../2026-12-25-both-engines-hold-at-the-reference-scale-and-every-failure-is-a-classified-answer/part-6-a-listing-at-a-mount-point-answers-as-ls-does-and-asks-each-mounted-root-once.md) at the decisions quoted, [the source on pages](../../2026-11-22-a-served-grep-hands-its-matches-to-the-line-a-page-at-a-time/spec.md), and the tree. The source on the four GNU forms was not opened. Six questions came with it, and no answer and no expected verdict. The box was 45 minutes, and the thirteen steps were each reached. The saved outputs of the part's four probes were read. Seven throwaway probes were run: the round rule over 3,000 random stores (no loss, no repeat, keys that name hidden rows); the rounds of a page that does not fill (25); the overlay's scan with a key on both engines (SQLite leaves the index of pending rows); the key probe again with 60 ids in place of 5,000 (both engines seek the ids); the cursor over a covered mount with a `truncated` record beside its key (the rows past the mount are lost); a rename loop on `dev`, over pages, and under GNU `find`; and `ls -R` and `grep -r` lines whose reader stops or waits. Labels: EXECUTED means run for this review; READ means read in the file cited; INFERRED means reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **The rounds lose and repeat nothing.** Over 3,000 random stores of three sides, with steps of 1 to 3, hidden rows at the edges, and files moved from the overlay to the index between pages, every drain equalled the whole answer (EXECUTED, the round probe). Four things beside the rule are wrong. The key can name a hidden row (M2). The rounds read again what they held (H3). The spelling of the key on the overlay side costs the store on SQLite (H1). The walk of part 6 can leave files out with no record (H2).
 2. **The wait stops no line that the hazard of `ls` does not.** Only a reader that waits for the writer's end before it reads is stuck, and a bounded wait of that kind ended well with `ls -R` (EXECUTED). Two other things do change for a line that finishes today. A loop that renames what it reads meets some files twice (H4). And under `pipefail`, `grep -rn marks /d | head -1` ends 0 on `dev` over 2,000 matches of 48 KB, where `ls -R` ends 141 (EXECUTED). The spec's own test asks for 141 (L4).
@@ -52,7 +52,7 @@ The standing questions. (a) A builder would guess at the walk (H2), at a list wi
 - Bodies: batches from `max(64, limit)`, under 32 MiB, one page of lines under 8 MiB and one file. Bounded.
 - Locks, writes, index visits: none. No read waits.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 - Primitives: it pages Entries across Mounts. No sixth thing is added; `Pages` is a private answer of a program.
 - No numpy, no pure-Python fallback, no clock in a test, no table lock, no designed cap: 25,000 by id is today's, and its direction is named.

@@ -4,7 +4,7 @@ Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the
 
 Labels: EXECUTED means a command ran for this review; READ means the cited file was read; INFERRED means reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **`enable_sort = off` with `jit = off` on 15, 17, 18 and 19.** Very probably yes, and the spec holds the right test for it. INFERRED: the inner read with ties must have its rows in order of distance, and only the vector index gives that order without a sort. On 15 to 17 a disabled sort adds a constant cost of 10^10 to its path; on 18 and later the planner counts disabled nodes and compares that count first. The outer sort by distance and id is disabled in every candidate plan, so it favours none. An incremental sort needs an input that is already in distance order, which again is the index. `test_a_walk_reads_the_index_for_any_caller` reads the plan on 15 to 19 in the engine leg, before and after `ANALYZE`, so a version that differs is seen before the landing. No other version was run here.
 2. **The exact read of up to 1,340,000 chunks.** Not at the declared share. By the spec's own figures the walk is about fifty times cheaper there. The share was fitted at 2,000,000 chunks and is used at 100,000,000 (M2).
@@ -51,7 +51,7 @@ The questions asked of every review. (a) A builder would guess at how the walk i
 - **`ANALYZE`** rides on the corpus, once a day, at 30,000 sampled rows a table. Its lock stops no read and no write.
 - No statement grows with a batch, and no read waits on a writer.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 The part changes how Candidates are nominated and adds no primitive. No numpy, no fallback in Python, no clock in a test. The one new `assert` narrows. `IndexWalk` holds facts that SQLAlchemy takes no position on, which is what a profile field is for. The most of 100,000 rows is a bound on one walk with a record where it is met, and not a cap on the store.
 

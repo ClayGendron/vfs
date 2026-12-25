@@ -2,7 +2,7 @@
 
 Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the spec. It read [part 10](../part-10-a-tree-costs-what-it-returns-whatever-was-deleted-and-however-deep.md) whole, as an uncommitted draft over `0b0dbfda` with a SHA-256 beginning `6a3ba64424af`; [the plan](../plan.md) whole; [part 4](../part-4-a-change-of-stored-format-says-which-side-is-older-and-a-store-can-be-migrated.md) at the decisions on the format number (part 9 has no file yet, so the plan's text stood for it); the three source specs and the unmerged draft; the seven saved outputs and the prototype; and the tree. Six questions came with it, and no answer and no expected verdict. Five throwaway probes ran, on Postgres 16.16 and SQLite. (1) Which index each branch of the prototype's page seeks, with statistics absent, gathered after the deletes, and gathered before them: a branch led by one value reads an index that holds deleted rows, and visited 4,011 rows for eleven. (2) The same at 18,000 live rows and 900 deleted ones, beside a trial of the remedy under H1, which visited 11. (3) The read of points: a join reads the live rows whole where a driven seek reads one row a point. (4) The lookup by path at 1, 1,000 and 32,000 keys. (5) 5,553 pages with a hole, a seal, a widened region and a joined folder: none differs from `Rights.admits`. The box was 45 minutes and every step was reached inside it. Labels: EXECUTED means a command ran for this review; READ means the cited file was read; INFERRED means reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **Is every row inside a limit one the caller may list?** Yes. EXECUTED: 5,553 pages over four trees with random holes, sealed regions, widened regions, joined folders, and all four at once, at limits of 1, 5 and none, with and without a level. On SQLite and for few grants on Postgres the pieces were sent, and for 40 grants on Postgres the statement read them. No page differed from the rows `Rights.admits` passes. READ, for the reason: `hole_pieces` joins the sealed region to the holes, so the everyone leg stands outside both; `owner_road_pieces` has the seal cut out; `span_pieces` is already less the seal and plus the joined folder; and `_reading` refuses a joined folder that is not inside the seal. The one row a range may read that is not the caller's, at its open upper bound, is paid for by the one row more. A level term inside the limit narrows every branch alike.
 2. **A named caller under `max_depth`.** It does not meet the first line of the outcome, and the spec says so. The bound is acceptable for the shallow listings and is not a small number for the deeper ones. `/home` at `max_depth=1` passes at most the 1,000 homes. `/` at `max_depth=2` passes those and the second level elsewhere. At levels 5 to 7, where most of 10,000,000 files lie, one page by a caller who may see little can pass millions of rows (INFERRED from the depth figures of `AGENTS.md`). `dev` passes those rows and the deeper ones too, so nothing gets worse, and the index that closes it can be added later. The arithmetic belongs in the spec (L2). The own leg is another matter: it breaks the stated bound (M2).
@@ -53,7 +53,7 @@ Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the
 - **Per batch.** `rows_by_path` stays chunked. The unpacked ranges are one value. The 16 streams bound statements and set no cap on depth.
 - **Per lock.** None is added, and no read waits.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 - Primitives: the part reads and stores Entries in the Namespace. No sixth is added.
 - No numpy, no designed scale cap, no fallback in Python, no clock in a test, and no document named in a comment.
@@ -159,3 +159,5 @@ Disposition of round 2, on 2026-12-25: **H2** is taken in the outcome, decisions
 2026-12-25, on the draft beginning `6a3ba64424af`: Not yet: H1, the two older indexes answer the order of the page and Postgres then reads the deleted rows; with M1, M2 and M3.
 
 2026-12-25, round 2, on the draft beginning `ed7c79b4f9cb`: Not yet: H2, a whole call in pages reads the same rows again on every page; with M4. Every round-1 finding is closed, and the fix text of both new ones is written in full above.
+
+2026-12-25, after round 2, with no review held of it: nothing in this part was changed. A sentence handed over by part 4 of the other half's plan, that `_visible_corpus` passes the live side, was not written into decision 5. Decision 5 keeps `"both"`, which is today's set, and part 4 of that plan now says under "Builds on" how the two compose: a deleted file leaves a partial caller's counts by a term on `encoded` in both functions together.

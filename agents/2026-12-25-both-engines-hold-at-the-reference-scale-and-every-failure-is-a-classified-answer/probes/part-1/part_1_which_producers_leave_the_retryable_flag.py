@@ -14,7 +14,7 @@ from pathlib import Path
 from vfs.result_errors import KIND_CONTRACTS, ErrorKind, classified
 from vfs.results.render import _error_line
 
-SOURCE = Path(__file__).resolve().parents[3] / "src" / "vfs"
+SOURCE = Path(__file__).resolve().parents[4] / "src" / "vfs"
 TRANSIENT = {kind.name for kind, contract in KIND_CONTRACTS.items() if contract.retry_class == "transient"}
 
 

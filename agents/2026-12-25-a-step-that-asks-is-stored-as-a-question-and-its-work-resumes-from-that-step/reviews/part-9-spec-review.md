@@ -2,7 +2,7 @@
 
 Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the spec. It read [part 9](../part-9-a-tool-and-a-connected-server-ask-from-inside-a-run.md) whole, as an uncommitted draft over `0b0dbfda`, SHA-256 beginning `2f8f4c14f6ed`, with [the plan](../plan.md) whole, [part 5](../part-5-an-answer-carries-the-stored-call-out-once-as-its-caller-in-any-process.md) and [part 4](../part-4-a-policy-that-asks-stops-the-call-and-stores-it-with-its-question-and-a-preview.md) at every decision, [part 2](../part-2-a-question-an-answer-and-a-job-are-values-that-print-and-a-call-is-written-down-and-read-back.md) and [part 3](../part-3-a-job-is-a-record-in-the-roots-database-that-one-caller-at-a-time-may-claim.md) at the decisions part 9 quotes, decisions 38 and 41 of the job source, rulings 61 to 69, and the tree at the lines cited. Six questions came with it, and no answer and no expected verdict. The box was 45 minutes and every step was reached inside it. The four saved outputs were read. Two probes were run again and gave their saved output: bodies and rounds. Three throwaway probes were run: a server that goes on with a default when no form is declared, and a tool that acts and then answers `-32602`; a capability declared for one call and not for the next on one connection; and the digest of decision 4 over reads with narrowed columns, a graph and a list of grants. Labels: EXECUTED means run for this review; READ means read in the file cited; INFERRED means reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **The digest of what was read, beneath a line or a tool.** It holds. The place is joined by part 4, the interrupt's id is over the place and both digests (part 5, decision 4), and the digest needs nothing stored beside it, so the recorded and the given answers are found the same way at any depth (INFERRED from part 5, decisions 4 and 8). A narrowed read still carries its vid, and a changed grant and a changed graph each move the digest (EXECUTED). Three things are missing: what `ask` does where a stand-in or a call that is not the run's stands around it (L1), what reads never settle (L5), and a claim about `search` that is not true (L6).
 2. **The set of started tools.** The rule is right in all three cases. A tool that asks stands in the stack and is not counted; one ended inside a line of the outer tool is counted; a sibling is counted. Two moments are not stated: a plain tool must be added on the loop, and a tool a policy ran must not be added (L2).
@@ -52,7 +52,7 @@ Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the
 - The body's reads are made *k* + 1 − *i* times, which is named and rides on a person's acts.
 - No lock is held past a commit and no read waits. Nothing differs between the engines.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 The part composes the namespace's verbs and a record of the kernel, and adds no sixth primitive. No numpy, no designed cap, no assertion that validates, no clock in a test, no document named in a docstring. The new rung of `vfs.jobs.tool_job` fits between `vfs.mounts` and `vfs.tool_context` (READ, `tests/lint/test_code_shape.py:101-102`).
 

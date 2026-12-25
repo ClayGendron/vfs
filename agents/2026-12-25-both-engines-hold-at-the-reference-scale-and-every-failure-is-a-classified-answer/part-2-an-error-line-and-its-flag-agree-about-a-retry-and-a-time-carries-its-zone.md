@@ -1,6 +1,6 @@
 # An error line and its flag agree about a retry, and a time carries its zone
 
-A draft, written on 2026-12-25 against `dev` at `0b0dbfda`. It was reviewed once on 2026-12-25 and amended: every finding of [the review](reviews/part-2-spec-review.md) is answered in the text. Nothing is built. It is part 2 of [the plan](plan.md), and it belongs to spec 9 of [the ten](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md). It serves the promise that every failure is a classified answer, and no roadmap story asks for it by name. It is made from [a refusal that no retry helps](../2026-12-03-a-refusal-that-no-retry-helps-does-not-read-retry-shortly/spec.md), [a server too old to serve](../2026-12-04-a-server-too-old-to-serve-is-not-told-to-retry-shortly/spec.md) and [a time carries its zone](../2026-12-07-a-time-on-an-answer-carries-its-zone-on-every-engine/spec.md). The draft of 2026-12-10 on the branch `claude/cool-dijkstra-cxradg` gave a list of producers and nothing else. This part waits on no other. Parts 3, 4 and 5 wait on it.
+A draft, written on 2026-12-25 against `dev` at `0b0dbfda`. It was reviewed twice on 2026-12-25; every finding of [the review](reviews/part-2-spec-review.md) is answered in the text. Nothing is built. It is part 2 of [the plan](plan.md), and it belongs to spec 9 of [the ten](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md). It serves the promise that every failure is a classified answer, and no roadmap story asks for it by name. It is made from [a refusal that no retry helps](../2026-12-03-a-refusal-that-no-retry-helps-does-not-read-retry-shortly/spec.md), [a server too old to serve](../2026-12-04-a-server-too-old-to-serve-is-not-told-to-retry-shortly/spec.md) and [a time carries its zone](../2026-12-07-a-time-on-an-answer-carries-its-zone-on-every-engine/spec.md). The draft of 2026-12-10 on the branch `claude/cool-dijkstra-cxradg` gave a list of producers and nothing else. This part waits on no other. Parts 3, 4 and 5 wait on it.
 
 EXECUTED marks a fact shown by a probe that is named beside it. READ marks a fact read at `path:line` at `0b0dbfda`, and a path with no folder is under `src/vfs/`. INFERRED marks a conclusion that was not run.
 
@@ -53,7 +53,7 @@ assert listed.granted_at.utcoffset() == timedelta(0)
 
 ## What the code does today
 
-**The line does not read the flag.** `_error_line` prints the class of the kind's contract (READ, `results/render.py:921`). `classified` gives the flag false unless it is told otherwise (READ, `result_errors.py:643`). So a timeout built with no flag prints `(retry: transient)` beside `retryable=False` (EXECUTED, [part_1_which_producers_leave_the_retryable_flag](probes/part_1_which_producers_leave_the_retryable_flag_output.md)).
+**The line does not read the flag.** `_error_line` prints the class of the kind's contract (READ, `results/render.py:921`). `classified` gives the flag false unless it is told otherwise (READ, `result_errors.py:643`). So a timeout built with no flag prints `(retry: transient)` beside `retryable=False` (EXECUTED, [part_1_which_producers_leave_the_retryable_flag](probes/part-1/part_1_which_producers_leave_the_retryable_flag_output.md)).
 
 **Most producers of a transient kind say nothing of the flag.** 34 of the 56 producers of `unavailable` leave it at its default. So do 16 of 17 of `backend_unavailable`, all four of `timeout`, and the one each of `busy` and `cancelled`. 17 of the 18 calls that choose their kind while running leave it too (EXECUTED, the same probe). That is 73 calls, and 16 of them build an advisory (EXECUTED, [part_2_which_side_each_producer_takes](probes/part-2/part_2_which_side_each_producer_takes_output.md)).
 
@@ -308,7 +308,7 @@ No lock is taken or held longer.
 
 ## Tests
 
-Each new test is written first and seen to fail.
+Each new test is written first and seen to fail, but tests 4, 16 and 23, which hold what is so today: that a `refresh` kind keeps its line, that a kept answer's time equals the first answer's once `_utc` is gone, and decision 11. On Postgres with asyncpg tests 14 and 15 pass before the code too, since every time there is UTC today; they fail first on SQLite.
 
 New, for the flag and the line:
 
@@ -345,7 +345,7 @@ New, for a call that was stopped part way or answered with a warning:
 22. `tests/mcp_servers/test_reply.py::test_a_reply_whose_blocks_were_not_saved_is_not_marked_for_a_retry`, over a write that failed with a true flag: the answer succeeds, its one warning has a false flag, and the tool ran once.
 23. `tests/shell/test_host_components.py::test_a_refusal_kept_from_inside_a_line_keeps_its_own_flag`, over both flags. It passes before the code and holds decision 11.
 
-Changed. Those marked * were run against [a prototype](probes/part-2/part_2_prototype.diff) of decisions 1 to 6 and 9 and failed as expected ([the run](probes/part-2/part_2_which_tests_change_under_the_prototype_output.md)); the others were read.
+Changed. EXECUTED: [the prototype](probes/part-2/part_2_prototype.diff) with [its extension](probes/part-2/part_2_prototype_extension.diff) holds the behaviour of decisions 1 to 7, 9 and 11, and the test files that name a time type, a transient kind, its phrase or a retry were run on it whole, one at a time ([the run](probes/part-2/part_2_which_tests_change_over_whole_files_output.md)). Those marked * failed there, each for the reason in its row, and no other test did. The rest pass and are changed for their words. An [earlier run](probes/part-2/part_2_which_tests_change_under_the_prototype_output.md) took single nodes.
 
 | Test | What moves |
 |---|---|
@@ -354,11 +354,17 @@ Changed. Those marked * were run against [a prototype](probes/part-2/part_2_prot
 | `tests/results/test_result_laws.py::TestKindContracts::test_unknown_child_degrades_to_longest_known_prefix` * and `::TestMergePolicy::test_merge_branches_demotes_when_any_branch_progressed` * | Their errors gain `retryable=True`. |
 | `tests/results/test_execution.py::test_exit_status_reads_the_kind_and_its_parents` * and `tests/programs/test_caller_files.py::test_every_error_kind_is_in_the_errno_table` * | 31 becomes 34. |
 | `tests/models/test_rows.py::TestBuildVFSTables::test_the_rights_history_tables_key_their_changes_and_index_their_subjects` * and `::test_the_trash_history_tables_key_their_changes_and_index_all_five_lookups` * | `DateTime` becomes `UTCDateTime`. |
+| `tests/models/test_rows.py::TestDDL::test_every_instant_keeps_sub_second_precision_and_its_zone_on_every_engine` * | It picks its columns by `DateTime` and finds none; it picks them by `UTCDateTime`. It is test 18. |
+| `tests/documentation/test_record_pages.py::test_every_columns_type_key_and_null_rule_are_the_tables` *, for the rights and the trash history | `type_word` in `tests/support/pages.py` has no word for the type. `TYPE_WORDS` gains `(UTCDateTime, "time")`; its `DateTime` row stays for the kernel's tables. |
 | `tests/storage/database/test_schemas.py::test_a_role_that_may_not_make_the_schema_is_refused_naming_it_and_create` * and `::test_first_touch_refusal_reads_privilege_and_missing_schema_only` * | `deployment` |
+| `tests/storage/database/test_schemas.py::test_every_refusal_reads_as_a_sentence_with_and_without_a_schema_name` * | Its two "Unavailable: " become "Deployment cannot serve: ". |
+| `tests/storage/database/test_sqlite_vec.py::TestSqliteVec::test_an_interpreter_without_extension_loading_refuses_at_first_touch` *, `::TestVectorProbe::test_a_probe_answering_no_row_refuses_naming_the_fix` * and `::TestInstallExtensions::test_off_sqlite_the_verb_runs_in_its_callers_task` * | `deployment` |
 | `tests/storage/database/test_engine.py::TestFirstTouch::test_a_sqlite_file_whose_text_is_not_utf8_is_refused_at_first_touch` *, `::TestServerFloor::test_a_server_older_than_the_oldest_supported_is_refused_at_first_touch` *, `::TestSchemaAtFirstTouch::test_a_role_that_may_not_create_the_tables_is_refused_naming_the_schema_and_create` * and `::test_a_privilege_refusal_outside_provisioning_names_the_schema_only` * | `deployment` |
-| `tests/storage/database/test_engine.py::TestDurability::test_a_refused_mount_declares_no_durability` *, `::TestSchemaAtFirstTouch::test_a_missing_schema_at_first_touch_is_never_retryable` * and `::test_an_unwrapped_driver_error_at_first_touch_is_answered_only_for_a_refused_privilege` *, and the Postgres pins of the same class at `:1064`, `:1098`, `:1119`, `:1166`, `:1191` and `:1243` | `deployment` |
+| `tests/storage/database/test_engine.py::TestDurability::test_a_refused_mount_declares_no_durability` *, `::TestSchemaAtFirstTouch::test_a_missing_schema_at_first_touch_is_never_retryable` * and `::test_an_unwrapped_driver_error_at_first_touch_is_answered_only_for_a_refused_privilege` *, and the Postgres pins of the same class * at `:1064`, `:1098`, `:1119`, `:1166`, `:1191` and `:1243` | `deployment` |
 | `tests/storage/database/test_engine.py::TestFirstTouch::test_half_provisioned_database_refuses_with_a_classified_error` *, `::test_history_days_is_seeded_and_changed_as_trash_days_is` * and `tests/storage/database/test_trash.py::TestStoredTrashRetention::test_a_missing_metadata_row_is_one_refusal_that_no_retry_can_clear` * | `corrupt` |
-| `tests/kernel_store/test_store.py::test_a_refused_privilege_is_never_a_defect` *, `::test_an_unwrapped_driver_error_at_the_stores_first_touch_is_raised_as_its_one_exception_only_if_refused` *, `::test_a_role_that_may_not_create_is_told_the_grant`, `::test_a_store_whose_role_may_not_make_the_schema_names_it_and_create`, `::test_a_store_whose_role_is_refused_connect_raises_its_one_exception`, `::test_a_schema_dropped_after_the_stores_step_is_refused_as_the_mount_refuses_it` and `::test_a_missing_schema_at_the_stores_first_touch_is_refused_as_no_retry_helps` | `deployment` |
+| `tests/storage/database/test_commits.py::test_a_rights_change_and_its_history_row_commit_together` *, `tests/storage/database/test_slices.py::test_trash_history_edge_cases_retries_and_gating` * and `tests/storage/database/test_trash.py::TestStoredTrashRetention::test_trash_days_warning_latch_missing_meta_legacy_schema_and_int_subclass` * | `corrupt` |
+| `tests/kernel_store/test_store.py::test_a_refused_privilege_is_never_a_defect` *, `::test_an_unwrapped_driver_error_at_the_stores_first_touch_is_raised_as_its_one_exception_only_if_refused` *, `::test_a_role_that_may_not_create_is_told_the_grant` *, `::test_a_store_whose_role_may_not_make_the_schema_names_it_and_create` *, `::test_a_store_whose_role_is_refused_connect_raises_its_one_exception` *, `::test_a_schema_dropped_after_the_stores_step_is_refused_as_the_mount_refuses_it` * and `::test_a_missing_schema_at_the_stores_first_touch_is_refused_as_no_retry_helps` * | `deployment` |
+| `tests/mcp_servers/test_claim.py::test_a_closing_file_system_refuses_the_call` | It gains the words of `call.py:299` and a false flag. |
 
 `tests/base/test_dispatch.py::test_fanout_one_dead_mount_demotes_to_warning`, the integrity, statistics, ranged read, embed and session tests that pin a flag, and the import ladder stayed green under the prototype.
 
@@ -410,7 +416,7 @@ It is one pull request. The three kinds, the default and the flags land together
 - Neither prototype holds the lint of decision 8, the removal of `_utc`, or a rewritten docstring. The carriers of decision 7 were run through the tests there are today and through the probe's few cases, not each on its own.
 - That no server sends 429 after beginning a tool is INFERRED.
 - That no call answers a line whose end is `cancelled` is INFERRED from `_driven`, which cancels the machine and raises.
-- The prototype's tests ran on SQLite. The Postgres nodes of the table of changed tests were read.
+- The programs' own runs (`tests/programs/test_limit_runs.py`) were not run on the prototype, since no program is downloaded here. A program's flag was asked of `_error_of` with each end.
 - Whether a retry in fact clears each error that becomes true was judged from the code of each producer. None was provoked and sent again.
 - A kept answer that was stored before this change was not replayed after it. INFERRED from the code: the times of a kept answer were taken from vfs's clock with their zone, so none is naive.
 - Postgres 15, 17, 18 and 19 were not run.
@@ -422,7 +428,7 @@ It is one pull request. The three kinds, the default and the flags land together
 2. **Are `deployment`, `corrupt` and `busy` added before the names freeze?** The options: now, or after 0.1.0. The side taken: now. An answer that changes its kind after the release breaks a caller who matches it.
 3. **Is every time UTC with its zone?** The options: UTC on both engines, or no zone on either. The side taken: UTC. A caller must guess the other.
 4. **Is an unknown cause marked for a retry?** The options: true, as the kind's class says; or false until a producer proves that a retry can help. The side taken: true. A caller who retries a lost cause pays one refused call, and one who gives up on a dropped connection loses the work.
-5. **Is a change or an `exec` whose transport failed marked false?** The options: false, since it may have landed or run; or true, as for a read. The side taken: false. With a `request_key` a second send is safe, and a caller who sent one may ignore the flag.
+5. **Is a change or an `exec` whose transport failed marked false?** The options: false, since it may have landed or run; or true, as for a read. The side taken: false. With a `request_key` a second send of a change is safe, and a caller who sent one may ignore the flag; `exec` takes none.
 6. **Is there one hint for every false flag?** The options: one constant; or the kind's own hint kept beside `retry: never`. The side taken: one constant, since "Retry shortly" beside `never` is the contradiction this part removes.
 7. **Is a line or a program that was stopped part way marked false, whatever it did?** The options: false for every one that started; or true where the line changed nothing, which vfs would have to track. The side taken: false. It says what the tree's flag says today, and a later change could mark a line that only read as true.
 8. **Does a refusal kept from inside a line keep its own flag?** The options: it keeps the flag of the verb that was refused; or it is lowered to false, since the whole line sent again repeats what the line changed. The side taken: it keeps it, as today, because it names its own path and its caller can send that command alone.

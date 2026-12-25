@@ -43,7 +43,7 @@ passed.errors[0].data
 - `unrendered_records`, the count that `search` gives (`render.py:431`). Built.
 - Part 2's catch around a whole pass, in `DatabaseStorage.rebuild` and `refresh` (its decision 10). Decision 8 here adds a record to what it answers.
 - [Part 10 of the plan](plan.md) waits on this part. It pages the rows and records of `grep`.
-- Part 5 of [the other half's plan](../2026-12-25-both-engines-hold-at-the-reference-scale-and-every-failure-is-a-classified-answer/plan.md) moves the split of a slice out of SQLite's writer. How a body is decoded there stays here. Whichever lands second merges the first.
+- Part 5 of [the other half's plan](../2026-12-25-both-engines-hold-at-the-reference-scale-and-every-failure-is-a-classified-answer/plan.md) moves the split of a slice out of SQLite's writer. How a body is decoded there stays here. Whichever lands second merges the first. Once that part has landed, a slice is read by `read_slice`, split by `split_slice` and written by `chunk_dirty`, and the body is decoded between the read and the split.
 
 ## Terms
 

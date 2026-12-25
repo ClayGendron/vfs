@@ -4,7 +4,7 @@ Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the
 
 Labels: EXECUTED means a command ran for this review; READ means the cited file was read; INFERRED means reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **Is every source placed in exactly one part, or left out with a reason?** The sixteen directories are: eleven in a part, four left out with a reason, one superseded (READ). Of the stories, R6 is in two parts with no line between them, and R5 and R7 have criteria that no part and no row of "What is left out" takes (M4). Two later drafts on tests are not named (L5).
 2. **Is anything called unbuilt already on `dev`, or the reverse?** No feature is. The probe reproduces. One fact about a name is wrong: `Op` is in `vfs.__all__` (M1). One count is far too low: the specs that say "not built" of built work (M6).
@@ -44,7 +44,7 @@ A plan has none of its own. Each row of "What is true when it is done" can be pi
 - A `read` of a bytes file by default carries its body. The plan names the mean size and the served bound. In process a batch of paths multiplies it, and a text read already does the same, so no new shape is made (INFERRED).
 - No lock, table, index or stored column is added. No read waits on a writer.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 - Primitives: Entry gains a reported field, Mount a smaller minimum; no sixth is added.
 - No numpy, no designed cap, no clock in a test. The benchmark of R9 is a memo, which is where a clock belongs.

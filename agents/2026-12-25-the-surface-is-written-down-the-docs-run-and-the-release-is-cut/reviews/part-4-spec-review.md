@@ -4,7 +4,7 @@ Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the
 
 Labels: EXECUTED means a command was run for this review; READ means the cited file was read; INFERRED means reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **Yes, all of them, and each belongs where it is put.** Between `read` and `remove_member` the class holds 28 verbs, `cli`, 16 private helpers, the two of `LINE_METHODS` and the four named public members, and the table with the sentence under it names every one (EXECUTED, a listing of the class body). `_closed_run` and `_programs_elsewhere` are called by `_exec_core` and `_bin_entry` alone. `_with_saved_output` is the one helper two verbs share: `cli`, `_session_cli` and `_exec_call` call it (READ, `src/vfs/base.py:3730`, `:3784`, `:4126`). It stays with `cli`, which is where it stands today. Pull request 140 adds no member to the class and removes none (EXECUTED), so the table holds after it.
 2. **Not complete, and nothing in it is wrong at full depth.** The third row holds only where depth is left beneath the mount. Three cases are missing: a call under `/trash`, a storage that declares `tree` and lacks it beneath a parent, and a mount beneath the thin one (L1). A session and a named caller get the same answers as the system (EXECUTED). Over MCP the tools listed are `AGENT_OPS & fs.capabilities()`, the union over the mounts (READ, `src/vfs/mcp/serve.py:736`, `src/vfs/base.py:1695`), so `tree` leaves the list only when no mount has it, as `glob` does today.
@@ -50,7 +50,7 @@ Labels: EXECUTED means a command was run for this review; READ means the cited f
 
 No statement, loop over input, lock or stored column is added. The multiplier is the verb call, 150,000 a day, with one family check of a fixed size. A 10,000-file batch makes one check a storage call, as today. Both engines are served by one class that has every family, so neither changes.
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 The part works on the Mount and on what a storage declares, and adds no sixth primitive. No numpy, no designed cap, no assertion that validates, no clock in a test, no document named in a docstring. The minimum moves to the side that can still grow by an additive protocol.
 

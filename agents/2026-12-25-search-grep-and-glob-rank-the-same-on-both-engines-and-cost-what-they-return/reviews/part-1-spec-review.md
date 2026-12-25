@@ -2,7 +2,7 @@
 
 Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the spec. For this plan it is the only round held, so each finding carries its text. It read [the plan](../plan.md) whole, as an uncommitted draft over `0b0dbfda` with a SHA-256 that begins `fb109578ef21`. Beside it were read spec 9 of [the plan of record](../../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md), [the folded list](../../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/folded.md) and [the stories](../../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/stories.md), stories E1 to E8 of [the roadmap](../../../context/standards/roadmap.md), the sources that the findings cite, the plan of [the other half of spec 9](../../2026-12-25-both-engines-hold-at-the-reference-scale-and-every-failure-is-a-classified-answer/plan.md), and the tree. Three probes ran. The plan's own probe was run again, and every line of its output came back the same. A walk of pgvector's index under vfs's own prelude, on Postgres 16 with pgvector 0.8.0, found nothing inside a scope whose one row ranked 40,000th (H3). A caller with `read_write` at the root and `none` at `/secret` was refused `/secret/plan.md` and still ran the root mount's `install_extensions` (M1). Every step was reached inside the 45 minutes. EXECUTED marks what ran, READ what was read at `0b0dbfda`, INFERRED what is reasoning.
 
-## The author's questions, answered first
+## Questions put to the review, answered first
 
 1. **Is every source placed in exactly one part, or left out with a reason?** All but one. The 18 finding-verb rows of spec 9 in the folded list, stories E1 to E8, the faults with no spec, and the drafts of 2026-12-22 to 2026-12-24 were each looked up in the plan (READ). The spec on splitting text outside SQLite's writer is sent to the other half, and the other half sends it back, so no plan holds it (H2). Two lines of "What is left out" say the wrong thing about the other half (L4). Drafts on unmerged branches are not mentioned (L5).
 2. **Is anything called unbuilt already on `dev`, or anything called built missing?** No. The probe confirms the absent `rebuild`, the raised patterns, the empty folder, the lists and the bodies (EXECUTED). The built claims hold where checked: the case fold, the glob equality and parent lookup, the exact pin on Postgres, and the vector statement (READ).
@@ -54,7 +54,7 @@ A plan holds none. Each row of the parts table states an end that a counted test
 - Per pass: the halving is bounded by log2 of the batch. The arithmetic of the table was done again and holds.
 - Per lock: none is added. One that breaks the rule of a commit, SQLite's writer held through a split, is left with no owner (H2).
 
-## Constitution and CLAUDE.md checks
+## Constitution and AGENTS.md checks
 
 - Primitives: Namespace, Entry, Candidate and Mount are used. No sixth is added.
 - Both engines are named in each part that sends a statement. No numeric library, no table lock, no designed ceiling on the corpus.

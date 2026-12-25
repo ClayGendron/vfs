@@ -21,7 +21,7 @@ It is seen by one table of failures run on both Postgres drivers, by counts of a
 - **Part 2, [an error line and its flag agree about a retry](part-2-an-error-line-and-its-flag-agree-about-a-retry-and-a-time-carries-its-zone.md).** Specified, not built, and built first. Four of its decisions are relied on.
   - Its decision 1 adds `ErrorKind.deployment` (`vfs.unavailable.deployment`, class `never`) and `ErrorKind.database_busy` (`vfs.unavailable.busy`, class `transient`). It says of the second that it "has no producer in this part. Part 3 gives it its first."
   - Its decision 2 makes the refusals of `schemas.py`, a server too old, a missing vector function and a wrong text encoding `deployment`. The last keeps its keys `found` and `expected`. It leaves a privilege refused inside a running verb to this part.
-  - Its decision 4 makes the default of `retryable` follow the kind. `retryable=True` on a kind of class `never` raises `ValueError`.
+  - Its decision 4 makes the default of `retryable` follow the kind. `retryable=True` on a kind of class `never` raises `ValueError`. So `classify_failure` passes its flag explicitly at each branch.
   - Its decision 6 keeps the refusal of a closed storage `vfs.unavailable.backend` with a false flag.
 - **Part 5, [a call cancelled, closed or carried across a fork](part-5-a-call-cancelled-closed-or-carried-across-a-fork-leaves-nothing-half-done.md).** Specified, not built, and built first. Its decisions 8 and 9 put the kernel store's commit (`src/vfs/kernel_store/store.py:813`) behind the guard and leave the commits of first touch bare. Decision 9 here needs that: without it a kernel store's transaction that lost its connection at the commit would be run twice. Its decision 13 refuses a storage carried across a fork as a kind of `StorageClosed`, which is asked before first touch and so before decision 14's claim. Its decision 18 takes turns at the dispose inside `EngineCore.close`, which decision 14 runs before it releases a name. Part 3 lands second and merges the constructor and `close`.
 - **The commit guard**, `src/vfs/storage/backends/database/commits.py:76`, on `dev`. Every verb that changes a mount commits through it, last. It turns a connection lost at the commit into `CommitInDoubt`, which is not a `DBAPIError` and passes the retry.
@@ -143,7 +143,7 @@ A certificate has a row of its own, because its class is a `ValueError` raised i
 
 ### 3. The special case for a refused `CONNECT` goes away
 
-`is_unwrapped_privilege_refusal` is deleted, with the two `except Exception` handlers that call it (`engine.py:348-353`, `store.py:965-969`). `first_touch_refusal` returns `None` for a `ConnectRefused`, and `KernelStore._classify` gives one to the core before it reads the privilege. Otherwise both would answer with words about a schema or about tables.
+`is_unwrapped_privilege_refusal` is deleted, with the two `except Exception` handlers that call it (`engine.py:348-353`, `store.py:965-969`). `first_touch_refusal` returns `None` for a `ConnectRefused`, and `KernelStore._classify` gives one to the core before it reads the privilege. Otherwise both would answer with words about a schema or about tables. Where part 4 has landed, the handlers of `ensure_ready` stand in one private method that first touch and `migrate` share, so the first of the two is deleted there, and a refused connect is handled there once.
 
 A refused `CONNECT` at first touch then loses its `data["schema"]` and gains nothing else. The code stays.
 
@@ -331,6 +331,8 @@ Each section stands once. A kind is named by its member of `ErrorKind`.
 ### 19. `classify_failure` asks in one order
 
 The order after this part: a closed storage; a refused connect (decision 2, its rows from the top); a doubt (10); a held writer (11); any other stale snapshot; a lost connection (7); a value too large; a refused privilege (6); a statement defect; and `vfs.unavailable`, retryable, for the rest. The docstring lists it. A lost connection stands before the privilege, since a code on a dead connection says how it died.
+
+Whichever of this part and [part 2 of the search half of spec 9](../2026-12-25-search-grep-and-glob-rank-the-same-on-both-engines-and-cost-what-they-return/part-2-the-index-of-a-mount-is-built-with-one-call-from-either-face.md) lands second gives the branch for a refused connect the keyword `words_apart`. When it is true, the message ends with the driver error's type name, and the driver's text stands in `data["words"]` alone.
 
 ## Cost
 
