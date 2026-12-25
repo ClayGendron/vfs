@@ -1,6 +1,6 @@
 # A pull request's tests finish in five minutes
 
-A draft, written on 2026-12-25. It is not reviewed. Stage 1 is built but for its decision 9, and its section stands near the end; stages 2 and 3 are not. It was checked against `dev` at `0b0dbfda`. It serves no roadmap story; it changes how the project is checked and not what vfs does. It rests on [study 01](studies/01-the-suite-is-an-hour-of-processor-work-run-by-two-workers-on-one-machine.md), whose figures it cites by section. Its times are predictions, since no workflow has been run.
+A draft, written on 2026-12-25. It is not reviewed. Stage 1 is built but for its decision 9, and its section stands near the end; stages 2 and 3 are not. It was checked against `dev` at `0b0dbfda`. It serves no roadmap story; it changes how the project is checked and not what vfs does. It rests on [study 01](studies/01-the-suite-is-an-hour-of-processor-work-run-by-two-workers-on-one-machine.md), whose figures it cites by section, and stage 3 rests on [study 02](studies/02-cheaper-tests-halve-the-postgres-legs-and-save-a-seventh-of-the-python-legs.md). Its times are predictions, since no workflow has been run.
 
 ## The outcome wanted
 
@@ -70,9 +70,21 @@ The work lands in three stages. Each is one pull request, is useful alone, and i
 
 ### Stage 3: make the tests cheaper, and take a leg back
 
-20. **Three files seed their worlds in batches:** `tests/shell/test_programs.py`, `tests/shell/test_host.py` and `tests/mcp/test_reply.py`. Reason: the trial patches passed and saved 8% of the suite.
-21. **A seeded SQLite world is built once and copied.** `tests/support/seeded_worlds.py` builds a closed file through `build_once`, and each test copies it. Reason: a copied world costs 48 ms, and single writes 584 ms.
-22. **The two tests that wait 20 s on a lock lower that lock's timeout.** They still assert the same answer. Reason: they do 0.3 s of work each.
+Decisions 20 to 22 were rewritten on 2026-12-25 after study 02. They wait for nothing in stage 2, and may land before it. They keep every test and every assertion. The trial patches are in [spikes/02](spikes/02/README.md), and a whole run with them was green on SQLite, on Postgres 19 and on psycopg.
+
+20. **The harness stops paying for the same thing in every test.** The levers are in the order of saving for effort. The predicted steps are for the levers down to that row, from a `Tests` step of 1,300 s and a Postgres step of 1,000 s. They are arithmetic from shares measured on slices, scaled so that the last row is the whole as measured.
+
+| | Lever | Where | `Tests` step after it | Postgres step after it |
+|---|---|---|---|---|
+| a | The Postgres job reaches the server by the container's own address, and not by the published port | `test-dialects.yml` | 1,300 s | 840 s |
+| b | Four files seed their worlds in batches: `tests/shell/test_programs.py`, `tests/shell/test_host.py`, `tests/mcp/test_reply.py` and `tests/storage/database/test_judgement_answers.py`. The last also runs its cases once for its two tests | those files | about 1,230 s | 840 s |
+| c | What collection made is set aside from the garbage collector, and full passes are made rarer | `tests/conftest.py` | about 1,190 s | about 760 s |
+| d | A dropped schema's name is used again, and one kept connection makes and drops schemas | `tests/support/server_schemas.py` | about 1,190 s | about 660 s |
+| e | The tables are compiled once a process and sent as recorded text after that | `tests/support/replayed_tables.py` | about 1,130 s | about 550 s |
+| f | The engines of a process share one cache of compiled statements | `tests/support/shared_statements.py` | 1,065 to 1,160 s | about 540 s |
+
+21. **A seeded SQLite world is built once and copied** where a fixture makes it for each test. `tests/support/seeded_worlds.py` builds a closed file through `build_once`, and each test copies it. Reason: a copied world costs 48 ms, single writes 584 ms and one batch 175 ms. It comes after decision 20, which takes most of the same time, and it is kept only if it saves over the batches.
+22. **The two tests that wait 20 s name the wait they mean.** They set `TOOLS_START_WAIT_MS` as `tests/base/test_bin_entries.py` does, and still assert the same answer. Reason: the wait is the first call's wait for the tools' entries. The product ends it at 1 s, and the suite lifts it to infinity. The two take 5.6 s and not 41 s.
 23. **Python 3.14 joins the pull request in 12 shards, and 3.13 drops to 12.** Reason: 3.13 and 3.14 see 87 of 95 red runs.
 
 ## Cost
@@ -82,13 +94,16 @@ The work lands in three stages. Each is one pull request, is useful alone, and i
 | Today | 50 min | 15 | 340 | none |
 | Stage 1 | about 30 min | 17 | about 230 | none |
 | Stage 2 | 4.6 min median, 5.6 at the 90th percentile | 29 | about 95 | none |
-| Stage 3 | 4.3 min median, 5.3 at the 90th percentile | 39 | about 125 | none |
+| Stage 1 and decisions 20 to 22, no shards and no leg moved | 26 to 28 min | 17 | about 170 | none |
+| Stage 3 | about 4.1 min median, 5.1 at the 90th percentile | 39 | about 115 | none |
 
+- **Cheaper tests alone save 3 to 5 minutes of the wait.** The slowest Python leg sets it: 1,783 s in the third run becomes 1,460 to 1,590 s. The Postgres legs fall by almost half, and that shows in the wait only when the Python legs are split.
+- **What is left for the shards** is the way from about 27 minutes to under five. With decision 20 the 3.13 leg needs 12 or 13 shards for the time that 14 gave, and the three Postgres legs need 8 shards of one process each and not 15.
 - **The month.** At 490 pushes a month, one in twelve of them to `dev`, stage 2 is about 52,000 job-minutes against 125,000.
 - **The queue.** Two pushes at once share 40 slots. In stage 2 the second waits up to about four minutes for some of its shards, and in stage 3 for nearly all of them.
 - **The cache.** One library is 19 MB compressed and one Linux target folder about 350 MB, against a free limit of 10 GB.
 - **The risk in stage 2** is the Postgres shards. If four workers do no more than one, the legs need 15 shards and not 8, and a pull request takes 36 slots.
-- **The Postgres figures of stages 2 and 3 rest on four workers,** which stage 1 did not keep. The gain is now measured: the step took 438 to 647 s on four workers, against about 1,000 s on one, so between 1.5 and 2.4 times the speed. It may be counted only once the three conditions under "As built: stage 1" hold. Until then the legs need the 15 shards.
+- **The Postgres figures of stages 2 and 3 rest on four workers,** which stage 1 did not keep. The gain is now measured: the step took 438 to 647 s on four workers, against about 1,000 s on one, so between 1.5 and 2.4 times the speed. It may be counted only once the three conditions under "As built: stage 1" hold. Until then the legs need the 15 shards, or 8 once decision 20 is built.
 
 ## Left as it is
 
@@ -106,15 +121,18 @@ The work lands in three stages. Each is one pull request, is useful alone, and i
 - `tests/test_shards.py::test_the_workflow_names_as_many_shards_as_it_plans` reads `test.yml` and compares its matrix with the count it passes.
 - `tests/test_shards.py::test_the_extension_key_names_every_input` reads `extension.yml` and checks each path of decision 3.
 - `tests/test_seeded_worlds.py::test_two_copies_do_not_share_a_write` writes in one copy and reads the other.
+- `tests/support/test_replayed_tables.py::test_replayed_tables_are_the_tables_sqlalchemy_makes` makes the tables both ways on each engine and compares the two catalogs, for each family of tables. It guards an old text sent for a new shape.
+- `tests/support/test_shared_statements.py::test_engines_whose_facts_differ_share_no_statement` compiles one statement on two engines that differ in one budget, and counts two entries.
 - Each stage's pull request states the median and the longest of its own runs, read with `run_history.py`.
 
 ## Scope
 
-In: `.github/workflows/test.yml`, `test-dialects.yml`, `lint.yml`, the new `extension.yml`, `scripts/shards.py`, `scripts/install_built.sh`, the markers of `pyproject.toml`, `tests/durations.json`, `tests/test_shards.py`, `tests/support/seeded_worlds.py`, and the test files of decisions 20 and 22.
+In: `.github/workflows/test.yml`, `test-dialects.yml`, `lint.yml`, the new `extension.yml`, `scripts/shards.py`, `scripts/install_built.sh`, the markers of `pyproject.toml`, `tests/durations.json`, `tests/test_shards.py`, `tests/support/seeded_worlds.py`, `replayed_tables.py`, `shared_statements.py` and `server_schemas.py`, `tests/conftest.py`, and the test files of decisions 20 and 22.
 
 Out:
 
-- Compiling the tables' statements once, which would take about 100 ms from the first use of each file system. It changes `src/` and helps applications too, so it is work of its own.
+- Compiling the tables' statements once in the product, which would take about 100 ms from the first use of each file system. It changes `src/` and helps applications too, so it is work of its own. Decision 20 does it for the tests alone.
+- Adding many tools at once, and building the statement of `ls` on Postgres once. Both change `src/` (study 02, section 7).
 - Larger or third-party runners. See the choices below.
 - `publish.yml` and the release's wheels.
 
@@ -134,6 +152,7 @@ Out:
 
 - No workflow was run when the plan was written, and every time in Cost is arithmetic over measured parts. Stage 1 has since run twice on pull request 152, and its times are under "As built: stage 1". No run has yet found a kept library, and none has run on `dev`.
 - The gain of four workers on a hosted runner was not measured for the suite when the plan was written. For Postgres it has been measured since, under "As built: stage 1".
+- The levers of decision 20 have not run in CI, nor on Python 3.14 and 3.15 or on Postgres 15 to 18.
 - The sizes and times of the Windows and macOS caches were not measured.
 - The unit that holds the plan store's tests was not timed as a unit. In the recording its build is the longest single test, at 47 s.
 

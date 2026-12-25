@@ -1,0 +1,55 @@
+phase	seconds, all workers
+import	1
+collect	13
+setup	118
+call	1211
+teardown	44
+sum	1387
+
+1739 tests, median 0.326 s, slowest 1% 412 s
+
+fixture (scope)	seconds
+plan_store (class)	69.8
+storage (function)	29.2
+place (function)	14.8
+built_run (session)	1.4
+_dispose_test_local_storages (function)	0.7
+_function_scoped_runner (function)	0.3
+_capability_gate (function)	0.2
+tmp_path (function)	0.1
+monkeypatch (function)	0.1
+sqlite_template (session)	0.1
+_only_the_programs_a_test_names_are_seen (function)	0.1
+_no_plain_transaction_reads_then_writes (function)	0.0
+
+test	seconds
+tests/storage/test_conformance.py::TestPostgresConformance::test_the_roots_alone_plan_is_index_served	69.8
+tests/storage/database/test_grants_read.py::test_a_listing_names_the_children_and_the_roads_the_pointwise_oracle_names[postgres-siblings]	55.6
+tests/storage/database/test_fresh.py::TestTheTestInTheStatement::test_the_rows_change_no_answer[postgres]	51.3
+tests/base/test_tools.py::test_ten_thousand_tools_rights_and_page_counts[postgres]	45.5
+tests/storage/database/test_grants_read.py::test_a_listing_names_the_children_and_the_roads_the_pointwise_oracle_names[postgres-base]	26.4
+tests/storage/database/test_grants_read.py::test_every_read_verb_answers_the_same_reading_grants_as_sent_them[postgres]	22.3
+tests/storage/database/test_grants_read.py::test_a_view_that_reads_grants_admits_what_the_pointwise_oracle_admits[postgres-siblings]	15.4
+tests/storage/database/test_ranged_reads.py::test_ten_thousand_ranged_paths_keep_the_membership_budget[postgres]	15.1
+tests/storage/database/test_history.py::test_postgres_versions_and_read_versions_handle_past_row_constructor_limit[postgres]	14.2
+tests/storage/database/test_grants_read.py::test_a_view_that_reads_grants_admits_what_the_pointwise_oracle_admits[postgres-base]	13.4
+tests/storage/database/test_writes.py::TestWriteMechanics::test_a_ten_thousand_file_overwrite_issues_the_updates_the_budget_names[postgres]	13.2
+tests/storage/database/test_grants_read.py::test_a_reading_call_sends_the_same_statements_and_values_whatever_the_caller_holds[postgres]	12.9
+tests/shell/test_engines.py::test_a_statement_count_grows_with_the_chunks_of_the_list[grep -l refund-printed1-postgres]	12.6
+tests/shell/test_engines.py::test_a_statement_count_grows_with_the_chunks_of_the_list[grep -c refund-printed2-postgres]	12.2
+tests/storage/test_conformance.py::TestPostgresConformance::test_scope_channel_searches_as_composition[fan]	11.5
+tests/storage/test_conformance.py::TestPostgresConformance::test_a_page_of_ten_thousand_patterns_builds_each_chunk_once_a_fetch	10.7
+tests/storage/database/test_fresh.py::TestWhatAWriteSends::test_a_batch_writes_its_rows_in_bounded_executions[postgres]	9.9
+tests/storage/database/test_rights.py::TestHiddenRoadCost::test_a_listing_beside_a_hidden_directory_reads_none_of_its_deleted_rows[glob-postgres]	9.2
+tests/storage/database/test_rights.py::TestHiddenRoadCost::test_a_listing_beside_a_hidden_directory_reads_none_of_its_deleted_rows[ls-postgres]	9.2
+tests/storage/database/test_rights.py::TestHiddenRoadCost::test_a_listing_beside_a_hidden_directory_reads_none_of_its_deleted_rows[tree-postgres]	8.7
+tests/storage/test_conformance.py::TestPostgresConformance::test_scope_channel_searches_as_composition[composed]	8.4
+tests/storage/test_conformance.py::TestPostgresConformance::test_scope_channel_greps_as_composition[fan]	8.0
+tests/storage/test_conformance.py::TestPostgresConformance::test_scope_channel_greps_as_composition[composed]	7.9
+tests/base/test_session_folder_leak.py::test_no_op_reaches_another_sessions_folder[postgres]	7.7
+tests/storage/database/test_grants_read.py::test_postgres_settles_a_listings_roads_in_work_that_follows_the_hidden_directories[postgres]	7.7
+tests/storage/database/test_races.py::TestRightsAtCommit::test_mints_posture_writes_relabel_chunks_and_a_retention_pass_finish_without_a_deadlock[postgres]	7.6
+tests/shell/test_engines.py::test_a_statement_count_grows_with_the_chunks_of_the_list[search refund-printed0-postgres]	7.5
+tests/ranking/test_harness.py::TestDeterminism::test_the_merge_ordered_top10_pin_holds_on_a_sqlite_and_server_mix[postgres]	7.5
+tests/storage/database/test_descent.py::test_a_full_chunk_on_postgres_reads_the_table_by_no_sequential_scan	7.3
+tests/storage/database/test_subtree_range.py::TestPostgresPlan::test_each_subtree_statement_seeks_the_path_range_under_a_generic_plan	7.2
