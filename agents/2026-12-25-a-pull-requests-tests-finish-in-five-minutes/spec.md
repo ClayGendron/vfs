@@ -132,7 +132,7 @@ Out:
 
 ## Not checked
 
-- No workflow was run. Every time in Cost is arithmetic over measured parts.
+- No workflow was run when the plan was written, and every time in Cost is arithmetic over measured parts. Stage 1 has since run twice on pull request 152, and its times are under "As built: stage 1". No run has yet found a kept library, and none has run on `dev`.
 - The gain of four workers on a hosted runner was not measured for the suite when the plan was written. For Postgres it has been measured since, under "As built: stage 1".
 - The sizes and times of the Windows and macOS caches were not measured.
 - The unit that holds the plan store's tests was not timed as a unit. In the recording its build is the longest single test, at 47 s.
@@ -230,6 +230,38 @@ The first run of the pull request misses every cache. A later push that changes 
 | The push | job-minutes | 340 | about 230, and up to 45 more with the Postgres legs on one process |
 
 `-n logical` is kept if three runs of each setting show a shorter `Tests` step. The scripts changed after the review, so the next push has a new digest and misses the library once more; the push after it is the first that can hit.
+
+### What the first two runs measured
+
+Both runs are of pull request 152 and both missed every cache: the first on `9abdd5ea`, the second on `61fe2100`, whose scripts changed the digest. No run has yet found a kept library.
+
+| Job | Step or figure | Predicted | First run | Second run |
+|---|---|---|---|---|
+| `extension / build`, Linux | whole job, miss from nothing | about 150 s | 140 to 169 s | 166 to 195 s |
+| `extension-engines`, macOS | whole job, miss from nothing | about 180 s | 269 s | 272 s |
+| `extension-engines`, Windows | whole job, miss from nothing | about 360 s | 330 s | 258 s |
+| `quick` | whole job | about 30 s | 14 s | 18 s |
+| `test` legs | dependencies and the extension | under 15 s | 6 to 8 s | not read |
+| `test (3.13)` | `Tests`, `-n logical`, with coverage | 1,380 to 1,610 s | 1,361 s | 1,087 s |
+| `test (3.11)` | `Tests`, `-n logical` | 1,370 to 1,760 s | cancelled past 28 min | 1,119 s |
+| `test (3.12)` | `Tests`, `-n logical` | 1,370 to 1,760 s | cancelled past 28 min | 1,681 s |
+| `test (3.14)` | `Tests`, `-n logical` | 1,370 to 1,760 s | 1,002 s | 1,721 s |
+| `test (3.15)` | `Tests`, `-n logical` | 1,370 to 1,760 s | 1,260 s | 1,327 s |
+| `conformance`, Postgres 15 to 19 | whole job | about 17 min on one process | 481 to about 700 s on four workers, two legs red | 931 to 1,339 s on one process, all green |
+| `conformance (postgres 19, psycopg)` | whole job | unchanged | 224 s on four workers | 489 s on one process |
+| `engines (macos-latest)` | whole job | about 75 s | 110 s | 137 s |
+| `engines (windows-latest)` | whole job | about 100 s | 137 s | 109 s |
+| `shell` | whole job | about 200 s | 178 s | 189 s |
+| `lint` | whole job | about 45 s | 35 s | 36 s |
+| `check` | whole job | unchanged, 122 s | 82 s | 123 s |
+| The push | creation to the last check | about 30 min | not read, two legs cancelled | 32.4 min |
+| The push | job-minutes | about 230, and up to 45 more | not read | 246 |
+
+- The second run was green on all 22 jobs. `test (3.13)` passed 17,467 tests at 100% coverage in the first run.
+- The wait fell from a median of 50.9 minutes to 32.4 on a run that built the extension from nothing. A run that finds the library starts its tests about 2.5 minutes sooner.
+- One Python leg differs from run to run by more than the legs differ from each other: `test (3.14)` took 1,002 s and then 1,721 s on the same tests. The slowest leg of five sets the wait, so the wait is the tail of that spread and not its middle.
+- Every `Tests` step read, eight of eight, was shorter than the 1,924 to 2,109 s of before. `-n logical` is kept; a third run is still owed by the rule above.
+- The first push cancelled nothing; the second cancelled the first run's two unfinished legs, as decision 1 intends.
 
 ## One line
 

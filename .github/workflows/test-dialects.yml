@@ -52,7 +52,7 @@ jobs:
     needs: extension
     name: conformance (postgres ${{ matrix.version }}${{ matrix.driver && format(', {0}', matrix.driver) || '' }})
     runs-on: ubuntu-24.04
-    # A backstop for a hang: the slowest leg takes about 17 minutes.
+    # A backstop for a hang: a leg takes 15 to 22 minutes on one process.
     timeout-minutes: 40
     strategy:
       fail-fast: false

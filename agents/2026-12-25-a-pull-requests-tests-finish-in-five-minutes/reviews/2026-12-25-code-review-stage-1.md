@@ -139,3 +139,55 @@ Twenty-two mutants were run against the changed tests, each restored from a copy
 ## Verdict
 
 Does not land yet: H1, two Postgres legs are red on four workers and decision 9 keeps them only when green; M1 to M3 close by a lock in the tests' role helpers, three assertions on the workflow, and a test of the installer's proofs, or by a confirmed reason in the Disposition.
+
+2026-12-25, re-read on `61fe2100`: Lands. H1 and the three Mediums are closed, and what is left is one Low.
+
+## Re-read
+
+Made on 2026-12-25 over `9abdd5ea..61fe2100`, 2 commits, with the tree clean at the tip. The mutants and the installs ran in scratch clones at `61fe2100`; the installs used the library built in the first pass, packed again under the new digest, since no Rust source changed. The whole suite was not run.
+
+### Each answer against the code
+
+- H1, confirmed closed, EXECUTED. The `Conformance suite` step is the same as on `origin/dev`: `-n 0`, and no comment on workers. The spec states decision 9 as not kept, with the two failed jobs and three conditions for its return. On `61fe2100` all six Postgres legs are green on one process.
+- M1, confirmed as answered, READ. With one process in each leg no two tests share a server, so the finding is not reachable in CI. The second condition in the spec names both locks, their places and the repro. The third says why `xdist_group` does nothing.
+- M2, confirmed closed, EXECUTED. The six survivors named in it are now red: `PROFILE` always quick, `extension-kept` removed, the compiler out of the key, the misspelt variable, the deleted `cargo clean`, and the digest taken after the build.
+- M3, confirmed closed, EXECUTED. Each of the four proofs replaced by `if False` turns exactly its own case of `test_the_install_proves_what_the_environment_imports` red.
+- L1, L2 and L3, confirmed, READ. The text stands in `scripts/ci.sh`, `context/standards/tooling.md`, the comment of the job `shell`, the spec's departures and its fourth choice, and it is true of the workflows.
+- L4, confirmed closed, EXECUTED. An altered `entry_points.txt`, cut `Requires-Dist` lines, a cut `built.json` and a `METADATA` with no version each end with exit 1 and a refusal in words. So does a `METADATA` with no version whose record was made to match, a cut library, and a file the record does not name. The library already in place was untouched in each.
+- L5, confirmed closed, EXECUTED for the pin and READ for the effect. `README.md` and `LICENSE` are in the `push` paths of `test.yml`, and removing `README.md` turns a test red.
+- L6, confirmed, READ. The comment gives no figure that can go stale.
+
+### New finding
+
+- L7 (Contract, decay; `minor`). Two sentences no longer hold. The spec's opening says "no workflow has been run" and its "Not checked" says "No workflow was run", while "As built: stage 1" cites the first run. The comment at `.github/workflows/test-dialects.yml:55` says the slowest leg takes about 17 minutes, and Postgres 19 took 22 on `61fe2100`; the limit of 40 still holds it. Fix text for the spec: "Its times are predictions, made before any workflow was run." Fix text for the comment: "the slowest leg takes about 22 minutes."
+
+### The new code under the lenses
+
+- Contract: the docstrings of `place`, `_files`, `_read_record` and `_field` say what the code does. The two fields are read before anything is placed, as the comment says.
+- Scale: nothing grows but the number of packed files, six today.
+- Tests: 21 mutants, all red (EXECUTED): fourteen of the first pass, and seven new ones on the comparison of files, the unnamed file, the two early reads, the shape of the record, the README path and the code units. The 56 tests of the file pass on the clean tip.
+- Ownership: the reading of the record and of a header each have one helper. Layer map and size are as in the first pass, since no module of `src/vfs` and neither lint file is touched.
+- Adversarial: a record whose `files` is a list still ends in a traceback, with exit 1 and nothing placed. Only `pack` writes that file and a cut one is refused, so it is no finding.
+- Security, on `scripts/built_extension.py`: `rejected`, a record that names a path outside its folder. The names in `files` are only read and hashed, and the library is written under its base name alone. `rejected`, a weaker trust root: the record still comes from the same run's artifact as the files, and now binds all of them. No `confirmed` and no `needs_validation` record.
+
+### CI's second run
+
+EXECUTED: head `61fe2100`, created 2026-12-25 at 03:27:01, read until 03:59. Every library cache missed, as the spec says it must, since the script is an input. A cache hit has therefore still not been seen.
+
+| Leg | `Tests` or `Conformance suite` step | Result |
+|---|---|---|
+| Postgres 15 | 896 s | 1,739 passed |
+| Postgres 16 | 951 s | 1,739 passed |
+| Postgres 17 | 963 s | 1,739 passed |
+| Postgres 18 | 1,172 s | 1,739 passed |
+| Postgres 19 | 1,299 s | 1,739 passed |
+| Postgres 19, psycopg | 449 s | 1,154 passed, 11 skipped |
+| `test (3.11)` | 1,119 s | 17,472 passed, 32 skipped |
+| `test (3.12)` | about 1,680 s | 17,472 passed, 32 skipped |
+| `test (3.13)` | 1,087 s | 17,484 passed, 20 skipped, 100% coverage |
+| `test (3.14)` | about 1,720 s | 17,475 passed, 29 skipped |
+| `test (3.15)` | 1,327 s | 17,475 passed, 29 skipped |
+
+The jobs `quick`, `shell`, `lint`, `check`, both `engines` and every `extension` build passed. No check of the run is red. Decision 8 still needs its three runs of each setting.
+
+L7 was closed after the re-read: the comment at `.github/workflows/test-dialects.yml:54` gives the 15 to 22 minutes the second run measured, and the spec's "Not checked" says the workflows have since run twice and names what is still unseen. The two runs' times are in the spec under "What the first two runs measured".
