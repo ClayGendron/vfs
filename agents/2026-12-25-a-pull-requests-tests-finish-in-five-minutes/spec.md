@@ -263,6 +263,28 @@ Both runs are of pull request 152 and both missed every cache: the first on `9ab
 - Every `Tests` step read, eight of eight, was shorter than the 1,924 to 2,109 s of before. `-n logical` is kept; a third run is still owed by the rule above.
 - The first push cancelled nothing; the second cancelled the first run's two unfinished legs, as decision 1 intends.
 
+### The third run, which found the library
+
+The third run is of `40492304`, which changed a comment and two documents and no input of the extension. It was green on all 22 jobs.
+
+| Figure | Predicted | Third run |
+|---|---|---|
+| `extension / build`, Linux, hit | 20 s | 13 to 16 s |
+| `extension-engines`, macOS and Windows, hit | not predicted | 22 s and 29 s |
+| First `test` leg started after the push | not predicted | 22 s |
+| `Tests`, 3.11 to 3.15 | 1,370 to 1,760 s | 1,531, 1,290, 1,783, 1,350 and 1,250 s |
+| `conformance`, Postgres 15 to 19, whole job on one process | about 17 min | 1,000 to 1,365 s |
+| `conformance (postgres 19, psycopg)`, whole job | unchanged | 471 s |
+| `engines`, macOS and Windows | about 75 s and 100 s | 120 s and 134 s |
+| `shell`, `lint`, `quick`, `check` | about 200 s, 45 s, 30 s, 122 s | 146 s, 26 s, 21 s, 131 s |
+| The push, creation to the last check | about 30 min | 30.9 min |
+| The push, job-minutes | about 230, and up to 45 more | 235 |
+
+- The kept library was found on all three platforms, and every job that takes it ran its tests on it.
+- Finding the library moved the start of the tests about 2.5 minutes earlier and the end of the run 1.5 minutes earlier: the slowest leg this time was `test (3.13)` at 1,783 s, which had taken 1,361 s and 1,087 s before.
+- Across three runs the slowest Python leg took more than 28 minutes, 28.7 minutes and 29.7 minutes. The wait of stage 1 is therefore about 31 minutes, and it is set by the slowest of five runners and not by the build.
+- `-n logical` has its three runs: of 13 `Tests` steps read, 13 were shorter than the 1,924 s that was the shortest median before. It is kept.
+
 ## One line
 
 Build the extension once, split one Python leg over 14 machines and join its coverage, and run the other versions on `dev`, so that a pull request is answered in about five minutes at no cost.
