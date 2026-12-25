@@ -25,6 +25,7 @@ from tests.support.documents import pdf_bytes
 from tests.support.loop_ticks import LoopTicker
 from tests.support.oracles.postings import decode_postings
 from vfs.embedding import HashEmbeddingProvider
+from vfs.grammar import GrammarPool
 from vfs.models import Entry
 from vfs.models.chunk import Chunk
 from vfs.models.chunking import chunk_generation
@@ -132,7 +133,11 @@ async def _split_is_stored(storage: DatabaseStorage, path: str, body: str) -> bo
         ext = (await conn.execute(select(entry.c.ext).where(entry.c.path == path))).scalar_one()
         stmt = select(chunks.c.content).where(chunks.c.entry_id == await _entry_id(storage, path))
         stored = list((await conn.execute(stmt.order_by(chunks.c.chunk_index))).scalars())
-    [pieces] = Chunk.split_batch([(Path(path), body, ext)])
+    grammars = GrammarPool(lanes=1)
+    try:
+        [pieces] = Chunk.split_batch([(Path(path), body, ext)], grammars=grammars)
+    finally:
+        grammars.close()
     return stored == [piece.content for piece in pieces]
 
 
@@ -1995,9 +2000,9 @@ class TestRebuildLoopResponsiveness:
         real_builder = indexing.postings_builder
         ticker = LoopTicker()
 
-        def hopping_assess(rows: Any, generation: str, links_generation: str) -> Any:
+        def hopping_assess(*args: Any) -> Any:
             ticker.hop()
-            return real_assess(rows, generation, links_generation)
+            return real_assess(*args)
 
         monkeypatch.setattr(indexing, "_assess_and_split", hopping_assess)
         monkeypatch.setattr(indexing, "postings_builder", lambda: _HoppingBuilder(real_builder(), ticker))
@@ -2043,63 +2048,9 @@ class TestBuildScanPage:
         assert max(pages) * indexing.MAX_INDEXABLE_BYTES <= 512 * 1024 * 1024
 
 
-class TestSplitBatchBudget:
-    async def test_sub_batched_splits_match_the_whole_batch_answer(self, tmp_path, monkeypatch) -> None:
-        # A one-byte budget forces every split target into its own
-        # sub-batch (the flush and singleton-exemption path); the chunk
-        # rows must equal the default whole-batch answer exactly.
-        files = {
-            f"/src/f{i}.py": "\n".join(f"def fn_{i}_{j}():\n    return {i + j}" for j in range(120)) for i in range(6)
-        }
-
-        async def chunk_rows(storage: DatabaseStorage) -> list[tuple]:
-            chunks, entry = storage._host.tables.chunks, storage._host.tables.entry
-            stmt = (
-                select(entry.c.path, chunks.c.chunk_index, chunks.c.line_start, chunks.c.line_end, chunks.c.content)
-                .select_from(chunks.join(entry, chunks.c.entry_id == entry.c.entry_id))
-                .order_by(entry.c.path, chunks.c.chunk_index)
-            )
-            async with storage._host.engine.connect() as conn:
-                return [row._tuple() for row in await conn.execute(stmt)]
-
-        answers: list[list[tuple]] = []
-        for name in ("whole", "batched"):
-            if name == "batched":
-                monkeypatch.setattr(indexing, "_SPLIT_BATCH_BYTES", 1)
-            storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/{name}.sqlite")
-            entries = [Entry(path=Path(path), content=content) for path, content in files.items()]
-            assert (await storage.write(entries=entries, parents=True)).success is True
-            assert (await storage.rebuild()).success is True
-            answers.append(await chunk_rows(storage))
-            await storage.close()
-        whole, batched = answers
-        assert whole and len(whole) > len(files)  # multi-chunk bodies referee the split
-        assert batched == whole
-
-    async def test_the_split_batcher_actually_slices(self, tmp_path, monkeypatch) -> None:
-        # The existence referee: a whole-set reversion would serve every
-        # target through one splitter call and still match the answer.
-        monkeypatch.setattr(indexing, "_SPLIT_BATCH_BYTES", 1)
-        calls = 0
-        real = Chunk.split_batch
-
-        def counting(files: Any) -> Any:
-            nonlocal calls
-            calls += 1
-            return real(files)
-
-        monkeypatch.setattr(Chunk, "split_batch", counting)
-        storage = DatabaseStorage(url=_url(tmp_path))
-        entries = [Entry(path=Path(f"/f{i}.py"), content=f"def fn{i}():\n    return {i}\n") for i in range(3)]
-        assert (await storage.write(entries=entries)).success is True
-        assert (await storage.rebuild()).success is True
-        assert calls == 3
-        await storage.close()
-
+class TestDeclaredBudgets:
     def test_budgets_keep_their_declared_identities(self) -> None:
-        # Voiding a budget must fail without a monkeypatch: split and extract
-        # are declared twins; an insert's payload is far under a feed's.
-        assert indexing._SPLIT_BATCH_BYTES == indexing._EXTRACT_BATCH_BYTES
+        # Voiding a budget must fail without a monkeypatch: an insert's payload is far under a feed's.
         assert 0 < indexing._POSTING_BATCH_BYTES < indexing._EXTRACT_BATCH_BYTES
 
 

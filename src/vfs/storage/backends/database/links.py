@@ -1,8 +1,8 @@
 """The extracted ``links`` edges — minted inside the chunk pass from markdown bodies.
 
-The chunk pass materialises every dirty body once for its offload hop;
-:func:`extract_link_work` runs in that hop and turns the markdown rows
-that are not link-skipped into per-document reference lists, and
+The chunk pass materialises every dirty body once for its offload hop, and
+asks there for the references of each markdown row :func:`needs_links`
+picks, in the same call of the grammar workers that splits the slice.
 :func:`publish_links` then resolves those references against the live
 tree and rewrites each source's extracted out-edges. Resolution is an
 exact-path probe under the membership budget — the candidate paths come
@@ -21,20 +21,20 @@ from typing import TYPE_CHECKING, NamedTuple
 from sqlalchemy import delete, select
 
 from vfs.models.edge import EXTRACTED_PROVENANCE
-from vfs.models.links import LINK_EDGE_TYPE, MARKDOWN_EXTENSIONS, extract_links, link_candidates
-from vfs.paths import Path
+from vfs.models.links import LINK_EDGE_TYPE, MARKDOWN_EXTENSIONS, link_candidates
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.edges import insert_arbitrated
 from vfs.storage.backends.database.membership import membership
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
     from typing import Any
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.models.links import LinkRef
     from vfs.models.rows import VFSTables
+    from vfs.paths import Path
     from vfs.storage.backends.database.dialects import DialectProfile
 
 
@@ -59,26 +59,18 @@ class LinkOutcome(NamedTuple):
 # ---------------------------------------------------------------------------
 
 
-def extract_link_work(rows: Sequence[Any], generation: str) -> list[LinkWork]:
-    """The dirty markdown rows' references, skipping bodies the stamp pair already covers.
+def needs_links(row: Any, current: Collection[str]) -> bool:
+    """Whether *row* is a markdown body whose references its stamp pair does not already cover.
 
-    Every row not skipped becomes a work item, references or none — a
-    document whose links were all removed must still have its old
-    out-edges deleted. The batch parses in parallel inside the engine.
+    *current* holds the generations the running pass reads as its own.
+    Every such row becomes a :class:`LinkWork`, references or none: a
+    document whose links were all removed must still have its old out-edges
+    deleted.
     """
-    targets = [
-        row
-        for row in rows
-        if row.ext in MARKDOWN_EXTENSIONS
-        and row.content is not None
-        and not (
-            row.content_hash is not None
-            and row.content_hash == row.link_source_hash
-            and row.link_generation == generation
-        )
-    ]
-    parsed = extract_links([row.content for row in targets])
-    return [LinkWork(row.entry_id, Path(row.path), refs) for row, refs in zip(targets, parsed, strict=True)]
+    if row.ext not in MARKDOWN_EXTENSIONS or row.content is None:
+        return False
+    same = row.content_hash is not None and row.content_hash == row.link_source_hash
+    return not (same and row.link_generation in current)
 
 
 # ---------------------------------------------------------------------------

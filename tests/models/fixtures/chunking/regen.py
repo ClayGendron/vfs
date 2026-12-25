@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from vfs.grammar import GrammarPool
 from vfs.models.chunking import split_code
 
 HERE = Path(__file__).parent
@@ -23,9 +24,13 @@ FIXTURES = {"sample.py": "python", "sample.c": "c", "sample.md": "markdown", "sa
 
 def expectations() -> dict[str, list[list[object]]]:
     out: dict[str, list[list[object]]] = {}
-    for name, grammar in FIXTURES.items():
-        chunks = split_code((HERE / name).read_text(), language=grammar, chunk_size=CHUNK_SIZE)
-        out[name] = [[text, ls, le] for text, ls, le in chunks]
+    pool = GrammarPool()
+    try:
+        for name, grammar in FIXTURES.items():
+            chunks = split_code((HERE / name).read_text(), language=grammar, grammars=pool, chunk_size=CHUNK_SIZE)
+            out[name] = [[text, ls, le] for text, ls, le in chunks]
+    finally:
+        pool.close()
     return out
 
 

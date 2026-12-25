@@ -25,6 +25,7 @@ from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import recorded
 from vfs import deadline as deadline_module
 from vfs.deadline import WALL_TIME_CAUSE
+from vfs.grammar import GrammarPool, NoWorker
 from vfs.models import Entry, chunking
 from vfs.models.chunking import split_with_line_ranges
 from vfs.models.fresh import FreshText, pack_tests, signature_tag, signature_tests, words_tag
@@ -103,15 +104,15 @@ def searched_bodies(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 
 
 @pytest.fixture
-def grammars(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The grammar of every parse asked for. None is run: some of the bodies here would abort the process."""
-    asked: list[str] = []
+def grammars(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The bodies each grammar pool was asked to parse. None is sent: some of the bodies here would end a worker."""
+    asked: list[int] = []
 
-    def refused(bodies: Sequence[tuple[bytes, str]], *, chunk_size: int) -> list[None]:
-        asked.extend(grammar for _body, grammar in bodies)
-        return [None] * len(bodies)
+    def refused(_pool: GrammarPool, requests: Sequence[object], **_bounds: object) -> list[NoWorker]:
+        asked.append(len(requests))
+        return [NoWorker("the test starts no worker")] * len(requests)
 
-    monkeypatch.setattr(chunking, "chunk_spans", refused)
+    monkeypatch.setattr(GrammarPool, "ask", refused)
     return asked
 
 
@@ -469,7 +470,7 @@ class TestWhichWritesCountWords:
         assert edited.success is True
         assert (await _worded(storage))["/e/a.py"] == _counts(CODE.replace("handler_7(", "zebracorn("))
 
-    async def test_no_write_runs_a_grammar(self, storage: DatabaseStorage, grammars: list[str]) -> None:
+    async def test_no_write_runs_a_grammar(self, storage: DatabaseStorage, grammars: list[int]) -> None:
         """Guards: a grammar's time, memory or abort reached by one caller's write, a copy or an edit."""
         code = CODE[:4_000]
         names = [f"/d/a.{ext}" for ext in (*chunking.EXTENSION_TO_GRAMMAR, "ipynb", "txt")]
@@ -494,7 +495,7 @@ class TestWhichWritesCountWords:
     async def test_a_body_that_breaks_its_grammar_is_written_and_found(
         self,
         storage: DatabaseStorage,
-        grammars: list[str],
+        grammars: list[int],
         searched_bodies: list[list[str]],
         name: str,
         body: str,

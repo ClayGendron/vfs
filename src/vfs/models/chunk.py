@@ -10,7 +10,11 @@ split by file extension (notebooks, tree-sitter grammars, recursive
 separators) and enumerates the resulting chunks in order. :meth:`Chunk.split`
 is the single-item convenience over the same door.
 
-    Chunk.split(file=Path("/src/auth.py"), content=source, ext="py")
+    Chunk.split(file=Path("/src/auth.py"), content=source, ext="py", grammars=pool)
+
+A caller that parses other things in the same call of the pool, as the index
+pass does, takes the two halves apart: :meth:`Chunk.plan`, then
+:meth:`Chunk.of_pieces`.
 """
 
 from __future__ import annotations
@@ -22,9 +26,10 @@ from pydantic import BaseModel, field_validator, model_validator
 from vfs.models.chunking import (
     NOTEBOOK_EXTENSION,
     grammar_for_extension,
-    split_code_batch,
-    split_notebook,
-    split_with_line_ranges,
+    plan_code,
+    plan_notebook,
+    plan_plain,
+    split_planned,
 )
 from vfs.models.entry import ContentHash  # noqa: TC001 — Pydantic needs this at runtime for field resolution
 from vfs.models.vector import Vector  # noqa: TC001 — Pydantic needs this at runtime for field resolution
@@ -33,6 +38,9 @@ from vfs.paths import Path  # noqa: TC001 — Pydantic needs this at runtime for
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    from vfs.grammar import GrammarPool
+    from vfs.models.chunking import SplitPlan
 
 
 class Chunk(BaseModel):
@@ -78,42 +86,41 @@ class Chunk(BaseModel):
         return self
 
     @classmethod
-    def split(cls, *, file: Path, content: str, ext: str | None) -> list[Chunk]:
+    def split(cls, *, file: Path, content: str, ext: str | None, grammars: GrammarPool) -> list[Chunk]:
         """:meth:`split_batch` for one ``(file, content, ext)`` row.
 
-        Dispatches on the file extension *ext* (no leading dot): notebooks use
-        ``split_notebook``, extensions with a tree-sitter grammar use the
-        structure-aware splitter, and everything else falls back to the
-        recursive separator splitter. An empty list signals "no split
-        required" — content too short to form a trigram produces no chunks.
+        An empty list signals "no split required" — content too short to form
+        a trigram produces no chunks.
         """
-        return cls.split_batch([(file, content, ext)])[0]
+        return cls.split_batch([(file, content, ext)], grammars=grammars)[0]
 
     @classmethod
-    def split_batch(cls, files: Sequence[tuple[Path, str, str | None]]) -> list[list[Chunk]]:
+    def split_batch(cls, files: Sequence[tuple[Path, str, str | None]], *, grammars: GrammarPool) -> list[list[Chunk]]:
         """Ordered chunks for many ``(file, content, ext)`` rows at once.
 
-        The production splitter: grammar-routed files cross the engine
-        seam in a single batch call, so the native engine parses them in
-        parallel; notebooks and fallback extensions split per row.
-        Results are index-aligned with the input.
+        The files that need a parse are parsed beside each other by the
+        workers of *grammars*. Results are index-aligned with the input.
         """
-        routed = [
-            (index, grammar)
-            for index, (_file, _content, ext) in enumerate(files)
-            if (grammar := grammar_for_extension(ext))
+        pieces = split_planned([cls.plan(content, ext) for _file, content, ext in files], grammars)
+        return [cls.of_pieces(file, each) for (file, _content, _ext), each in zip(files, pieces, strict=True)]
+
+    @staticmethod
+    def plan(content: str, ext: str | None) -> SplitPlan:
+        """Plan the split of *content* by its file extension *ext* (no leading dot).
+
+        Notebooks are split by cell, extensions with a tree-sitter grammar
+        take the structure-aware splitter, and everything else takes the
+        recursive separator splitter.
+        """
+        if ext == NOTEBOOK_EXTENSION:
+            return plan_notebook(content)
+        grammar = grammar_for_extension(ext)
+        return plan_plain(content) if grammar is None else plan_code(content, language=grammar)
+
+    @classmethod
+    def of_pieces(cls, file: Path, pieces: Sequence[tuple[str, int, int]]) -> list[Chunk]:
+        """Return the chunks of *file* from its ``(text, line_start, line_end)`` pieces, numbered in order."""
+        return [
+            cls(file=file, chunk_index=chunk_index, content=text, line_start=start, line_end=end)
+            for chunk_index, (text, start, end) in enumerate(pieces)
         ]
-        code_pieces = split_code_batch([(files[index][1], grammar) for index, grammar in routed])
-        pieces_by_index = dict(zip((index for index, _grammar in routed), code_pieces, strict=True))
-        out: list[list[Chunk]] = []
-        for index, (file, content, ext) in enumerate(files):
-            pieces = pieces_by_index.get(index)
-            if pieces is None:
-                pieces = split_notebook(content) if ext == NOTEBOOK_EXTENSION else split_with_line_ranges(content)
-            out.append(
-                [
-                    cls(file=file, chunk_index=chunk_index, content=text, line_start=start, line_end=end)
-                    for chunk_index, (text, start, end) in enumerate(pieces)
-                ],
-            )
-        return out

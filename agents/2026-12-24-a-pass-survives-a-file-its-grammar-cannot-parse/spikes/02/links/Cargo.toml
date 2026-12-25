@@ -1,0 +1,15 @@
+[package]
+name = "linkprobe"
+version = "0.0.0"
+edition = "2024"
+[workspace]
+[profile.release]
+debug = false
+[dependencies]
+memchr = "2"
+rayon = "1"
+tree-sitter = "0.26"
+tree-sitter-md = { version = "0.5.4", default-features = false }
+tree-sitter-python = "0.25.0"
+[patch.crates-io]
+tree-sitter = { path = "../core" }

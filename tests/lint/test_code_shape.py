@@ -74,6 +74,7 @@ ADAPTER_IMPORTERS = frozenset(
 LAYERS: Ladder = (
     ("vfs.native",),
     ("vfs.deadline", "vfs.batching", "vfs.binding", "vfs.ops", "vfs.paths", "vfs.vid", "vfs.call_ids", "vfs.turns"),
+    ("vfs.grammar",),
     ("vfs.result_errors",),
     ("vfs.authority",),
     ("vfs.models", "vfs.credentials"),
@@ -138,6 +139,10 @@ CLOCK_READERS = frozenset(
     {"deadline.py", *(f"rendering/{name}.py" for name in ("docx", "markdown", "pdf", "pptx", "xlsx"))}
 )
 
+
+# The crate's files that hold a grammar, and the two names the rest of the crate may take from them.
+PARSER_FILES = frozenset({"worker.rs", "chunk.rs", "links.rs", "imports.rs"})
+PARSER_NAMES = frozenset({"GRAMMAR_NAMES", "serve"})
 
 # The database backend, whose statements that name a path outside the descent module each say their side.
 DATABASE = SRC / "storage" / "backends" / "database"
@@ -733,6 +738,48 @@ def test_the_side_lint_reads_the_live_generation_as_the_live_side(tmp_path: Path
     module = tmp_path / "m.py"
     module.write_text("def f(t, p):\n    return (t.c.path == p) & live_generation(t)\n")
     assert path_sites(tmp_path) == [PathSite("m.py", "f", 2, "live")]
+
+
+def parse_faults(crate: dict[str, str]) -> list[str]:
+    """Each way the crate's *files*, by name, let a grammar run outside the worker's loop; their tests are left out."""
+    errors: list[str] = []
+    for name, text in crate.items():
+        shipped = text.partition("#[cfg(test)]\nmod tests")[0]
+        lines = [line.partition("//")[0] for line in shipped.splitlines()]
+        code = "\n".join(lines)
+        if name not in PARSER_FILES and re.search(r"\btree_sitter", code):
+            errors.append(f"{name} names tree_sitter")
+        if name in PARSER_FILES - {"worker.rs"} and re.search(r"\.parse(?:_with_options)?\(", code):
+            errors.append(f"{name} parses by itself, past the worker's bounds")
+        if name in PARSER_FILES:
+            continue
+        for module, braced, single in re.findall(r"\b(chunk|links|imports|worker)::(?:\{([^}]*)\}|(\w+|\*))", code):
+            taken = {item.strip() for item in (braced or single).split(",") if item.strip()}
+            errors += [f"{name} takes {module}::{item}" for item in sorted(taken - PARSER_NAMES)]
+    return errors
+
+
+def test_only_the_worker_parses() -> None:
+    """A grammar runs in the worker's loop alone, and the binding takes nothing of a parser's files but two names."""
+    crate = {path.name: path.read_text() for path in sorted(CRATE.glob("*.rs"))}
+    assert crate.keys() >= PARSER_FILES
+    errors = parse_faults(crate)
+    assert not errors, "\n".join(errors)
+
+
+def test_the_parse_check_sees_each_way_past_the_worker() -> None:
+    planted = {
+        "python.rs": "use crate::chunk::{GRAMMAR_NAMES, spans};\nuse crate::worker::parse;\n// tree_sitter, said\n",
+        "glob.rs": "use tree_sitter::Parser;\n",
+        "links.rs": 'let tree = block.parse(body, None);\n#[cfg(test)]\nmod tests {\n    inline.parse("x", None);\n}\n',
+        "worker.rs": "parser.parse_with_options(read, None, None);\n",
+    }
+    assert parse_faults(planted) == [
+        "python.rs takes chunk::spans",
+        "python.rs takes worker::parse",
+        "glob.rs names tree_sitter",
+        "links.rs parses by itself, past the worker's bounds",
+    ]
 
 
 def test_the_clock_the_deadline_and_the_cadence_have_one_home() -> None:

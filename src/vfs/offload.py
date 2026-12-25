@@ -61,16 +61,19 @@ check or return conversion) runs on, bounded per file system by
 ``tool_places``) and started by :func:`run_in_tool_thread`; and the
 threads each file system's programs are stepped on
 (:class:`ProgramThreads`), as many as it runs programs at once, made at
-its first run and ended at its close.
+its first run and ended at its close; and the threads a grammar pool
+talks to its workers on (``vfs.grammar``), at most four for the length of
+one slice's split.
 
 Across a fork, a child forgets the inherited pools and makes each anew
 on its first hop to it, and resets every live :class:`ToolPlaces` count to
 whole since no parent thread runs in the child. The engine's pool is not covered. A forked child may
 write, and may hop pure-Python work. If its parent ran a parallel
 kernel before the fork, the child's own kernel calls (grep, glob,
-search, rebuild) never return once a batch is large enough to go
-parallel; a call over one item returns. Start workers with ``spawn``
-or ``forkserver`` to avoid that.
+search, and the posting builders of a rebuild) never return once a batch
+is large enough to go parallel; a call over one item returns. A parse is
+no such call, since it runs in a process of its own. Start workers with
+``spawn`` or ``forkserver`` to avoid that.
 """
 
 from __future__ import annotations

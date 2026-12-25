@@ -11,7 +11,6 @@ generated the engine's tables.
 
 from __future__ import annotations
 
-import json
 import os
 import random
 import re
@@ -20,7 +19,7 @@ import sys
 import unicodedata
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Final
 
 import pytest
 
@@ -63,7 +62,10 @@ from vfs.models.lexical import (
     tokenize,
 )
 from vfs.models.postings import MAX_DOC_ID, encode_postings, postings_builder
-from vfs.native import EXPECTED_PROTOCOL, chunk_spans, python_imports, structure_grammars
+from vfs.native import EXPECTED_PROTOCOL, structure_grammars
+
+if TYPE_CHECKING:
+    from vfs.grammar import GrammarPool, ImportRow
 
 # The oracle tokenizer follows the interpreter's Unicode tables; the engine's
 # are generated once. Off the generating interpreter they may differ.
@@ -71,6 +73,79 @@ DRIFTING_INTERPRETER = unicodedata.unidata_version != _native.LEXICAL_UNICODE_VE
 skip_on_drift = pytest.mark.skipif(
     DRIFTING_INTERPRETER,
     reason=f"oracle follows Unicode {unicodedata.unidata_version}; engine tables are {_native.LEXICAL_UNICODE_VERSION}",
+)
+
+
+# Every public name of the extension.
+EXTENSION_NAMES: Final = frozenset(
+    [
+        "ContentMatcher",
+        "DIFF_MAX_CHANGED_BYTES",
+        "DIFF_MAX_EDIT_DISTANCE",
+        "GRAMMAR_HEAP_STATUS",
+        "GRAM_FOLD_LARGEST_ORBIT",
+        "GRAM_MAX_CLASS_MEMBERS",
+        "GRAM_MAX_VARIANT_WIDTH",
+        "GlobProgram",
+        "GlobSet",
+        "LEXICAL_PYTHON_VERSION",
+        "LEXICAL_UNICODE_VERSION",
+        "LexicalBuilder",
+        "PROTOCOL_VERSION",
+        "PostingsBuilder",
+        "SHELL_BUDGETS",
+        "SHELL_BUDGET_STATUS",
+        "SHELL_BUILTINS",
+        "SHELL_CANCELLED_STATUS",
+        "SHELL_DEADLINE_STATUS",
+        "SHELL_ENV_BYTES",
+        "SHELL_GREP_LONG_NAMES",
+        "SHELL_HOST_SET",
+        "SHELL_KEYWORDS",
+        "SHELL_PROGRAMS",
+        "SHELL_UNCOUNTED_OPS",
+        "SIGNATURE_CAP_BITS",
+        "SIGNATURE_FLOOR_BITS",
+        "SIGNATURE_GRAM_BITS",
+        "SIGNATURE_GROUP_GRAMS",
+        "SIGNATURE_HASHES",
+        "SIGNATURE_STEP_BITS",
+        "ShellMachine",
+        "SignatureFilter",
+        "candidate_ids",
+        "centrality_prior",
+        "chunk_words",
+        "cut_imports",
+        "cut_references",
+        "cut_spans",
+        "decode_summary",
+        "distinct_gram_count",
+        "glob_set",
+        "gram_fold",
+        "gram_fold_digest",
+        "gram_fold_entries",
+        "gram_signatures",
+        "grammar_worker",
+        "hash_embedding",
+        "hash_embedding_batch",
+        "lexical_casefolds",
+        "lexical_char_classes",
+        "lexical_score",
+        "line_diff_stats",
+        "line_diff_stats_batch",
+        "overlay_postings",
+        "overlay_words",
+        "select_blocks",
+        "shell_manual",
+        "shell_parse_find",
+        "shell_parse_grep",
+        "shell_parse_options",
+        "shell_version",
+        "signature_tests",
+        "supported_grammars",
+        "tokenize",
+        "vector_topk",
+    ]
 )
 
 
@@ -475,7 +550,7 @@ class TestSeamGate:
         """Guards: a binding surface added without bumping the seam. The version and the surface it names are
         pinned side by side, so a new surface is added to this list in the same change that bumps the version.
         """
-        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 27
+        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 28
         assert callable(_native.hash_embedding) and callable(_native.hash_embedding_batch)
         assert callable(_native.line_diff_stats) and callable(_native.line_diff_stats_batch)
         assert _native.DIFF_MAX_EDIT_DISTANCE == 4_096 and _native.DIFF_MAX_CHANGED_BYTES == 2 * 1024 * 1024
@@ -489,7 +564,9 @@ class TestSeamGate:
         assert callable(_native.gram_signatures) and callable(_native.signature_tests)
         assert callable(_native.SignatureFilter)
         assert callable(_native.chunk_words) and callable(_native.overlay_words)
-        assert callable(_native.overlay_postings) and callable(_native.python_imports)
+        assert callable(_native.overlay_postings) and callable(_native.grammar_worker)
+        assert callable(_native.cut_spans) and _native.GRAMMAR_HEAP_STATUS == 77
+        assert callable(_native.cut_references) and callable(_native.cut_imports)
         assert callable(_native.ContentMatcher("abc", False).gram_plan)
         assert _native.GRAM_MAX_CLASS_MEMBERS == 8 and _native.GRAM_MAX_VARIANT_WIDTH == 64
         postings = _native.PostingsBuilder()
@@ -498,64 +575,50 @@ class TestSeamGate:
         assert callable(builder.finish_under) and callable(builder.vocabulary)
         assert callable(builder.next_df_rows) and callable(builder.next_block_rows)
 
+    def test_the_extension_offers_no_parse(self) -> None:
+        """Guards a function that parses a body in the host. A new name is added here with a yes to one question:
+        does it run no grammar on the text it is given? ``grammar_worker`` alone does, and it refuses a host.
+        """
+        assert {name for name in dir(_native) if not name.startswith("_")} == EXTENSION_NAMES
+
+    def test_the_worker_loop_refuses_a_host(self) -> None:
+        """In a child, since the loop would take the test run's stdin and never return."""
+        code = (
+            "from vfs import _native\n"
+            "try:\n"
+            "    _native.grammar_worker(8 << 20, 256 << 20, 1 << 19)\n"
+            "except RuntimeError as refusal:\n"
+            "    print(refusal)\n"
+        )
+        run = subprocess.run(
+            [sys.executable, "-c", code], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False
+        )
+        assert run.returncode == 0, run.stderr
+        assert "never in one that imported vfs" in run.stdout
+
     def test_builders_come_from_the_engine(self) -> None:
         assert isinstance(postings_builder(), _native.PostingsBuilder)
         assert isinstance(lexical_builder(), _native.LexicalBuilder)
 
 
 class TestChunkSeam:
-    """The structure-aware chunk surface."""
+    """The structure-aware chunk surface, asked of a worker."""
 
     def test_the_engine_serves_the_registry(self) -> None:
         grammars = structure_grammars()
         assert {"python", "c", "rust", "markdown"} <= grammars
 
-    def test_rows_carry_spans_lines_and_the_oversized_flag(self) -> None:
+    def test_rows_carry_spans_lines_and_the_oversized_flag(self, grammars: GrammarPool) -> None:
         body = b"def f(x):\n    return x + 1\n\n\ndef g(y):\n    return y * 2\n"
-        (rows,) = chunk_spans([(body, "python")], chunk_size=32)
-        assert rows is not None and len(rows) >= 2
-        assert rows[0][0] == 0 and rows[-1][1] == len(body)
-        assert rows[0][2] == 1  # 1-indexed lines
-        assert all(not oversized for _s, _e, _ls, _le, oversized in rows)
+        (rows,) = grammars.chunk_spans([(body, "python")], chunk_size=32)
+        assert isinstance(rows, list) and len(rows) >= 2
+        assert rows[0].start == 0 and rows[-1].end == len(body)
+        assert rows[0].line_start == 1  # 1-indexed lines
+        assert all(not row.oversized for row in rows)
 
-    def test_unknown_grammar_rows_are_none(self) -> None:
+    def test_unknown_grammar_rows_are_none(self, grammars: GrammarPool) -> None:
         good = b"x = 1\n" * 400
-        assert chunk_spans([(good, "no_such_grammar"), (good, "python")], chunk_size=64)[0] is None
-
-
-# The nesting depth the Markdown block scanner can save its state for is 254
-# open blocks; each body below opens more, through quotes or list items.
-_DEEP_BODIES: dict[str, str] = {
-    "quotes-300": "> " * 300 + "[l](a.md)\n",
-    "quotes-2000": "> " * 2000 + "[l](a.md)\n",
-    "lists-2000": "- " * 2000 + "[l](a.md)\n",
-}
-_DEEP_CALLS: dict[str, str] = {
-    "markdown_refs": "print(json.dumps([dest for dest, _ in native.markdown_refs([body])[0]]))",
-    "chunk_spans": (
-        "rows = native.chunk_spans([(body, 'markdown')], chunk_size=64)[0]\n"
-        "print(json.dumps([rows[0][0], rows[-1][1], len(body)]))"
-    ),
-}
-
-
-class TestMarkdownNesting:
-    """A body nested past the scanner's cap parses; it never aborts the process."""
-
-    @pytest.mark.parametrize("body_name", sorted(_DEEP_BODIES))
-    @pytest.mark.parametrize("entry", sorted(_DEEP_CALLS))
-    def test_deep_nesting_never_aborts_the_process(self, entry: str, body_name: str) -> None:
-        # An abort kills the interpreter, so the call runs in a child process.
-        body = _DEEP_BODIES[body_name].encode()
-        script = f"import json\nfrom vfs import native\nbody = {body!r}\n{_DEEP_CALLS[entry]}\n"
-        run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
-        assert run.returncode == 0, run.stderr[-400:]
-        answer = json.loads(run.stdout)
-        if entry == "markdown_refs":
-            assert answer == ["a.md"]
-        else:
-            start, end, length = answer
-            assert (start, end) == (0, length)
+        assert grammars.chunk_spans([(good, "no_such_grammar"), (good, "python")], chunk_size=64)[0] is None
 
 
 # Bodies on which the kernel and the ``ast`` reading must agree row for row.
@@ -597,18 +660,6 @@ PARITY_BODIES: dict[str, str] = {
     "no-imports": "x = 1\n",
 }
 
-# Each child builds its body from an expression, since one body exceeds an argument's size.
-_PYTHON_DEEP_BODIES: dict[str, tuple[str, list[str]]] = {
-    "blocks-2000": (
-        "'import first\\n' + ''.join(' ' * i + 'if x:\\n' for i in range(2000)) + ' ' * 2000 + 'import deep\\n'",
-        ["first", "deep"],
-    ),
-    "parens-10000": (
-        "'import first\\nx = ' + '(' * 10000 + '1' + ')' * 10000 + '\\nimport last\\n'",
-        ["first", "last"],
-    ),
-}
-
 
 def _as_rows(content: str) -> list[tuple[list[str], list[str], int, str]]:
     return [(row.modules, row.names, row.level, row.context) for row in oracle_imports(content)]
@@ -617,54 +668,59 @@ def _as_rows(content: str) -> list[tuple[list[str], list[str], int, str]]:
 class TestPythonImports:
     """The Python import statement surface, pinned to the ``ast`` oracle."""
 
-    def test_rows_are_typed_and_aligned_with_their_bodies(self) -> None:
-        rows = python_imports([b"import a\n", b"x = 1\n", b"from . import b\nimport c, d\n"])
+    def test_rows_are_typed_and_aligned_with_their_bodies(self, grammars: GrammarPool) -> None:
+        rows = grammars.python_imports([b"import a\n", b"x = 1\n", b"from . import b\nimport c, d\n"])
         assert rows == [
             [(["a"], [], 0, "import a")],
             [],
             [([""], ["b"], 1, "from . import b"), (["c", "d"], [], 0, "import c, d")],
         ]
-        modules, names, level, context = rows[2][0]
+        third = rows[2]
+        assert isinstance(third, list)
+        modules, names, level, context = third[0]
         assert type(modules) is list and type(names) is list and type(level) is int and type(context) is str
 
-    def test_an_empty_batch_returns_an_empty_list(self) -> None:
-        assert python_imports([]) == []
+    def test_an_empty_batch_returns_an_empty_list(self, grammars: GrammarPool) -> None:
+        assert grammars.python_imports([]) == []
 
     @pytest.mark.parametrize("name", sorted(PARITY_BODIES))
-    def test_the_kernel_matches_the_oracle_on_the_shapes(self, name: str) -> None:
+    def test_the_kernel_matches_the_oracle_on_the_shapes(self, name: str, grammars: GrammarPool) -> None:
         body = PARITY_BODIES[name]
-        assert python_imports([body.encode()]) == [_as_rows(body)]
+        assert grammars.python_imports([body.encode()]) == [_as_rows(body)]
 
-    def test_a_broken_statement_is_skipped_and_nothing_raises(self) -> None:
-        assert python_imports([b"import os\nfrom a import (b, c\nimport sys\n"]) == [[(["os"], [], 0, "import os")]]
+    def test_a_broken_statement_is_skipped_and_nothing_raises(self, grammars: GrammarPool) -> None:
+        assert grammars.python_imports([b"import os\nfrom a import (b, c\nimport sys\n"]) == [
+            [(["os"], [], 0, "import os")]
+        ]
 
     @pytest.mark.slow
-    def test_the_kernel_matches_the_oracle_on_this_repository(self) -> None:
+    def test_the_kernel_matches_the_oracle_on_this_repository(self, grammars: GrammarPool) -> None:
         package = Path(native.__file__).parent
         tests = Path(__file__).parent
         paths = sorted(path for root in (package, tests) for path in root.rglob("*.py") if "fixtures" not in path.parts)
         texts = [path.read_text(encoding="utf-8") for path in paths]
-        engine = python_imports([text.encode() for text in texts])
+        engine = grammars.python_imports([text.encode() for text in texts])
         differences = [
             str(path) for path, text, rows in zip(paths, texts, engine, strict=True) if rows != _as_rows(text)
         ]
         assert differences == []
         assert len(paths) >= 100
-        assert sum(map(len, engine)) >= 1
+        assert sum(len(rows) for rows in engine if isinstance(rows, list)) >= 1
 
 
 class TestPythonIdentifiers:
     """Identifiers come back as written; ``ast`` NFKC-normalises them, as Python's parser does."""
 
-    def test_identifiers_are_returned_unnormalised_where_ast_normalises(self) -> None:
+    def test_identifiers_are_returned_unnormalised_where_ast_normalises(self, grammars: GrammarPool) -> None:
         body = "import \ufb01le\nfrom \ufb01le import \u212bx\n"
-        [rows] = python_imports([body.encode()])
+        [rows] = grammars.python_imports([body.encode()])
+        assert isinstance(rows, list)
         assert [row[0] for row in rows] == [["\ufb01le"], ["\ufb01le"]]
         assert rows != _as_rows(body)
         assert _nfkc_rows(rows) == _as_rows(body)
 
 
-def _nfkc_rows(rows: list[tuple[list[str], list[str], int, str]]) -> list[tuple[list[str], list[str], int, str]]:
+def _nfkc_rows(rows: list[ImportRow]) -> list[tuple[list[str], list[str], int, str]]:
     """The kernel's rows with paths and names NFKC-normalised, as Python's parser reads identifiers."""
     return [
         (
@@ -675,23 +731,6 @@ def _nfkc_rows(rows: list[tuple[list[str], list[str], int, str]]) -> list[tuple[
         )
         for modules, names, level, context in rows
     ]
-
-
-class TestPythonNesting:
-    """A deeply nested Python body parses; it never aborts the process."""
-
-    @pytest.mark.parametrize("body_name", sorted(_PYTHON_DEEP_BODIES))
-    def test_deep_nesting_never_aborts_the_process(self, body_name: str) -> None:
-        # An abort kills the interpreter, so the call runs in a child process.
-        expression, expected = _PYTHON_DEEP_BODIES[body_name]
-        script = (
-            "import json\nfrom vfs import native\n"
-            f"body = ({expression}).encode()\n"
-            "print(json.dumps([row[0][0] for row in native.python_imports([body])[0]]))\n"
-        )
-        run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
-        assert run.returncode == 0, run.stderr[-400:]
-        assert json.loads(run.stdout) == expected
 
 
 # Lexical parity corpora: the fixture corpus, a shared term that spans

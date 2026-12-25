@@ -9,11 +9,13 @@ across a line break — are pinned on the kernel alone.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 
 from tests.ranking.corpora import VFS_NATIVE
 from tests.support.oracles.links import markdown_refs as oracle_refs
-from vfs import native
+from vfs.grammar import Fault
 from vfs.models.links import (
     LINK_EDGE_TYPE,
     MAX_LINK_CONTEXT_LENGTH,
@@ -22,8 +24,12 @@ from vfs.models.links import (
     extract_links,
     link_candidates,
     link_generation,
+    plan_links,
 )
 from vfs.paths import Path
+
+if TYPE_CHECKING:
+    from vfs.grammar import GrammarPool
 
 SAMPLE = """# Title
 
@@ -45,8 +51,8 @@ A [web link](https://example.com/x.md) and [an anchor](#section) are not referen
 """
 
 
-def _dests(content: str) -> list[str]:
-    [refs] = extract_links([content])
+def _dests(content: str, grammars: GrammarPool) -> list[str]:
+    [refs] = extract_links([content], grammars=grammars)
     return [ref.dest for ref in refs]
 
 
@@ -56,13 +62,19 @@ def _dests(content: str) -> list[str]:
 
 
 class TestExtractLinks:
-    def test_the_sample_yields_only_in_mount_shapes_in_document_order(self) -> None:
-        assert _dests(SAMPLE) == ["../specs/138/spec.md", "base.py", "img/flow.png", "../decisions/053.md", "e f.md"]
+    def test_the_sample_yields_only_in_mount_shapes_in_document_order(self, grammars: GrammarPool) -> None:
+        assert _dests(SAMPLE, grammars=grammars) == [
+            "../specs/138/spec.md",
+            "base.py",
+            "img/flow.png",
+            "../decisions/053.md",
+            "e f.md",
+        ]
 
-    def test_the_referring_line_rides_along_folded(self) -> None:
-        [refs] = extract_links(["\n  a   [x](y.md)\t\tb  \n"])
+    def test_the_referring_line_rides_along_folded(self, grammars: GrammarPool) -> None:
+        [refs] = extract_links(["\n  a   [x](y.md)\t\tb  \n"], grammars=grammars)
         assert refs == [LinkRef("y.md", "a [x](y.md) b")]
-        [refs] = extract_links([f"[x](y.md) {'z' * 400}"])
+        [refs] = extract_links([f"[x](y.md) {'z' * 400}"], grammars=grammars)
         assert len(refs[0].context) == MAX_LINK_CONTEXT_LENGTH
 
     def test_fragments_and_queries_come_off_and_urls_are_dropped(self) -> None:
@@ -72,17 +84,22 @@ class TestExtractLinks:
         for url in ("https://x.y/z.md", "mailto:a@b.c", "//cdn/x.md", "#anchor", "", "   "):
             assert clean_dest(url) is None
 
-    def test_code_spans_count_only_when_path_shaped(self) -> None:
+    def test_code_spans_count_only_when_path_shaped(self, grammars: GrammarPool) -> None:
         body = "`base.py` `storage/backends` `not a path` `word` `a.toolongext` `.md` `vfs.storage` `x.md#frag`"
-        assert _dests(body) == ["base.py", "storage/backends", "vfs.storage"]
+        assert _dests(body, grammars=grammars) == ["base.py", "storage/backends", "vfs.storage"]
 
-    def test_a_code_span_across_a_line_break_is_one_span(self) -> None:
+    def test_a_code_span_across_a_line_break_is_one_span(self, grammars: GrammarPool) -> None:
         # A line reader sees two stray backticks; the tree sees one span.
-        assert _dests("`a\nb`\n`c.md`") == ["c.md"]
+        assert _dests("`a\nb`\n`c.md`", grammars=grammars) == ["c.md"]
 
-    def test_batches_align_with_their_bodies(self) -> None:
-        batch = extract_links(["[a](a.md)", "plain prose", "`b.md`", ""])
+    def test_batches_align_with_their_bodies(self, grammars: GrammarPool) -> None:
+        batch = extract_links(["[a](a.md)", "plain prose", "`b.md`", ""], grammars=grammars)
         assert [[ref.dest for ref in refs] for refs in batch] == [["a.md"], [], ["b.md"], []]
+
+    def test_a_parse_that_failed_gives_no_reference(self) -> None:
+        plan = plan_links("[a](a.md)")
+        assert plan.request is not None and plan.refs(Fault("reads")) == []
+        assert plan_links(" \n").request is None
 
     def test_the_generation_names_the_extractor(self) -> None:
         assert link_generation() == "md:2"
@@ -131,12 +148,12 @@ def _line_bound(body: str) -> bool:
 
 
 class TestKernelParity:
-    def test_the_kernel_matches_the_oracle_on_the_golden_corpus(self) -> None:
+    def test_the_kernel_matches_the_oracle_on_the_golden_corpus(self, grammars: GrammarPool) -> None:
         docs = sorted((VFS_NATIVE / "corpus").rglob("*.md"))
         bodies = [doc.read_text(encoding="utf-8") for doc in docs]
         kept = [body for body in bodies if _line_bound(body)]
         assert len(kept) >= 100
-        engine = native.markdown_refs([body.encode() for body in kept])
+        engine = grammars.markdown_refs([body.encode() for body in kept])
         for body, rows in zip(kept, engine, strict=True):
             assert rows == [tuple(ref) for ref in oracle_refs(body)]
 
@@ -150,6 +167,6 @@ class TestKernelParity:
             "a [x](y.md) \x1c b\n",
         ],
     )
-    def test_the_kernel_matches_the_oracle_on_the_shapes(self, body: str) -> None:
-        [rows] = native.markdown_refs([body.encode()])
+    def test_the_kernel_matches_the_oracle_on_the_shapes(self, body: str, grammars: GrammarPool) -> None:
+        [rows] = grammars.markdown_refs([body.encode()])
         assert rows == [tuple(ref) for ref in oracle_refs(body)]

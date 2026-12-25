@@ -175,3 +175,9 @@ jobs:
           uv run pytest tests/shell/test_budgets.py tests/shell/test_host.py
           --tb=short -n 0 --timeout-method=thread
           -k "fuel or budget or memory or stack or deep"
+
+      - name: The grammar workers
+        if: ${{ !cancelled() }}
+        run: >-
+          uv run pytest tests/test_grammar.py tests/storage/database/test_grammar_pass.py
+          --tb=short -n 0 --timeout-method=thread

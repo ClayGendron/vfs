@@ -1,0 +1,93 @@
+diff -ru ../grammar-wt/crates/vfs-core/src/chunk.rs tree/crates/vfs-core/src/chunk.rs
+--- a/crates/vfs-core/src/chunk.rs	2026-12-24 14:57:24.930966990 +0000
++++ b/crates/vfs-core/src/chunk.rs	2026-12-24 17:17:52.184803339 +0000
+@@ -51,6 +51,11 @@
+ // Internal helpers
+ // ---------------------------------------------------------------------------
+ 
++/// SPIKE: one body on a parser that is kept.
++pub fn split_batch_with(parser: &mut Parser, body: &[u8], grammar: &str, chunk_size: usize) -> Option<Vec<SpanRow>> {
++    split_one(parser, body, grammar, chunk_size)
++}
++
+ fn language(name: &str) -> Option<Language> {
+     Some(match name {
+         "bash" => tree_sitter_bash::LANGUAGE.into(),
+@@ -119,7 +124,7 @@
+         return None;
+     }
+     parser.set_language(&language(grammar)?).ok()?;
+-    let tree = parser.parse(body, None)?;
++    let tree = crate::worker::parse(parser, body)?;
+     let merged = merge_spans(&atomic_spans(tree.root_node(), chunk_size), chunk_size);
+ 
+     let newlines: Vec<u32> = memchr::memchr_iter(b'\n', body).map(|i| i as u32).collect();
+diff -ru ../grammar-wt/crates/vfs-core/src/imports.rs tree/crates/vfs-core/src/imports.rs
+--- a/crates/vfs-core/src/imports.rs	2026-12-24 14:57:24.931162913 +0000
++++ b/crates/vfs-core/src/imports.rs	2026-12-24 17:17:52.192720431 +0000
+@@ -87,7 +87,7 @@
+ fn walk(parser: &mut PythonImportParser, body: &[u8]) -> (Vec<PythonImport>, WalkCost) {
+     let mut rows = Vec::new();
+     let mut cost = WalkCost::default();
+-    let Some(tree) = parser.parser.parse(body, None) else {
++    let Some(tree) = crate::worker::parse(&mut parser.parser, body) else {
+         return (rows, cost);
+     };
+     let mut cursor = tree.walk();
+diff -ru ../grammar-wt/crates/vfs-core/src/lib.rs tree/crates/vfs-core/src/lib.rs
+--- a/crates/vfs-core/src/lib.rs	2026-12-24 14:57:24.931365317 +0000
++++ b/crates/vfs-core/src/lib.rs	2026-12-24 17:17:52.193031155 +0000
+@@ -30,6 +30,7 @@
+ mod signals;
+ mod vectors;
+ mod verify;
++pub mod worker;
+ 
+ #[cfg(feature = "python")]
+ mod python;
+diff -ru ../grammar-wt/crates/vfs-core/src/links.rs tree/crates/vfs-core/src/links.rs
+--- a/crates/vfs-core/src/links.rs	2026-12-24 14:57:24.931365317 +0000
++++ b/crates/vfs-core/src/links.rs	2026-12-24 17:17:52.188714490 +0000
+@@ -117,7 +117,7 @@
+ fn walk(parser: &mut RefParser, body: &[u8]) -> (Vec<MarkdownRef>, WalkCost) {
+     let mut refs = Vec::new();
+     let mut cost = WalkCost::default();
+-    let Some(tree) = parser.block.parse(body, None) else {
++    let Some(tree) = crate::worker::parse(&mut parser.block, body) else {
+         return (refs, cost);
+     };
+     let mut lines = LineContexts::new(body);
+@@ -150,7 +150,7 @@
+ /// The inline grammar's tree of one inline node, over its inline ranges.
+ fn parse_inline(inline: &mut Parser, node: Node<'_>, body: &[u8]) -> Option<Tree> {
+     inline.set_included_ranges(&inline_ranges(node)).ok()?;
+-    inline.parse(body, None)
++    crate::worker::parse(inline, body)
+ }
+ 
+ /// An inline node's range minus the range of every named child, in order.
+diff -ru ../grammar-wt/crates/vfs-core/src/python.rs tree/crates/vfs-core/src/python.rs
+--- a/crates/vfs-core/src/python.rs	2026-12-24 14:57:24.931365317 +0000
++++ b/crates/vfs-core/src/python.rs	2026-12-24 17:17:52.197315275 +0000
+@@ -511,6 +511,13 @@
+     })
+ }
+ 
++/// SPIKE: serve parses over stdin and stdout until the host goes.
++#[pyfunction]
++#[pyo3(signature = (stack, heap_cap, reads_cap))]
++fn grammar_worker(py: Python<'_>, stack: usize, heap_cap: usize, reads_cap: usize) {
++    py.detach(|| crate::worker::serve(PROTOCOL_VERSION, stack, heap_cap, reads_cap))
++}
++
+ /// Markdown references per UTF-8 body, parsed in parallel off the GIL:
+ /// `(destination, folded referring line)` rows in document order — link
+ /// destinations as written and path-shaped code spans. The host filters
+@@ -961,6 +968,7 @@
+     m.add_function(wrap_pyfunction!(shell_parse_grep, m)?)?;
+     m.add_function(wrap_pyfunction!(shell_parse_find, m)?)?;
+     m.add_function(wrap_pyfunction!(chunk_spans, m)?)?;
++    m.add_function(wrap_pyfunction!(grammar_worker, m)?)?;
+     m.add_function(wrap_pyfunction!(markdown_refs, m)?)?;
+     m.add_function(wrap_pyfunction!(python_imports, m)?)?;
+     m.add_function(wrap_pyfunction!(tokenize, m)?)?;

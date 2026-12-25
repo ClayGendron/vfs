@@ -1,0 +1,327 @@
+diff -ru a/crates/vfs-core/src/links.rs b/crates/vfs-core/src/links.rs
+--- a/crates/vfs-core/src/links.rs	2026-12-24 18:49:51.966859786 +0000
++++ b/crates/vfs-core/src/links.rs	2026-12-24 18:49:51.997274062 +0000
+@@ -64,9 +64,31 @@
+ 
+ /// References in one body; an unparseable body (a cancelled parse) yields none.
+ pub fn markdown_refs(parser: &mut RefParser, body: &[u8]) -> Vec<MarkdownRef> {
++    let places = walk(parser, body).0;
++    cut(body, &places).expect("sound places").into_iter().map(|(dest, line)| MarkdownRef { dest: dest.to_string(), context: line.to_string() }).collect()
++}
++
++/// SPIKE: where each reference's destination stands in the body, and nothing else.
++pub fn ref_places(parser: &mut RefParser, body: &[u8]) -> Vec<(u32, u32)> {
+     walk(parser, body).0
+ }
+ 
++/// SPIKE, the host's half: each place's text and its folded line, a line folded once; None where a place does not stand.
++pub fn cut<'a>(body: &'a [u8], places: &[(u32, u32)]) -> Option<Vec<(&'a str, std::rc::Rc<str>)>> {
++    let mut lines = LineContexts::new(body);
++    let mut cost = WalkCost::default();
++    let (mut at, mut out) = (0, Vec::with_capacity(places.len()));
++    for &(start, end) in places {
++        let (start, end) = (start as usize, end as usize);
++        if start < at || end <= start || end > body.len() {
++            return None;
++        }
++        out.push((std::str::from_utf8(&body[start..end]).ok()?, lines.context_at(start, &mut cost)));
++        at = end;
++    }
++    Some(out)
++}
++
+ /// Collapse whitespace runs to one space, trim, and cap the character count.
+ ///
+ /// Whitespace is Unicode `White_Space`, as `char::is_whitespace` reads it, so
+@@ -114,20 +136,19 @@
+ /// inline tree is parsed, walked in place of the node's block children,
+ /// and dropped. A failed inline parse skips that node. No step calls
+ /// `Node::parent`, which walks down from the root.
+-fn walk(parser: &mut RefParser, body: &[u8]) -> (Vec<MarkdownRef>, WalkCost) {
++fn walk(parser: &mut RefParser, body: &[u8]) -> (Vec<(u32, u32)>, WalkCost) {
+     let mut refs = Vec::new();
+     let mut cost = WalkCost::default();
+     let Some(tree) = crate::worker::parse(&mut parser.block, body) else {
+         return (refs, cost);
+     };
+-    let mut lines = LineContexts::new(body);
+     let mut cursor = tree.walk();
+     loop {
+         let node = cursor.node();
+-        visit(node, body, &mut lines, &mut refs, &mut cost);
++        visit(node, body, &mut refs, &mut cost);
+         let descended = if matches!(node.kind(), "inline" | "pipe_table_cell") {
+             if let Some(inline) = parse_inline(&mut parser.inline, node, body) {
+-                walk_inline(&inline, body, &mut lines, &mut refs, &mut cost);
++                walk_inline(&inline, body, &mut refs, &mut cost);
+             }
+             false
+         } else {
+@@ -177,7 +198,7 @@
+ }
+ 
+ /// One inline tree's nodes below its root, in document order.
+-fn walk_inline(tree: &Tree, body: &[u8], lines: &mut LineContexts<'_>, refs: &mut Vec<MarkdownRef>, cost: &mut WalkCost) {
++fn walk_inline(tree: &Tree, body: &[u8], refs: &mut Vec<(u32, u32)>, cost: &mut WalkCost) {
+     let mut cursor = tree.walk();
+     if !cursor.goto_first_child() {
+         return;
+@@ -185,7 +206,7 @@
+     // Our own depth: TreeCursor::depth and Node::parent both cost the node's depth.
+     let mut depth = 1usize;
+     loop {
+-        visit(cursor.node(), body, lines, refs, cost);
++        visit(cursor.node(), body, refs, cost);
+         if cursor.goto_first_child() {
+             depth += 1;
+             continue;
+@@ -204,29 +225,34 @@
+ }
+ 
+ /// Record *node* when it is a reference; only reference nodes are decoded.
+-fn visit(node: Node<'_>, body: &[u8], lines: &mut LineContexts<'_>, refs: &mut Vec<MarkdownRef>, cost: &mut WalkCost) {
++fn visit(node: Node<'_>, body: &[u8], refs: &mut Vec<(u32, u32)>, cost: &mut WalkCost) {
+     let kind = node.kind();
+     if kind != "link_destination" && kind != "code_span" {
+         return;
+     }
+     let range = node.byte_range();
+     cost.decoded_bytes += range.len();
+-    let text = String::from_utf8_lossy(&body[range]);
+-    let dest = if kind == "link_destination" {
+-        Some(strip_angles(&text).to_string())
+-    } else {
+-        path_shaped(&text)
+-    };
++    let Ok(text) = std::str::from_utf8(&body[range]) else { return };
++    let dest = if kind == "link_destination" { Some(strip_angles(text)) } else { path_shaped(text) };
+     if let Some(dest) = dest {
+-        refs.push(MarkdownRef { dest, context: lines.context_at(node.start_byte(), cost) });
++        let start = dest.as_ptr() as usize - body.as_ptr() as usize;
++        let behind = refs.last().is_none_or(|last| last.1 as usize <= start);
++        if dest.is_empty() || !behind {
++            SKIPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++            return;
++        }
++        refs.push((start as u32, (start + dest.len()) as u32));
+     }
+ }
+ 
++/// SPIKE: places left out for being empty or out of order.
++pub static SKIPPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++
+ /// A body's newline offsets, found once, and the last line folded.
+ struct LineContexts<'a> {
+     body: &'a [u8],
+     newlines: Vec<usize>,
+-    last: Option<(usize, String)>,
++    last: Option<(usize, std::rc::Rc<str>)>,
+ }
+ 
+ impl<'a> LineContexts<'a> {
+@@ -235,7 +261,7 @@
+     }
+ 
+     /// The folded line holding byte `at`, found by bisection, folded once per line.
+-    fn context_at(&mut self, at: usize, cost: &mut WalkCost) -> String {
++    fn context_at(&mut self, at: usize, cost: &mut WalkCost) -> std::rc::Rc<str> {
+         let index = self.newlines.partition_point(|&newline| newline < at);
+         let start = if index == 0 { 0 } else { self.newlines[index - 1] + 1 };
+         if let Some((cached, folded)) = &self.last
+@@ -246,7 +272,7 @@
+         let end = self.newlines.get(index).copied().unwrap_or(self.body.len());
+         cost.folds += 1;
+         cost.decoded_bytes += end - start;
+-        let folded = fold_line(&String::from_utf8_lossy(&self.body[start..end]));
++        let folded: std::rc::Rc<str> = fold_line(&String::from_utf8_lossy(&self.body[start..end])).into();
+         self.last = Some((start, folded.clone()));
+         folded
+     }
+@@ -263,7 +289,7 @@
+ /// side is stripped as CommonMark reads it. What remains counts as a
+ /// path when it has no whitespace, only path characters, and either a
+ /// `/` or a short file extension.
+-fn path_shaped(span: &str) -> Option<String> {
++fn path_shaped(span: &str) -> Option<&str> {
+     let inner = span.trim_matches('`');
+     let inner = match inner.strip_prefix(' ').and_then(|s| s.strip_suffix(' ')) {
+         Some(stripped) if !stripped.trim().is_empty() => stripped,
+@@ -276,7 +302,7 @@
+     if !(text.contains('/') || has_extension(text)) {
+         return None;
+     }
+-    Some(text.to_string())
++    Some(text)
+ }
+ 
+ fn is_path_char(ch: char) -> bool {
+@@ -387,7 +413,7 @@
+         assert!(refs.is_empty());
+     }
+ 
+-    fn costed(body: &str) -> (Vec<MarkdownRef>, WalkCost) {
++    fn costed(body: &str) -> (Vec<(u32, u32)>, WalkCost) {
+         walk(&mut RefParser::default(), body.as_bytes())
+     }
+ 
+diff -ru a/crates/vfs-core/src/python.rs b/crates/vfs-core/src/python.rs
+--- a/crates/vfs-core/src/python.rs	2026-12-24 18:49:51.966907413 +0000
++++ b/crates/vfs-core/src/python.rs	2026-12-24 18:49:51.999683099 +0000
+@@ -511,6 +511,29 @@
+     })
+ }
+ 
++/// SPIKE: the host's half of a chunk answer; it runs no grammar.
++#[pyfunction]
++fn cut_spans(body: &[u8], answer: &[u8]) -> Option<Vec<(u32, u32, u32, u32)>> {
++    crate::worker::cut_spans(body, &crate::worker::places(answer)?)
++}
++
++/// SPIKE: the host's half of a references answer; one Python string a line, however many references stand on it.
++#[pyfunction]
++fn cut_references<'py>(py: Python<'py>, body: &[u8], answer: &[u8]) -> Option<Vec<(String, Bound<'py, pyo3::types::PyString>)>> {
++    let places = crate::worker::places(answer)?;
++    let mut last: Option<(std::rc::Rc<str>, Bound<'py, pyo3::types::PyString>)> = None;
++    let mut out = Vec::with_capacity(places.len());
++    for (dest, line) in crate::links::cut(body, &places)? {
++        let shared = match &last {
++            Some((held, shared)) if std::rc::Rc::ptr_eq(held, &line) => shared.clone(),
++            _ => pyo3::types::PyString::new(py, &line),
++        };
++        last = Some((line, shared.clone()));
++        out.push((dest.to_string(), shared));
++    }
++    Some(out)
++}
++
+ /// SPIKE: serve parses over stdin and stdout until the host goes.
+ #[pyfunction]
+ #[pyo3(signature = (stack, heap_cap, reads_cap))]
+@@ -969,6 +992,8 @@
+     m.add_function(wrap_pyfunction!(shell_parse_find, m)?)?;
+     m.add_function(wrap_pyfunction!(chunk_spans, m)?)?;
+     m.add_function(wrap_pyfunction!(grammar_worker, m)?)?;
++    m.add_function(wrap_pyfunction!(cut_spans, m)?)?;
++    m.add_function(wrap_pyfunction!(cut_references, m)?)?;
+     m.add_function(wrap_pyfunction!(markdown_refs, m)?)?;
+     m.add_function(wrap_pyfunction!(python_imports, m)?)?;
+     m.add_function(wrap_pyfunction!(tokenize, m)?)?;
+diff -ru a/crates/vfs-core/src/worker.rs b/crates/vfs-core/src/worker.rs
+--- a/crates/vfs-core/src/worker.rs	2026-12-24 18:49:51.967030648 +0000
++++ b/crates/vfs-core/src/worker.rs	2026-12-24 18:49:51.997936065 +0000
+@@ -17,7 +17,7 @@
+ 
+ use crate::chunk::split_batch_with;
+ use crate::imports::{PythonImportParser, python_imports};
+-use crate::links::{RefParser, markdown_refs};
++use crate::links::{RefParser, ref_places};
+ 
+ /// The status a worker ends with when the live heap of the core passes its cap.
+ pub const HEAP_EXIT: i32 = 77;
+@@ -132,6 +132,70 @@
+     out.extend(value.as_bytes());
+ }
+ 
++fn put(out: &mut Vec<u8>, places: &[(u32, u32)]) {
++    for (start, end) in places {
++        out.extend(start.to_le_bytes());
++        out.extend(end.to_le_bytes());
++    }
++}
++
++/// What no chunk need hold: white space, and the byte order mark.
++fn blank(text: &[u8]) -> bool {
++    std::str::from_utf8(text).is_ok_and(|text| text.chars().all(|c| c.is_whitespace() || c == '\u{feff}'))
++}
++
++/// SPIKE, the worker's half: spans that leave text out are widened over it, and empty spans leave.
++fn whole(body: &[u8], mut places: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
++    places.retain(|(start, end)| end > start);
++    if places.is_empty() {
++        return if blank(body) { places } else { vec![(0, body.len() as u32)] };
++    }
++    let last = places.len() - 1;
++    if !blank(&body[..places[0].0 as usize]) {
++        places[0].0 = 0;
++    }
++    if !blank(&body[places[last].1 as usize..]) {
++        places[last].1 = body.len() as u32;
++    }
++    places
++}
++
++/// SPIKE, the host's half: `(start, end, line_start, line_end)` of each span, or None where they do not cut the body.
++pub fn cut_spans(body: &[u8], places: &[(u32, u32)]) -> Option<Vec<(u32, u32, u32, u32)>> {
++    let text = std::str::from_utf8(body).ok()?;
++    let (Some(first), Some(last)) = (places.first(), places.last()) else {
++        return blank(body).then(Vec::new);
++    };
++    if last.1 as usize > body.len() || first.0 > last.1 || !blank(&body[..first.0 as usize]) || !blank(&body[last.1 as usize..]) {
++        return None;
++    }
++    let (mut at, mut line, mut out) = (first.0, 1 + newlines(&body[..first.0 as usize]), Vec::with_capacity(places.len()));
++    for &(start, end) in places {
++        if start != at || end <= start || end > last.1 || !text.is_char_boundary(start as usize) || !text.is_char_boundary(end as usize) {
++            return None;
++        }
++        let held = &body[start as usize..end as usize];
++        let ends = line + newlines(&held[..held.len() - 1]);
++        out.push((start, end, line, ends));
++        line = ends + u32::from(held.ends_with(b"\n"));
++        at = end;
++    }
++    Some(out)
++}
++
++fn newlines(text: &[u8]) -> u32 {
++    memchr::memchr_iter(b'\n', text).count() as u32
++}
++
++/// The pairs of an answer, or None where it is no whole number of them.
++pub fn places(answer: &[u8]) -> Option<Vec<(u32, u32)>> {
++    if !answer.len().is_multiple_of(8) {
++        return None;
++    }
++    let word = |at: &[u8]| u32::from_le_bytes(at.try_into().expect("four bytes"));
++    Some(answer.chunks_exact(8).map(|row| (word(&row[..4]), word(&row[4..]))).collect())
++}
++
+ fn answer(request: &[u8], parser: &mut Parser, refs: &mut Option<RefParser>, imports: &mut Option<PythonImportParser>) -> Vec<u8> {
+     SPENT.with(|spent| spent.set(0));
+     CALLBACKS.with(|calls| calls.set(0));
+@@ -144,19 +208,13 @@
+     match request[0] {
+         b'c' => match split_batch_with(parser, body, grammar, size) {
+             Some(rows) => {
+-                for row in rows {
+-                    for value in [row.start, row.end, row.line_start, row.line_end, u32::from(row.oversized)] {
+-                        out.extend(value.to_le_bytes());
+-                    }
+-                }
++                let places: Vec<(u32, u32)> = rows.iter().map(|row| (row.start, row.end)).collect();
++                put(&mut out, &whole(body, places));
+             }
+             None => out[0] = DECLINED,
+         },
+         b'r' => {
+-            for found in markdown_refs(refs.get_or_insert_default(), body) {
+-                text(&mut out, &found.dest);
+-                text(&mut out, &found.context);
+-            }
++            put(&mut out, &ref_places(refs.get_or_insert_default(), body));
+         }
+         b'i' => {
+             for row in python_imports(imports.get_or_insert_default(), body) {
+@@ -164,7 +222,11 @@
+             }
+         }
+         // The counts of the last body, for the spike's tables.
+-        _ => out.extend(format!("{}", std::process::id()).as_bytes()),
++        _ => {
++            let kept = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
++            let peak = kept.lines().find(|line| line.starts_with("VmHWM")).unwrap_or("").to_string();
++            out.extend(format!("{peak} skipped {}", crate::links::SKIPPED.load(Relaxed)).as_bytes());
++        }
+     }
+     let cap = READS_CAP.load(Relaxed);
+     if cap > 0 && SPENT.with(Cell::get) > cap {

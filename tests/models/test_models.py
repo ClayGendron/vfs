@@ -6,7 +6,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 from types import UnionType
-from typing import Union, get_args, get_origin
+from typing import TYPE_CHECKING, Union, get_args, get_origin
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -39,6 +39,9 @@ from vfs.models import (
 )
 from vfs.models.version import line_count
 from vfs.paths import Path
+
+if TYPE_CHECKING:
+    from vfs.grammar import GrammarPool
 
 # ---------------------------------------------------------------------------
 # model_fields_set — the repo-wide explicitness contract
@@ -689,8 +692,8 @@ class TestVersion:
 
 
 class TestChunk:
-    def test_small_content_yields_single_whole_chunk(self) -> None:
-        chunks = Chunk.split(file=Path("/docs/a.md"), content="hello\nworld", ext="md")
+    def test_small_content_yields_single_whole_chunk(self, grammars: GrammarPool) -> None:
+        chunks = Chunk.split(file=Path("/docs/a.md"), content="hello\nworld", ext="md", grammars=grammars)
         assert len(chunks) == 1
         (c,) = chunks
         assert c.file == "/docs/a.md"
@@ -699,16 +702,18 @@ class TestChunk:
         assert (c.line_start, c.line_end) == (1, 2)
         assert c.content_hash == hashlib.sha256(b"hello\nworld").hexdigest()
 
-    def test_sub_gram_content_produces_no_chunks(self) -> None:
-        assert Chunk.split(file=Path("/a.md"), content="hi", ext="md") == []
+    def test_sub_gram_content_produces_no_chunks(self, grammars: GrammarPool) -> None:
+        assert Chunk.split(file=Path("/a.md"), content="hi", ext="md", grammars=grammars) == []
 
-    def test_indexes_enumerate_the_split_in_order(self) -> None:
-        chunks = Chunk.split(file=Path("/big.txt"), content="x" * 5000, ext="txt")  # one line, three slices
+    def test_indexes_enumerate_the_split_in_order(self, grammars: GrammarPool) -> None:
+        chunks = Chunk.split(
+            file=Path("/big.txt"), content="x" * 5000, ext="txt", grammars=grammars
+        )  # one line, three slices
         assert [c.chunk_index for c in chunks] == [0, 1, 2]
         assert all((c.line_start, c.line_end) == (1, 1) for c in chunks)
         assert sum(len(c.content) for c in chunks) == 5000
 
-    def test_split_batch_matches_per_file_splits_across_routes(self) -> None:
+    def test_split_batch_matches_per_file_splits_across_routes(self, grammars: GrammarPool) -> None:
         notebook = json.dumps(
             {"cells": [{"cell_type": "code", "source": "value = 42\n"}], "metadata": {}, "nbformat": 4},
         )
@@ -729,11 +734,13 @@ class TestChunk:
                 "ipynb",
             ),
         ]
-        batch = Chunk.split_batch(files)
-        assert batch == [Chunk.split(file=file, content=content, ext=ext) for file, content, ext in files]
+        batch = Chunk.split_batch(files, grammars=grammars)
+        assert batch == [
+            Chunk.split(file=file, content=content, ext=ext, grammars=grammars) for file, content, ext in files
+        ]
         assert batch[3] == []
 
-    def test_notebooks_split_by_cell_source(self) -> None:
+    def test_notebooks_split_by_cell_source(self, grammars: GrammarPool) -> None:
         notebook = json.dumps(
             {
                 "cells": [
@@ -744,7 +751,7 @@ class TestChunk:
                 "nbformat": 4,
             },
         )
-        chunks = Chunk.split(file=Path("/nb.ipynb"), content=notebook, ext="ipynb")
+        chunks = Chunk.split(file=Path("/nb.ipynb"), content=notebook, ext="ipynb", grammars=grammars)
         assert chunks
         joined = "\n".join(c.content for c in chunks)
         assert "print('hello')" in joined

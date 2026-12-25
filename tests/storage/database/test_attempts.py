@@ -28,6 +28,7 @@ from tests.support.cancelled_callers import (
 from vfs.storage.backends.database.attempts import (
     CANCELLED_ATTEMPT,
     AttemptSession,
+    ended_with_the_caller,
     refuse_statements_of_marked_attempts,
     run_out_of_reach,
     run_to_its_end,
@@ -320,6 +321,74 @@ class TestACancelledCaller:
 # ---------------------------------------------------------------------------
 # Refusing a marked attempt
 # ---------------------------------------------------------------------------
+
+
+class TestWorkThatCanBeToldToStop:
+    """``ended_with_the_caller``: an attempt that waits on a thread ends that wait as its caller is cancelled."""
+
+    async def test_a_cancellation_ends_the_wait_of_the_attempt(self) -> None:
+        """Guards a caller held until a worker's own deadline: here nothing else would let the attempt go."""
+        waiting, let_go = asyncio.Event(), asyncio.Event()
+
+        async def attempt() -> None:
+            with ended_with_the_caller(let_go.set):
+                waiting.set()
+                await let_go.wait()
+
+        caller = asyncio.ensure_future(run_out_of_reach(attempt))
+        await waiting.wait()
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        assert let_go.is_set()
+
+    async def test_a_block_entered_after_the_cancellation_is_told_at_once(self) -> None:
+        told: list[str] = []
+        attempt = Waiting()
+
+        def enter() -> None:
+            with ended_with_the_caller(lambda: told.append("ended")):
+                told.append("inside")
+
+        attempt._then = enter
+        await cancelled_while_it_waits(attempt)
+        assert told == ["ended", "inside"]
+
+    async def test_a_block_that_was_left_is_told_nothing(self) -> None:
+        told: list[str] = []
+        attempt = Waiting()
+
+        async def leaves_then_waits() -> None:
+            with ended_with_the_caller(lambda: told.append("ended")):
+                pass
+            await attempt()
+
+        caller = asyncio.ensure_future(run_out_of_reach(leaves_then_waits))
+        await attempt.started.wait()
+        caller.cancel()
+        await turns_of_the_loop()
+        attempt.let_go()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        assert told == []
+
+    async def test_outside_an_attempt_the_cancellation_enters_the_block(self) -> None:
+        told: list[str] = []
+        waiting = asyncio.Event()
+
+        async def alone() -> None:
+            with ended_with_the_caller(lambda: told.append("ended")):
+                told.append("inside")
+            with ended_with_the_caller(lambda: told.append("ended")):
+                waiting.set()
+                await asyncio.Event().wait()
+
+        caller = asyncio.ensure_future(alone())
+        await waiting.wait()
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        assert told == ["inside"]
 
 
 class TestAnAttemptNobodyCancelled:

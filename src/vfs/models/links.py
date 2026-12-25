@@ -1,10 +1,11 @@
 """The markdown reference extractor — link text to candidate in-mount paths.
 
-:func:`extract_links` hands a batch of document bodies to the engine's
-markdown kernel, which walks the tree-sitter-markdown block and inline
-trees and returns every destination it holds — inline links, images,
+:func:`extract_links` hands a batch of document bodies to a pool of
+grammar workers, which walk the tree-sitter-markdown block and inline
+trees and answer with every destination they hold — inline links, images,
 reference definitions, and code spans shaped like a path — with the
-line that holds it. This module then keeps the in-mount-shaped ones (a
+line that holds it. :func:`plan_links` is one body's half of that, for a
+caller that parses other things in the same call. This module then keeps the in-mount-shaped ones (a
 URL, a protocol-relative ``//`` and an anchor-only destination are not
 references; fragments and queries come off) and :func:`link_candidates`
 turns one reference into the in-mount paths it may denote, in
@@ -13,7 +14,7 @@ the ``links`` edges; nothing here touches a session.
 
 Example::
 
-    >>> [refs] = extract_links(["See [the spec](../specs/138/spec.md) and `base.py`."])
+    >>> [refs] = extract_links(["See [the spec](../specs/138/spec.md) and `base.py`."], grammars=pool)
     >>> [ref.dest for ref in refs]
     ['../specs/138/spec.md', 'base.py']
     >>> link_candidates(Path("/context/research/memo.md"), "../specs/138/spec.md")
@@ -23,13 +24,15 @@ Example::
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
-from vfs import native
+from vfs.grammar import reference_request
 from vfs.paths import Path
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    from vfs.grammar import GrammarPool, ReferenceRow, Request
 
 # The extractor version stamped beside the body hash on every entry; a bump
 # re-extracts every document once, the chunker's generation law.
@@ -64,27 +67,47 @@ def link_generation() -> str:
     return f"md:{LINK_GENERATION}"
 
 
+def plain_link_generation() -> str:
+    """The stamp of a file whose references were not read, since the host could start no worker to parse for them."""
+    return f"{link_generation()}:plain"
+
+
 # ---------------------------------------------------------------------------
 # Extraction
 # ---------------------------------------------------------------------------
 
 
-def extract_links(bodies: Sequence[str]) -> list[list[LinkRef]]:
-    """Every in-mount-shaped reference per body, in document order.
+class ReferencePlan(NamedTuple):
+    """What one body asks of the pool for its references; ``request`` is ``None`` for a body that can hold none."""
 
-    The engine parses the batch in parallel; per body the rows are
-    filtered to in-mount shapes and their fragments and queries dropped.
+    request: Request[list[ReferenceRow]] | None
+
+    def refs(self, answer: Any) -> list[LinkRef]:
+        """Return the in-mount-shaped references of *answer*, none where it holds no rows.
+
+        A parse that failed gives no reference: a list that ends where the
+        fault fell would look complete.
+        """
+        rows = answer if isinstance(answer, list) else []
+        cleaned = ((clean_dest(raw), context) for raw, context in rows)
+        return [LinkRef(dest, context) for dest, context in cleaned if dest is not None]
+
+
+def plan_links(body: str) -> ReferencePlan:
+    """Plan the extraction of one Markdown body's references."""
+    return ReferencePlan(reference_request(body.encode()) if body.strip() else None)
+
+
+def extract_links(bodies: Sequence[str], *, grammars: GrammarPool) -> list[list[LinkRef]]:
+    """Return every in-mount-shaped reference of each body, in document order.
+
+    The bodies are parsed beside each other by the workers of *grammars*;
+    each body's rows are filtered to in-mount shapes and their fragments and
+    queries dropped. A body whose parse failed gives no reference.
     """
-    parsed = native.markdown_refs([body.encode() for body in bodies])
-    batch: list[list[LinkRef]] = []
-    for rows in parsed:
-        refs: list[LinkRef] = []
-        for raw, context in rows:
-            dest = clean_dest(raw)
-            if dest is not None:
-                refs.append(LinkRef(dest, context))
-        batch.append(refs)
-    return batch
+    plans = [plan_links(body) for body in bodies]
+    answers = iter(grammars.ask([plan.request for plan in plans if plan.request is not None]))
+    return [plan.refs(None if plan.request is None else next(answers)) for plan in plans]
 
 
 def clean_dest(raw: str) -> str | None:
