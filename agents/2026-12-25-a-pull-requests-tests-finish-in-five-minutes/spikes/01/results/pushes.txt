@@ -1,0 +1,6 @@
+pushes Counter({'pull_request': 209, 'push': 18}) job-minutes 62785
+2026-12-10 2026-12-20 | push to last job s: n 88 median 2075 p90 2476 max 3391 | longest queue wait s: n 88 median 3 p90 22 max 860 | job-minutes: n 88 median 247 p90 284 max 451
+2026-12-20 2026-12-25 | push to last job s: n 95 median 3054 p90 4105 max 8676 | longest queue wait s: n 95 median 73 p90 1766 max 2549 | job-minutes: n 95 median 336 p90 366 max 613
+2026-12-21 2026-12-25 | push to last job s: n 95 median 3054 p90 4105 max 8676 | longest queue wait s: n 95 median 73 p90 1766 max 2549 | job-minutes: n 95 median 336 p90 366 max 613
+pull-request Tests runs 211 overtaken 99 job-minutes after 14680
+seconds at each count of running jobs while five or more wait: [(40, 8643), (39, 2006), (36, 1402), (38, 1013), (37, 896)]

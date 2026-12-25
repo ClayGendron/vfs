@@ -1,0 +1,11 @@
+worker-seconds 4517, longest test 46.9 s
+one machine: 2 workers 2258 s; 4 workers 1129 s; 8 workers 565 s; 16 workers 282 s; 32 workers 141 s; 64 workers 71 s;
+  1 jobs: 2 workers each  2258 s (lightest 2258); 4 workers  1129 s
+  2 jobs: 2 workers each  1129 s (lightest 1129); 4 workers   565 s
+  4 jobs: 2 workers each   565 s (lightest 565); 4 workers   282 s
+  6 jobs: 2 workers each   376 s (lightest 376); 4 workers   188 s
+  8 jobs: 2 workers each   282 s (lightest 282); 4 workers   141 s
+ 10 jobs: 2 workers each   226 s (lightest 226); 4 workers   113 s
+ 12 jobs: 2 workers each   188 s (lightest 188); 4 workers    94 s
+ 16 jobs: 2 workers each   141 s (lightest 141); 4 workers    71 s
+ 20 jobs: 2 workers each   115 s (lightest 113); 4 workers    58 s

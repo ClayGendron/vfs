@@ -1,0 +1,24 @@
+worker born       import   wall     4.0 s  processor     4.4 s
+worker collection collect  wall    59.1 s  processor    52.6 s
+worker end        end      wall     0.0 s  processor  1085.0 s
+worker born       import   wall     4.3 s  processor     4.7 s
+worker collection collect  wall    60.8 s  processor    57.0 s
+worker end        end      wall     0.0 s  processor   921.0 s
+worker born       import   wall     4.2 s  processor     4.7 s
+worker collection collect  wall    60.8 s  processor    58.2 s
+worker end        end      wall     0.0 s  processor  1113.7 s
+worker born       import   wall     3.2 s  processor     3.5 s
+worker collection collect  wall    61.9 s  processor    56.8 s
+worker end        end      wall     0.0 s  processor  1065.9 s
+tests 17327  wall in tests 4517 s  processor in tests 4206 s
+  setup     wall     449 s (10%)  processor     426 s
+  call      wall    4009 s (89%)  processor    3733 s
+  teardown  wall      58 s (1%)  processor      47 s
+  top 0.1% (17 tests): 12% of the time
+  top 1.0% (173 tests): 37% of the time
+  top 5.0% (866 tests): 61% of the time
+  top 10.0% (1733 tests): 70% of the time
+  top 25.0% (4332 tests): 86% of the time
+  top 50.0% (8664 tests): 98% of the time
+  median test 61 ms, longest 46.9 s
+  waited (wall over processor, by test) 373 s

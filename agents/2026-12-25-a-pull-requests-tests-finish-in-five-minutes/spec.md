@@ -1,0 +1,150 @@
+# A pull request's tests finish in five minutes
+
+A draft, written on 2026-12-25. It is not reviewed, and nothing is built. It was checked against `dev` at `0b0dbfda`. It serves no roadmap story; it changes how the project is checked and not what vfs does. It rests on [study 01](studies/01-the-suite-is-an-hour-of-processor-work-run-by-two-workers-on-one-machine.md), whose figures it cites by section. Its times are predictions, since no workflow has been run.
+
+## The outcome wanted
+
+- A push to a pull request that changes no Rust has every check answered within five minutes at the median. The time runs from the creation of the workflow runs to the end of the last check, with no wait in the queue.
+- A push that changes Rust is answered within about six minutes at the median.
+- Lint, format and types answer in about half a minute.
+- The 100% coverage gate holds as it does today, over the whole suite.
+- Each supported Python and Postgres version is still tested before a release, and on every push to `dev`.
+- It is seen in the run history: `spikes/01/run_history.py` and `pushes.py` print the median and the 90th percentile.
+
+## Builds on
+
+- The workflows as they stand on `dev`: `test.yml`, `test-dialects.yml`, `lint.yml` and `docs-site.yml`.
+- The rule that a run on `dev` is stopped by a newer push there, and that a red `dev` is fixed by a follow-up pull request ([how we work](../../documentation/maintainers/how-we-work.md)).
+- `tests/support/shared_builds.py`, which shares one heavy world between the workers of one machine.
+- It waits for no other work.
+
+## Terms
+
+- **Shard:** one job that runs a planned part of the suite.
+- **Leg:** the suite on one Python version, or the engine tests on one Postgres version.
+- **The extension:** the compiled Rust library, `src/vfs/_native.abi3.so`. One build serves every Python version on a platform.
+- **Worker-second:** one second of one pytest worker.
+
+## What the code does today
+
+- Five Python legs each run the whole suite on one runner (`.github/workflows/test.yml:52`). The slowest leg sets the time: 50 minutes at the median from push to last job (study 01, section 1).
+- `-n auto` starts two workers on a runner of four virtual cores (`pyproject.toml:173`; study 01, section 2).
+- Six Postgres legs each run one process, `-n 0` (`.github/workflows/test-dialects.yml`).
+- 14 jobs each build the extension from nothing, 3.5 minutes on Linux, 5 on macOS and 11 on Windows.
+- A newer push to a pull request does not stop the older run (`.github/workflows/test.yml:24`). That cost 23% of all job-minutes in two weeks.
+
+## The problem
+
+The suite is about 4,200 seconds of processor work. Two workers need over half an hour for it, whatever order it runs in. A pull request is pushed 15 times a day, and each push waits for the slowest of 15 jobs. The answer to a one-line fix comes most of an hour later, and the first red answer comes 28 minutes after the push at the median.
+
+One machine cannot fix this at no cost. Four workers in theory need 19 minutes. The work has to be spread over machines, and the account runs at most 40 jobs at once. Five Python legs of 14 shards are 70 jobs. So the plan has to say which legs a pull request runs.
+
+## Decisions
+
+The work lands in three stages. Each is one pull request, is useful alone, and is measured before the next begins.
+
+### Stage 1: stop the waste
+
+1. **A newer push to a pull request cancels the older run.** The concurrency group of a pull request becomes the workflow and the pull request's number. Reason: 99 of 211 runs were overtaken. Precedent: CPython, Django, ruff, polars and Home Assistant do so. It departs from the comment in `test.yml` that no pull-request run is cancelled, and that comment is rewritten.
+2. **One job for each platform makes the extension, and every other job takes it.** The new reusable workflow is `.github/workflows/extension.yml`. It restores the library from the cache by its key, builds it on a miss, and passes it on as an artifact. Reason: the build is the same 14 times.
+3. **The key names every input.** It holds the platform, the compiler's version, the build profile, and the hash of `crates/**`, `Cargo.toml`, `Cargo.lock` and `pyproject.toml`. There is no fallback key. Reason: a stale library would pass tests for code that is not there.
+4. **A miss builds over cargo's cache.** The registry and the target folder are kept by the hash of `Cargo.lock`, and are saved on `dev` alone. Reason: a cache made on `dev` serves each pull request, and one made on a pull request serves none but itself. Precedent: ruff and uv save theirs from `main` alone.
+5. **CI builds the extension with link-time optimisation off and 16 code units.** The two values are environment variables of the workflow, and `Cargo.toml` keeps the released profile. Reason: one changed line of the core costs 8 s and not 134 s, and 2,323 tests took the same time on both builds. The push to `dev` builds the released profile and runs the suite on it, so the shipped form is still tested.
+6. **The shell crate's own tests use LTO off and one code unit.** Reason: with 16 units a test overflows its stack, and with one the build and tests take 136 s against 388 s.
+7. **`scripts/install_built.sh` installs without a build.** It runs `uv sync --no-install-project`, puts the library in `src/vfs/`, and puts the package's metadata and path file in the environment from the artifact. It then imports `vfs` and checks the version, and fails if either is wrong.
+8. **The suite runs one worker for each virtual core.** CI passes `-n logical`. `pyproject.toml` keeps `-n auto`, since a laptop is used for other work. The change is kept only if three runs of each show a shorter `Tests` step.
+9. **The Postgres legs run four workers.** `-n 4` replaces `-n 0`. It is kept only if six runs in a row are green. A test that reads server-wide state and fails beside another is put in one `xdist_group`, and is not skipped.
+10. **One quick job holds lint, format and types.** Reason: all three passed in a checkout with no extension at all, in 3.5 s together, since the type checker reads `src/vfs/_native.pyi`. The five Python legs stop repeating lint and format. The document tests under `tests/lint` import `vfs`, so their job takes the artifact.
+
+### Stage 2: split what a pull request runs
+
+11. **A pull request runs the suite on Python 3.13 alone, in 14 shards, with coverage.** The other four versions run on the push to `dev`. Reason: 67 of 95 red runs in two weeks were red on 3.13. The other 28 would be seen after the merge, and stage 3 brings most of them back.
+12. **A pull request runs Postgres 15, 19 and 19 on psycopg, in three, three and two shards.** Versions 16, 17 and 18 run on the push to `dev`. Reason: the oldest and the newest server see 31 of 38 red runs, and the second driver two more.
+13. **The split is planned from recorded durations.** `tests/durations.json` names each unit and its seconds. A unit is a file. A file that holds over a twentieth of the suite is split by class, and a class by function. The largest unit goes first, each to the emptiest shard. A unit the file does not name takes the median. Precedent: Home Assistant plans its groups with a script.
+14. **`scripts/shards.py` owns the plan.** `plan <count> <index>` prints the pytest arguments of one shard. `record <reports>` writes the durations file. `check` collects the suite and fails when a test is in no shard or in two.
+15. **Tests that read one shared world stay in one shard.** Each carries the new marker `shared_world("<name>")`, and the tests of one name are one unit, across files. There are two such worlds today: the plan store and the scope worlds. Reason: each shard would build the world again, and the plan store alone takes 47 s.
+16. **Coverage is joined, and the gate runs once.** Each shard uploads its data file with `--cov-fail-under=0`. The job `coverage` runs `coverage combine` and then the 100% gate, and uploads the report. It fails when a shard's file is missing. Reason: two joined halves covered every line of the joint run.
+17. **One last job answers for the matrix.** `checks` needs every other job and fails unless each one passed or was skipped by its path rule. Reason: a required check then has one name that a new shard does not change.
+18. **The jobs of the shell crate and the two other platforms run on a pull request only when their inputs change.** The inputs are `crates/**`, the Cargo files, `src/vfs/shell/**`, `src/vfs/grammar.py`, their tests and the workflows. They always run on `dev`.
+19. **The push to `dev` runs everything, in shards too.** It has the five Python versions, the five Postgres versions and psycopg. Python 3.13 takes 12 shards, each other version 3, and each Postgres leg one job. With the nine other jobs that is 39 at once, under the limit of 40. It is not held to five minutes.
+
+### Stage 3: make the tests cheaper, and take a leg back
+
+20. **Three files seed their worlds in batches:** `tests/shell/test_programs.py`, `tests/shell/test_host.py` and `tests/mcp/test_reply.py`. Reason: the trial patches passed and saved 8% of the suite.
+21. **A seeded SQLite world is built once and copied.** `tests/support/seeded_worlds.py` builds a closed file through `build_once`, and each test copies it. Reason: a copied world costs 48 ms, and single writes 584 ms.
+22. **The two tests that wait 20 s on a lock lower that lock's timeout.** They still assert the same answer. Reason: they do 0.3 s of work each.
+23. **Python 3.14 joins the pull request in 12 shards, and 3.13 drops to 12.** Reason: 3.13 and 3.14 see 87 of 95 red runs.
+
+## Cost
+
+| | Push to last check | Jobs at once | Job-minutes a push | Money |
+|---|---|---|---|---|
+| Today | 50 min | 15 | 340 | none |
+| Stage 1 | about 30 min | 17 | about 230 | none |
+| Stage 2 | 4.6 min median, 5.6 at the 90th percentile | 29 | about 95 | none |
+| Stage 3 | 4.3 min median, 5.3 at the 90th percentile | 39 | about 125 | none |
+
+- **The month.** At 490 pushes a month, one in twelve of them to `dev`, stage 2 is about 52,000 job-minutes against 125,000.
+- **The queue.** Two pushes at once share 40 slots. In stage 2 the second waits up to about four minutes for some of its shards, and in stage 3 for nearly all of them.
+- **The cache.** One library is 19 MB compressed and one Linux target folder about 350 MB, against a free limit of 10 GB.
+- **The risk in stage 2** is the Postgres shards. If four workers do no more than one, the legs need 15 shards and not 8, and a pull request takes 36 slots.
+
+## Left as it is
+
+- `scripts/ci.sh` runs the whole gate on one machine. The local gate keeps its meaning, and does not build in the CI profile.
+- `sys.monitoring` stays the coverage core. Its cost is within the noise.
+- No test is chosen by what a change touches. The coverage gate needs the whole suite, and no tool follows a change through the Rust library or through SQL.
+- No test is dropped and no test's assertion changes.
+
+## Tests
+
+- `tests/test_shards.py::test_every_test_is_in_one_shard` collects the suite and compares the union of the shards with it, for counts of 1, 8 and 14.
+- `tests/test_shards.py::test_a_file_with_no_recorded_time_is_still_run` plans over a unit the durations file does not name.
+- `tests/test_shards.py::test_the_tests_of_one_shared_world_are_in_one_shard` plans over two files that carry one world's name.
+- `tests/test_shards.py::test_no_shard_is_much_fuller_than_the_mean` holds the fullest of 14 shards to 1.2 times the mean of the recorded seconds. It reads the file and no clock.
+- `tests/test_shards.py::test_the_workflow_names_as_many_shards_as_it_plans` reads `test.yml` and compares its matrix with the count it passes.
+- `tests/test_shards.py::test_the_extension_key_names_every_input` reads `extension.yml` and checks each path of decision 3.
+- `tests/test_seeded_worlds.py::test_two_copies_do_not_share_a_write` writes in one copy and reads the other.
+- Each stage's pull request states the median and the longest of its own runs, read with `run_history.py`.
+
+## Scope
+
+In: `.github/workflows/test.yml`, `test-dialects.yml`, `lint.yml`, the new `extension.yml`, `scripts/shards.py`, `scripts/install_built.sh`, the markers of `pyproject.toml`, `tests/durations.json`, `tests/test_shards.py`, `tests/support/seeded_worlds.py`, and the test files of decisions 20 and 22.
+
+Out:
+
+- Compiling the tables' statements once, which would take about 100 ms from the first use of each file system. It changes `src/` and helps applications too, so it is work of its own.
+- Larger or third-party runners. See the choices below.
+- `publish.yml` and the release's wheels.
+
+## What the docs must say
+
+- `AGENTS.md`, "Tooling": which legs a pull request runs and which run on `dev`, and that the workflows take about five minutes and not twenty.
+- `context/standards/testing.md`, "Engine legs are reentrant": the number of workers and the versions of a pull request.
+- [How we work](../../documentation/maintainers/how-we-work.md): a red leg on `dev` that a pull request did not run is fixed before the next merge.
+
+## Earlier decisions this reverses
+
+- A run on a pull request is never cancelled (`.github/workflows/test.yml:24`).
+- Every Python version runs on every pull request (`AGENTS.md`, "Tooling").
+- Every supported Postgres version runs on every pull request (`AGENTS.md`, "Tooling").
+
+## Not checked
+
+- No workflow was run. Every time in Cost is arithmetic over measured parts.
+- The gain of four workers on a hosted runner was not measured, for the suite or for Postgres.
+- The sizes and times of the Windows and macOS caches were not measured.
+- The unit that holds the plan store's tests was not timed as a unit. In the recording its build is the longest single test, at 47 s.
+
+## Choices to confirm
+
+1. **Which Python legs a pull request runs.** Options: 3.13 alone, 3.13 and 3.14, or all five. Taken: 3.13 alone in stage 2, and 3.14 back in stage 3. All five would need 70 jobs, and two waves of the 40-job limit, about 8 to 9 minutes. The price is that about 28 red runs in two weeks move to `dev`.
+2. **Which Postgres legs a pull request runs.** Options: 19 alone, 15 and 19 with psycopg, or all six. Taken: 15, 19 and psycopg. 19 alone would miss 15 of 38 red runs.
+3. **Whether `dev` may be red for a few minutes after a merge.** AGENTS.md holds `dev` green. Taken: yes, with the fix as the next merge. The strict reading keeps every leg on the pull request, and then five minutes is not reached at no cost.
+4. **Whether to require a check before a merge.** Nothing is required today. Taken: require `checks` alone on `dev`, once stage 2 has run for a week. It is a setting of the repository and is changed by its owner.
+5. **Whether to spend money.** Options: none; an organization on the Team plan with 60 jobs at once; or 64-core runners there. Taken: none. A 64-core machine for each of five Python legs is about $3.24 a push and $1,600 a month, and gives about the same time as the shards. It would buy choices 1 and 3 back.
+6. **Whether a slow tail is acceptable.** The 90th percentile of stage 2 is 5.6 minutes. Taken: yes. More shards would shorten it, and leave less room for a second push.
+
+## One line
+
+Build the extension once, split one Python leg over 14 machines and join its coverage, and run the other versions on `dev`, so that a pull request is answered in about five minutes at no cost.

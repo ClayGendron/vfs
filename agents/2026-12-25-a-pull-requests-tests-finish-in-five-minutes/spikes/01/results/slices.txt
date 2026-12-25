@@ -1,0 +1,10 @@
+== base 1731 passed, 2 skipped, 22 warnings in 194.84s (0:03:14)
+tests 1733  wall in tests 510 s  processor in tests 484 s
+== replay 2 failed, 1729 passed, 2 skipped, 22 warnings in 190.35s (0:03:10)
+tests 1733  wall in tests 484 s  processor in tests 458 s
+== covsys 1731 passed, 2 skipped, 22 warnings in 225.88s (0:03:45)
+tests 1733  wall in tests 552 s  processor in tests 523 s
+== covct 1731 passed, 2 skipped, 22 warnings in 313.90s (0:05:13)
+tests 1733  wall in tests 829 s  processor in tests 797 s
+== base2 1731 passed, 2 skipped, 22 warnings in 213.94s (0:03:33)
+tests 1733  wall in tests 555 s  processor in tests 525 s
