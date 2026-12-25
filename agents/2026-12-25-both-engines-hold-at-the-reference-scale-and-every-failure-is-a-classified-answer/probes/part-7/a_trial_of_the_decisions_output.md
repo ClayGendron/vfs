@@ -1,8 +1,8 @@
 # A trial of the decisions of part 7, on a scratch copy of `0b0dbfda`
 
-`probes/part-6/the_amended_trial.patch` was applied to a copy of `src/` first, and `a_trial_of_the_decisions.patch` of this directory after it. The patch is evidence and not code to land: it has few docstrings, no new tests and long lines. The four probes of this directory were then run on the copy, each with its output beside it.
+`probes/part-6/the_amended_trial.patch` was applied to a copy of `src/` first, and `a_trial_of_the_decisions.patch` of this directory after it. The patch is evidence and not code to land: it has few docstrings, no new tests and long lines. It was amended on 2026-12-25, after the first review, with the check of a mount's root. The five probes of this directory were then run on the copy, each with its output beside it.
 
-Fifteen existing tests were run against the copy, one node at a time with `-n 0` and `PYTHONPATH` set to the copy.
+Fifteen existing tests were run against the amended copy with `-n 0` and `PYTHONPATH` set to the copy.
 
 | Test | Result |
 |---|---|

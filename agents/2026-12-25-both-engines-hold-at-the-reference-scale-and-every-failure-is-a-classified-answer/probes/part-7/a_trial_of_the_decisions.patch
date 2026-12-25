@@ -1,6 +1,6 @@
 diff -ru a/src/vfs/base.py b/src/vfs/base.py
---- a/src/vfs/base.py	2026-12-25 04:26:56.650687390 +0000
-+++ b/src/vfs/base.py	2026-12-25 04:26:56.787549067 +0000
+--- a/src/vfs/base.py
++++ b/src/vfs/base.py
 @@ -148,6 +148,9 @@
  )
  from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
@@ -217,8 +217,8 @@ diff -ru a/src/vfs/base.py b/src/vfs/base.py
          return _Dispatches[A](
              reports,
 diff -ru a/src/vfs/call_log.py b/src/vfs/call_log.py
---- a/src/vfs/call_log.py	2026-12-25 04:26:56.526144757 +0000
-+++ b/src/vfs/call_log.py	2026-12-25 04:26:56.665582078 +0000
+--- a/src/vfs/call_log.py
++++ b/src/vfs/call_log.py
 @@ -1234,6 +1234,8 @@
          return _encode_tool_value(item, limit, state, depth=0)
      if name == "storage":
@@ -238,8 +238,8 @@ diff -ru a/src/vfs/call_log.py b/src/vfs/call_log.py
          if name in defaults:
              default = defaults[name]
 diff -ru a/src/vfs/cursor.py b/src/vfs/cursor.py
---- a/src/vfs/cursor.py	2026-12-25 04:26:56.525929160 +0000
-+++ b/src/vfs/cursor.py	2026-12-25 04:26:56.794535405 +0000
+--- a/src/vfs/cursor.py
++++ b/src/vfs/cursor.py
 @@ -23,10 +23,11 @@
  from __future__ import annotations
  
@@ -276,8 +276,8 @@ diff -ru a/src/vfs/cursor.py b/src/vfs/cursor.py
          if len(errors) != len(page.errors):
              page = page.model_copy(update={"errors": errors})
 diff -ru a/src/vfs/deadline.py b/src/vfs/deadline.py
---- a/src/vfs/deadline.py	2026-12-25 04:26:56.526290781 +0000
-+++ b/src/vfs/deadline.py	2026-12-25 04:26:56.665720693 +0000
+--- a/src/vfs/deadline.py
++++ b/src/vfs/deadline.py
 @@ -83,6 +83,7 @@
  _READ_BUDGET: Final[ContextVar[ReadBudget | None]] = ContextVar("vfs_read_budget", default=None)
  _STORED_PATH_BUDGET: Final[ContextVar[int | None]] = ContextVar("vfs_stored_path_budget", default=None)
@@ -309,8 +309,8 @@ diff -ru a/src/vfs/deadline.py b/src/vfs/deadline.py
  def exec_depth() -> Generator[int]:
      """Increment the active ``exec`` nesting depth by one for the duration of this block."""
 diff -ru a/src/vfs/listing.py b/src/vfs/listing.py
---- a/src/vfs/listing.py	2026-12-25 04:26:56.650817558 +0000
-+++ b/src/vfs/listing.py	2026-12-25 04:26:56.787678306 +0000
+--- a/src/vfs/listing.py
++++ b/src/vfs/listing.py
 @@ -19,6 +19,7 @@
  import heapq
  from collections import Counter
@@ -363,17 +363,28 @@ diff -ru a/src/vfs/listing.py b/src/vfs/listing.py
          **kwargs: Any,
      ) -> A:
          """Call ``op`` on the storage of ``mount``, and return its result with the kernel's own paths.
-@@ -311,7 +319,8 @@
+@@ -311,7 +319,19 @@
          to ``/trash/...``), so a shadowed live row under ``/trash/...`` on the root storage can
          never collide with a genuine deleted row.
          """
 -        raw = await ask(mount, op, answer, authority=authority, **kwargs)
 +        call = partial(ask, mount, op, answer, authority=authority, **kwargs)
-+        raw = await (self.late.bounded(call, mount, op, answer) if timed else call())
++        if timed:
++            stat = partial(ask, mount, "stat", Rows[EntryRow], path=ROOT, authority=Authority.system())
++            raw = await self.late.bounded(
++                call,
++                mount,
++                op,
++                answer,
++                of_root=op == "stat" and kwargs.get("path") == ROOT,
++                root=stat if "stat" in mount.declared_caps else None,
++            )
++        else:
++            raw = await call()
          found = self._without_hidden_local(raw, mount).with_mount(mount.path)
          return self._past_roads(found, mount, authority) if op in _PATH_READS and not found.success else found
  
-@@ -383,6 +392,8 @@
+@@ -383,6 +403,8 @@
          authority: Authority | None = None,
          bare: bool = False,
          turns: asyncio.Semaphore | None = None,
@@ -382,7 +393,7 @@ diff -ru a/src/vfs/listing.py b/src/vfs/listing.py
      ) -> Rows[EntryRow]:
          """Answer ``ls``, ``stat`` or ``tree`` for one path or one batch that ``mount`` holds.
  
-@@ -398,7 +409,7 @@
+@@ -398,7 +420,7 @@
          """
          if op == "tree":
              assert path is not None
@@ -391,7 +402,7 @@ diff -ru a/src/vfs/listing.py b/src/vfs/listing.py
          turns = asyncio.Semaphore(MOUNTED_ROOTS_AT_ONCE) if turns is None else turns
          held = self.held.get(mount.path, {})
          trash_held = self.trash_held.get(mount.path, {})
-@@ -414,7 +425,9 @@
+@@ -414,7 +436,9 @@
          )
          target: dict[str, Any] = {"path": path} if path is not None else {"paths": paths}
          if op == "stat" or not special:
@@ -402,7 +413,7 @@ diff -ru a/src/vfs/listing.py b/src/vfs/listing.py
              roads = [held.get(rel) or trash_held.get(rel) or rel.with_mount(mount.path) for rel in targets if rel in special]
              return _with_roads(answer, roads, mount.path, len(set(targets)) == 1) if roads else answer
          if path is not None:
-@@ -490,6 +503,7 @@
+@@ -490,6 +514,7 @@
          columns: frozenset[str] | None,
          authority: Authority | None,
          bare: bool = False,
@@ -410,7 +421,7 @@ diff -ru a/src/vfs/listing.py b/src/vfs/listing.py
      ) -> Rows[EntryRow]:
          """List the subtree at ``rel`` of ``mount`` (live or trash), and of every deeper mount within ``max_depth``.
  
-@@ -523,18 +537,39 @@
+@@ -523,18 +548,37 @@
          tree_args: dict[str, Any] = {"columns": columns, "authority": authority}
          slots = asyncio.Semaphore(MOUNTED_ROOTS_AT_ONCE)
          headless = trash or bare
@@ -437,8 +448,6 @@ diff -ru a/src/vfs/listing.py b/src/vfs/listing.py
 +                slots, ask, deeper, "tree", path=child_root, max_depth=left, timed=timed, **tree_args
 +            )
 +            trees[deeper.path] = found
-+            if timed and ran_over(found) and "stat" in deeper.caps:
-+                await root()
 +            return Rows[EntryRow]()
 +
          calls: list[Coroutine[Any, Any, Rows[EntryRow]]] = [
@@ -459,7 +468,7 @@ diff -ru a/src/vfs/listing.py b/src/vfs/listing.py
          if not own.success:
              there = anchor in self.above or anchor == ROOT or (not trash and anchor in self.home_roads(authority))
              kept = _recovered(own) if there else None
-@@ -542,7 +577,8 @@
+@@ -542,7 +586,8 @@
                  return own if trash else self._uncovered(own, mount)
              own = kept
          answers = {mount.path: own}
@@ -469,7 +478,7 @@ diff -ru a/src/vfs/listing.py b/src/vfs/listing.py
              kept = _recovered(answer) if deeper.path in self.above and not answer.success else None
              fallback = Path(face_trash_path_of(deeper.path)) if trash else None
              answers[deeper.path] = _at_mount(answer, deeper, fallback=fallback) if kept is None else kept
-@@ -827,9 +863,9 @@
+@@ -827,9 +872,9 @@
              update={"rows": tuple(head.get(row.path, row) for row in page.rows), "errors": errors}
          )
  
@@ -481,7 +490,7 @@ diff -ru a/src/vfs/listing.py b/src/vfs/listing.py
  
      async def _headed(
          self, ask: AskStorage, found: Rows[EntryRow], columns: frozenset[str] | None, authority: Authority | None
-@@ -841,6 +877,10 @@
+@@ -841,6 +886,10 @@
          rows = tuple(head.get(row.path, row) for row in found.rows)
          return found.model_copy(update={"rows": rows, "errors": [*heads.errors, *found.errors]})
  
@@ -492,7 +501,7 @@ diff -ru a/src/vfs/listing.py b/src/vfs/listing.py
      def probed(self, roots: tuple[Path, ...]) -> tuple[dict[Path, tuple[Mount, list[Path]]], list[ResultError]]:
          """Group the roots a caller named by the :term:`mount` that holds each, for the probe of a search.
  
-@@ -876,6 +916,8 @@
+@@ -876,6 +925,8 @@
          kind: str | None,
          columns: frozenset[str] | None,
          authority: Authority | None,
@@ -501,7 +510,7 @@ diff -ru a/src/vfs/listing.py b/src/vfs/listing.py
      ) -> tuple[list[Coroutine[Any, Any, Rows[EntryRow]]], list[ResultError]]:
          """Build one probe for each :term:`mount` that holds roots the caller named.
  
-@@ -885,7 +927,7 @@
+@@ -885,7 +936,7 @@
          """
          grouped, unverifiable = self.probed(roots)
          coros: list[Coroutine[Any, Any, Rows[EntryRow]]] = [
@@ -510,7 +519,7 @@ diff -ru a/src/vfs/listing.py b/src/vfs/listing.py
          ]
          return coros, unverifiable
  
-@@ -898,6 +940,7 @@
+@@ -898,6 +949,7 @@
          kind: str | None,
          columns: frozenset[str] | None,
          authority: Authority | None,
@@ -518,7 +527,7 @@ diff -ru a/src/vfs/listing.py b/src/vfs/listing.py
      ) -> Rows[EntryRow]:
          """Check the roots that one :term:`mount` holds, with one ``stat`` of all of them.
  
-@@ -911,7 +954,7 @@
+@@ -911,7 +963,7 @@
          starts. If the hop does not finish, only the rows it judged are returned, with one warning.
          """
          probe = list(dict.fromkeys(rels))
@@ -527,7 +536,7 @@ diff -ru a/src/vfs/listing.py b/src/vfs/listing.py
          kept: list[EntryRow] = []
          records: list[ResultError] = []
          if gates is not None:
-@@ -953,7 +996,10 @@
+@@ -953,7 +1005,10 @@
              self._in_turn(slots, ask, mount, "stat", path=ROOT, columns=columns, authority=authority)
              for mount in asked
          )
@@ -540,15 +549,17 @@ diff -ru a/src/vfs/listing.py b/src/vfs/listing.py
          records: list[ResultError] = []
          for mount in mounts:
 diff -ru a/src/vfs/mounts.py b/src/vfs/mounts.py
---- a/src/vfs/mounts.py	2026-12-25 04:26:56.534596883 +0000
-+++ b/src/vfs/mounts.py	2026-12-25 04:26:56.674679637 +0000
-@@ -18,10 +18,13 @@
+--- a/src/vfs/mounts.py
++++ b/src/vfs/mounts.py
+@@ -18,10 +18,15 @@
  
  from __future__ import annotations
  
 +import asyncio
++import contextvars
 +import math
  from dataclasses import dataclass, field
++from functools import partial
  from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol, TypedDict
  
  from vfs.authority import EVERYONE_NAME, Authority
@@ -556,7 +567,7 @@ diff -ru a/src/vfs/mounts.py b/src/vfs/mounts.py
  from vfs.exceptions import MountError
  from vfs.models import Change, EntryRow
  from vfs.ops import FRONT_METHODS, GRANT_OPS, GRANT_WRITE_OPS, READ_OPS, RUNGS
-@@ -83,6 +86,9 @@
+@@ -83,6 +88,9 @@
  # ---------------------------------------------------------------------------
  
  
@@ -566,7 +577,7 @@ diff -ru a/src/vfs/mounts.py b/src/vfs/mounts.py
  class MountPayload(TypedDict):
      """The JSON form of a :class:`Mount`, which is what :meth:`Mount.to_payload` returns.
  
-@@ -102,6 +108,7 @@
+@@ -102,6 +110,7 @@
      permissions: PermissionsPayload | None
      no_overlay: bool
      owned: bool
@@ -574,7 +585,7 @@ diff -ru a/src/vfs/mounts.py b/src/vfs/mounts.py
  
  
  @dataclass(frozen=True, slots=True)
-@@ -136,6 +143,7 @@
+@@ -136,6 +145,7 @@
      deny_ops: frozenset[str] = frozenset()
      no_overlay: bool = False
      owned: bool = True
@@ -582,7 +593,7 @@ diff -ru a/src/vfs/mounts.py b/src/vfs/mounts.py
      declared_caps: frozenset[str] = frozenset()
      caps: frozenset[str] = field(init=False)
  
-@@ -158,6 +166,7 @@
+@@ -158,6 +168,7 @@
              permissions=None if self.permissions is None else self.permissions.to_payload(),
              no_overlay=self.no_overlay,
              owned=self.owned,
@@ -590,11 +601,12 @@ diff -ru a/src/vfs/mounts.py b/src/vfs/mounts.py
          )
  
  
-@@ -314,6 +323,116 @@
+@@ -314,6 +325,175 @@
          raise ValueError(msg)
  
  
-+_LINE_RESERVE: Final = 1.0
++LINE_RESERVE: Final = 1.0
++CHECK_WAIT: Final = 1.0
 +
 +TIMEOUT_KEY: Final = "timeout_ms"
 +
@@ -603,35 +615,54 @@ diff -ru a/src/vfs/mounts.py b/src/vfs/mounts.py
 +    """Return ``timeout`` in seconds, or raise ``ValueError`` when it is not a finite number above zero."""
 +    if timeout is None:
 +        return None
-+    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or not math.isfinite(timeout) or timeout <= 0:
++    try:
++        seconds = math.nan if isinstance(timeout, bool) or not isinstance(timeout, int | float) else float(timeout)
++    except OverflowError:
++        seconds = math.inf
++    if not math.isfinite(seconds) or seconds <= 0:
 +        msg = f"timeout must be a number of seconds above zero, or None for no limit, got {timeout!r}"
 +        raise ValueError(msg)
-+    return float(timeout)
++    return seconds
 +
 +
 +@dataclass(slots=True)
 +class _LateMark:
 +    storage: StorageBackend
-+    timeout: float
 +    until: Deadline
 +
 +
 +@dataclass(slots=True)
 +class LateCalls:
-+    """The timed calls that ran over, until each has ended, and the mounts that are not asked meanwhile."""
++    """The timed calls that ran over, until each has ended, the checks out, and the mounts that are not asked meanwhile."""
 +
 +    tasks: set[asyncio.Task[Any]] = field(default_factory=set)
++    checks: dict[Path, asyncio.Task[None]] = field(default_factory=dict)
 +    marks: dict[Path, _LateMark] = field(default_factory=dict)
 +
-+    async def bounded(self, call: Callable[[], Coroutine[Any, Any, A]], mount: Mount, op: Op, answer: type[A]) -> A:
++    async def bounded(
++        self,
++        call: Callable[[], Coroutine[Any, Any, A]],
++        mount: Mount,
++        op: Op,
++        answer: type[A],
++        *,
++        of_root: bool,
++        root: Callable[[], Coroutine[Any, Any, Outcome]] | None,
++    ) -> A:
 +        timeout = mount.timeout
 +        if timeout is None:
 +            return await call()
-+        if (left := self._standing(mount)) is not None:
-+            return refused(op, _not_asked_error(timeout, left), answer=answer)
 +        line = current_line_deadline()
 +        spare = math.inf if line is None or line.at is None else line.remaining()
-+        within = min(timeout, max(spare - _LINE_RESERVE, spare / 2))
++        share = min(timeout, max(spare - LINE_RESERVE, spare / 2))
++        within = share
++        mark = self._standing(mount)
++        if mark is not None and root is not None and mark.until.expired():
++            until = Deadline.after(share)
++            await asyncio.wait((self._check(mount, timeout, root),), timeout=min(share, CHECK_WAIT))
++            within, mark = until.remaining(), self._standing(mount)
++        if mark is not None:
++            return refused(op, _not_asked_error(timeout, mark.until), answer=answer)
 +        task = asyncio.create_task(call())
 +        try:
 +            done, _ = await asyncio.wait((task,), timeout=within)
@@ -645,30 +676,69 @@ diff -ru a/src/vfs/mounts.py b/src/vfs/mounts.py
 +            return task.result()
 +        task.cancel()
 +        self._keep(task)
-+        whole = within == timeout
-+        if whole and op != "tree":
-+            self.marks[mount.path] = _LateMark(mount.storage, timeout, Deadline.after(timeout))
-+        return refused(op, _late_error(op, timeout, within), answer=answer)
++        if of_root and within == timeout:
++            self._mark(mount, timeout)
++        elif root is not None and ((mark := self._standing(mount)) is None or mark.until.expired()):
++            self._check(mount, timeout, root)
++        return refused(op, _late_error(op, timeout, share), answer=answer)
 +
 +    def forget(self, path: Path) -> None:
 +        self.marks.pop(path, None)
++        if (check := self.checks.pop(path, None)) is not None:
++            check.cancel()
 +
 +    async def drain(self, within: float) -> None:
++        checks = tuple(self.checks.values())
++        for check in checks:
++            check.cancel()
++        if checks:
++            await asyncio.wait(checks)  # a cancelled check ends at once and files its late stat in `tasks`
 +        if self.tasks:
 +            await asyncio.wait(tuple(self.tasks), timeout=within)
 +
-+    def _standing(self, mount: Mount) -> Deadline | None:
++    def _check(
++        self, mount: Mount, timeout: float, root: Callable[[], Coroutine[Any, Any, Outcome]]
++    ) -> asyncio.Task[None]:
++        """Return the check of ``mount`` that is out, or start one in a context of its own."""
++        running = self.checks.get(mount.path)
++        if running is not None and not running.done():
++            return running
++        if (mark := self._standing(mount)) is not None:
++            mark.until = Deadline.after(timeout)
++        check = asyncio.create_task(self._checked(mount, timeout, root), context=contextvars.Context())
++        self.checks[mount.path] = check
++        check.add_done_callback(partial(self._checked_off, mount.path))
++        return check
++
++    async def _checked(self, mount: Mount, timeout: float, root: Callable[[], Coroutine[Any, Any, Outcome]]) -> None:
++        task = asyncio.create_task(root())
++        try:
++            done, _ = await asyncio.wait((task,), timeout=timeout)
++        except asyncio.CancelledError:
++            task.cancel()
++            self._keep(task)
++            raise
++        if done:
++            task.cancelled() or task.exception()
++            self._clear(mount)
++            return
++        task.cancel()
++        self._keep(task)
++        self._mark(mount, timeout)
++
++    def _checked_off(self, path: Path, check: asyncio.Task[None]) -> None:
++        if self.checks.get(path) is check:
++            del self.checks[path]
++
++    def _mark(self, mount: Mount, timeout: float) -> None:
++        self.marks[mount.path] = _LateMark(mount.storage, Deadline.after(timeout))
++
++    def _standing(self, mount: Mount) -> _LateMark | None:
 +        mark = self.marks.get(mount.path)
-+        if mark is None or mark.storage is not mount.storage:
-+            return None
-+        if not mark.until.expired():
-+            return mark.until
-+        mark.until = Deadline.after(mark.timeout)
-+        return None
++        return mark if mark is not None and mark.storage is mount.storage else None
 +
 +    def _clear(self, mount: Mount) -> None:
-+        mark = self.marks.get(mount.path)
-+        if mark is not None and mark.storage is mount.storage:
++        if self._standing(mount) is not None:
 +            del self.marks[mount.path]
 +
 +    def _keep(self, task: asyncio.Task[Any]) -> None:
@@ -708,8 +778,8 @@ diff -ru a/src/vfs/mounts.py b/src/vfs/mounts.py
  class Removals:
      """The mounts whose ``remove_mount`` is still deleting their directory, and a count of removals by path.
 diff -ru a/src/vfs/programs/limits.py b/src/vfs/programs/limits.py
---- a/src/vfs/programs/limits.py	2026-12-25 04:26:56.535016822 +0000
-+++ b/src/vfs/programs/limits.py	2026-12-25 04:26:56.675137711 +0000
+--- a/src/vfs/programs/limits.py
++++ b/src/vfs/programs/limits.py
 @@ -40,7 +40,7 @@
  
  from wasiverse import Errno, NotDownloaded
@@ -730,8 +800,8 @@ diff -ru a/src/vfs/programs/limits.py b/src/vfs/programs/limits.py
      try:
          await asyncio.wait({task, meter.stopped}, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
 diff -ru a/src/vfs/shell/host.py b/src/vfs/shell/host.py
---- a/src/vfs/shell/host.py	2026-12-25 04:26:56.542970283 +0000
-+++ b/src/vfs/shell/host.py	2026-12-25 04:26:56.676590157 +0000
+--- a/src/vfs/shell/host.py
++++ b/src/vfs/shell/host.py
 @@ -55,7 +55,7 @@
  
  from vfs import decisions
@@ -761,8 +831,8 @@ diff -ru a/src/vfs/shell/host.py b/src/vfs/shell/host.py
              (
                  str(row.path).rsplit("/", 1)[-1],
 diff -ru a/src/vfs/sync.py b/src/vfs/sync.py
---- a/src/vfs/sync.py	2026-12-25 04:26:56.560070611 +0000
-+++ b/src/vfs/sync.py	2026-12-25 04:26:56.697809330 +0000
+--- a/src/vfs/sync.py
++++ b/src/vfs/sync.py
 @@ -31,6 +31,7 @@
  import warnings
  from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar

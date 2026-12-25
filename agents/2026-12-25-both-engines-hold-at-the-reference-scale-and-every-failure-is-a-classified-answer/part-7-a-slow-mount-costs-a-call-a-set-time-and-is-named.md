@@ -1,16 +1,17 @@
 # A slow mount costs a call a set time and is named
 
-A draft, written on 2026-12-25 against `dev` at `0b0dbfda`. It is not reviewed, and nothing is built. It is part 7 of [the plan](plan.md), which cuts the second half of spec 9 of [the ten specs that stand before 0.1.0](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md). It serves story H6 of [the roadmap](../../context/standards/roadmap.md), criteria 1 and 5. It is converted from landings 2 to 4 of [a call that reaches several mounts bounds each mount](../2026-11-18-a-call-that-reaches-several-mounts-bounds-each-mount/spec.md) (the source). It rests on part 6, which cuts and bounds the calls that this part times, and on the first landing of the source, which is built.
+A draft, written on 2026-12-25 against `dev` at `0b0dbfda`. It was reviewed once on 2026-12-25 and amended: every finding of [the review](reviews/part-7-spec-review.md) is answered in the text. Nothing is built. It is part 7 of [the plan](plan.md), which cuts the second half of spec 9 of [the ten specs that stand before 0.1.0](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md). It serves story H6 of [the roadmap](../../context/standards/roadmap.md), criteria 1 and 5. It is converted from landings 2 to 4 of [a call that reaches several mounts bounds each mount](../2026-11-18-a-call-that-reaches-several-mounts-bounds-each-mount/spec.md) (the source). It rests on part 6, which cuts and bounds the calls that this part times, and on the first landing of the source, which is built.
 
-Claims carry a label. EXECUTED means a probe ran. READ means the code was read at `0b0dbfda`. INFERRED means neither. The probes are [what each verb says of a stuck mount](probes/part-7/what_each_verb_says_of_a_stuck_mount_output.md) (the verbs probe), [what a line says of a stuck mount](probes/part-7/what_a_line_says_of_a_stuck_mount_output.md) (the line probe), [what a timeout costs and leaves](probes/part-7/what_a_timeout_costs_and_leaves_output.md) (the engines probe) and [what a close waits for](probes/part-7/what_a_close_waits_for_output.md) (the close probe). All four ran on [a trial of the decisions](probes/part-7/a_trial_of_the_decisions_output.md) (the trial), whose [patch](probes/part-7/a_trial_of_the_decisions.patch) goes on top of [the amended trial of part 6](probes/part-6/the_amended_trial.patch).
+Claims carry a label. EXECUTED means a probe ran. READ means the code was read at `0b0dbfda`. INFERRED means neither. The probes are [what each verb says of a stuck mount](probes/part-7/what_each_verb_says_of_a_stuck_mount_output.md) (the verbs probe), [what a line says of a stuck mount](probes/part-7/what_a_line_says_of_a_stuck_mount_output.md) (the line probe), [what a timeout costs and leaves](probes/part-7/what_a_timeout_costs_and_leaves_output.md) (the engines probe), [what a close waits for](probes/part-7/what_a_close_waits_for_output.md) (the close probe) and [what the first review found](probes/part-7/what_the_first_review_found_output.md) (the review probe). All five ran on [a trial of the decisions](probes/part-7/a_trial_of_the_decisions_output.md) (the trial), amended after the review, whose [patch](probes/part-7/a_trial_of_the_decisions.patch) goes on top of [the amended trial of part 6](probes/part-6/the_amended_trial.patch).
 
 ## The outcome wanted
 
 - **One dead mount no longer holds a listing or a search.** The call waits a set time for each mount, returns what the others gave, and names the late one.
-- **The next call does not wait again.** For the length of the timeout, a mount that ran over is answered for at once.
-- **A shell line says it too.** A line whose deadline is shorter than the timeout still gets the rows of the live mounts.
+- **Soon no call waits.** At most two timeouts after the first call over a dead mount, that mount is answered for at once. An `ls` or an unpaged `tree` learns it in one timeout. From then on one call in every two timeouts waits a second to learn whether the mount is well.
+- **A live mount is never hidden for being asked something long.** Only a one-row question that goes unanswered hides a mount from other callers.
+- **A shell line says it too.** A line whose deadline is shorter than the timeout still gets the rows of the live mounts for its first search or listing.
 - **A write is never cut by time.** Neither is a read of one mount.
-- **A call over healthy mounts sends the statements it sent before**, with a limit or without one.
+- **A call whose mounts answer in time sends the statements it sent before**, with a limit or without one.
 
 ```text
 /fast answers, /dead never does          before                 after
@@ -32,14 +33,16 @@ ls("/dead"), write("/dead/x")            waits                  waits
   - decision 14: "The gate of part 7 holds for a `tree` with no `limit`." On a page with a `limit`, from a storage that pages itself, the mount's own page call is the timed call;
   - decision 15: `Cursor.served`, and the cursor's sets `passed` and `failed`.
 - **Part 2, specified and not built, and not waited for.** It makes the default of `retryable` follow the kind. This part passes `retryable=True` in both of its errors, which is right before part 2 and after it.
+- **Part 5, specified and not built, and not waited for.** Its [decision 5](part-5-a-call-cancelled-closed-or-carried-across-a-fork-leaves-nothing-half-done.md#5-a-wait-in-a-queue-ends-at-the-cancellation) ends a cancelled wait for a connection of a SQLite file at once. Until it is built such a late call stays until a connection is free.
 
 ## Terms
 
 - **Timed call**: a call on the storage of a mount that the kernel waits for no longer than the mount's timeout.
 - **Late call**: a timed call whose timeout passed before it answered.
 - **Addressed storage**: the storage that a call names, or the only one it reaches. Without its answer the call has nothing to return.
-- **Mark**: the kernel's note that a mount ran over. While it stands, timed calls on that mount are not sent.
-- **Probe of a mark**: the one timed call in each timeout that is sent all the same, to learn whether the mount answers again.
+- **Check**: one `stat` of a mount's root that the kernel sends for itself, in a task that belongs to no caller.
+- **Mark**: the kernel's note that a mount's root was not answered within the whole timeout. While it stands, timed calls on that mount are not sent.
+- **Due**: a mark is due when its timeout has passed since it was set. The next timed call then starts a check.
 - **Gate**: the rule that a mount's `tree` is asked only after its root has answered.
 
 ## What the code does today
@@ -96,13 +99,13 @@ Decided 2026-12-25 by the plan and by part 6, decision 14. For each mount beneat
 - **A mount that declares `tree` and not `stat` has no gate**, and its `tree` is timed. Both databases declare both.
 - **A closed gate is the failure of that mount's `tree`.** The answer of the `stat` takes its place, so decision 9 of part 6 treats the mount as a failed region, and the mount is reported once.
 
-The cursor says which way holds: `Cursor.reaches(mount, *, trash) -> Literal["nothing", "page", "rest"]`. It is `nothing` when the key is past the mount, `page` when there is a `limit` and `pages_itself(mount)`, and `rest` otherwise. The kernel hands it to `MountListing.listed` and `tree` as `reach`, a callable, because `listing.py` and `cursor.py` stand on one rung of the layer ladder and neither imports the other. With no cursor `reach` is `None` and means `rest`. `_glob_dispatches` asks it too: a paged `glob` does not time a mount it will not ask. Without that rule, an empty answer that no storage gave would clear a mark.
+The cursor says which way holds: `Cursor.reaches(mount, *, trash) -> Literal["nothing", "page", "rest"]`. It is `nothing` when the key is past the mount, `page` when there is a `limit` and `pages_itself(mount)`, and `rest` otherwise. The kernel hands it to `MountListing.listed` and `tree` as `reach`, a callable, because `listing.py` and `cursor.py` stand on one rung of the layer ladder and neither imports the other. With no cursor `reach` is `None` and means `rest`. `_glob_dispatches` asks it too: a paged `glob` does not time a mount it will not ask. Without that rule, an empty answer that no storage gave would clear a mark, and a mark that is due would start a check for a mount the page does not need.
 
 A gate lets one case through. A root that answers and a `tree` that then never does holds the call, as today. A time limit there would be a limit on the size of a mount. The storage's own failure, a dropped connection for example, ends it.
 
 ### 3. The timer stands in `MountListing.called`, around the storage call alone.
 
-`called` gains `timed: bool = False`, by name only, so it never reaches a storage. `listed`, `root_probes` and `_root_probe` hand it on, `globbed` passes it through, and `_in_turn` of part 6 passes `timed=True` unless it is told otherwise. When it is true the call goes through `LateCalls.bounded` (decision 6).
+`called` gains `timed: bool = False`, by name only, so it never reaches a storage. It also hands `LateCalls.bounded` the callable that makes the check of decision 7, since `LateCalls` knows no storage call. `listed`, `root_probes` and `_root_probe` hand it on, `globbed` passes it through, and `_in_turn` of part 6 passes `timed=True` unless it is told otherwise. When it is true the call goes through `LateCalls.bounded` (decision 6).
 
 The wait begins when the slot of part 6 is held and the storage is asked. It covers the storage's queue for a connection, its statements and the skips of a paged listing. It does not cover the planning before it or the judging of rows after it. Those have budgets of their own, which this part leaves alone (decision 8 of the source).
 
@@ -118,9 +121,9 @@ The wait begins when the slot of part 6 is held and the storage is asked. It cov
 | `Mount` | `timeout: float \| None = MOUNT_TIMEOUT`, after `declared_caps` | What is in force |
 | `MountPayload` | `timeout: float \| None`, after `owned` | The same, in seconds |
 
-- `MOUNT_TIMEOUT: Final = 3 * WALL_TIME_BUDGET` stands in `mounts.py`, which is 30.0. Three budgets leave a storage that stops its own work at 10 seconds the time to say so. Its shorter answer, with its rows, is better than none. The constant is not exported.
+- `MOUNT_TIMEOUT: Final = 3 * WALL_TIME_BUDGET` stands in `mounts.py`, which is 30.0. Three budgets leave a storage that stops its own work at 10 seconds the time to say so. Its shorter answer, with its rows, is better than none. A host may set less. A search that then honestly takes longer loses that mount's rows and names it, and by decision 7 it hides the mount from nobody. The constant is not exported.
 - **The word is a literal and not a new type.** `None` must mean "no limit", so it cannot also mean "not given". `if_vid: Vid | Literal["absent"] | None` is the precedent (`src/vfs/base.py:2349`), and the naming page asks that a type in a public signature be public.
-- `validate_timeout(timeout: object) -> float | None` in `mounts.py` takes a finite `int` or `float` above zero, or `None`. Anything else raises `ValueError`: zero, a negative number, `nan`, `inf`, a `bool`, and any other string. The words are "timeout must be a number of seconds above zero, or None for no limit, got ...". `add_mount` calls it beside the check of the mask, before the directory is made. `update_mount` calls it before any storage is asked, and the constructor before the root is built.
+- `validate_timeout(timeout: object) -> float | None` in `mounts.py` takes a finite `int` or `float` above zero, or `None`. Anything else raises `ValueError`: zero, a negative number, `nan`, `inf`, a `bool`, and any other string. An `int` too large for a `float` is refused in the same words, since `math.isfinite` raises `OverflowError` for it. The words are "timeout must be a number of seconds above zero, or None for no limit, got ...". `add_mount` calls it beside the check of the mask, before the directory is made. `update_mount` calls it before any storage is asked, and the constructor before the root is built.
 - `update_mount("/", timeout=...)` changes the root alone. It does not change what later mounts get. A change of `timeout` needs what every change of policy needs, and nothing more.
 - A listing reads one copy of the table, so a change holds from the next call on.
 - **The call log keeps it.** `_encode_non_op` (`src/vfs/call_log.py:1227`) writes `timeout` as a number. `_encode_arguments` drops every `None` (`:1269`), so the one argument whose `None` says something is let through, and is written as `null`.
@@ -156,34 +159,55 @@ On a page, the cursor learns of a late mount from the same key. The late call ne
 
 ### 6. A late call is cancelled when its time is up, and nobody waits for it to end.
 
-`LateCalls` is a small class in `mounts.py`, beside `Removals`, which is its precedent: state the kernel keeps between calls, with no lock. The kernel makes one and hands it to each `MountListing` as the field `late`, because the marks outlive a copy of the table. It holds `tasks`, the late calls that have not ended, and `marks`.
+`LateCalls` is a small class in `mounts.py`, beside `Removals`, which is its precedent: state the kernel keeps between calls, with no lock. The kernel makes one and hands it to each `MountListing` as the field `late`, because the marks outlive a copy of the table. It holds `tasks`, the late calls that have not ended, `checks`, the checks that are out, and `marks`.
 
-`LateCalls.bounded(call, mount, op, answer)` does this:
+`LateCalls.bounded(call, mount, op, answer, *, of_root, root)` does this. `of_root` says that the call is itself the `stat` of the root alone, which is `path=ROOT` and no batch. `root` makes the check's call, and is `None` for a storage that declares no `stat`.
 
 1. A mount whose timeout is `None` is awaited plainly. There is no task and no timer.
 2. A marked mount is answered for by decision 7.
 3. Otherwise the call runs in a task of its own, and `asyncio.wait` waits for it until the time is up.
 4. If it ended, any mark on the mount is cleared and its result, or its exception, is the call's.
-5. If it did not, the task is cancelled and kept, the mount is marked, and the error of decision 5 is returned at once.
+5. If it did not, the task is cancelled and kept, the mount is marked or a check is started by decision 7, and the error of decision 5 is returned at once.
 
 - **`asyncio.wait` and not `asyncio.timeout`.** `asyncio.timeout` cancels and then waits for the cancelled call to unwind. On SQLite that is the end of the statement in hand, and on a dead peer it may never come.
 - **The task is kept until it ends**, since the loop holds only a weak reference. A callback then drops it. If it ended with an exception that is no cancellation, the callback hands it to `loop.call_exception_handler` with the words "a call on a mount that had run over its timeout failed". EXECUTED, the close probe.
-- **A caller's own cancel is as today.** The storage call is cancelled, the caller waits until it has unwound, and the same cancellation is raised, with its message. No mark is set. This is criterion 3 of H6. EXECUTED, the close probe.
+- **A caller's own cancel is as today.** The storage call is cancelled, the caller waits until it has unwound, and the same cancellation is raised, with its message. No mark is set and no check is started. This is criterion 3 of H6. EXECUTED, the close probe.
 - **What the cancel leaves.** EXECUTED, the engines probe: a `grep` is cut while another transaction holds the mount's tables on Postgres, or the one connection of an in-memory SQLite. The answer comes while the call is still unwinding. Once the hold ends no late call and no connection is left out, and the file reads whole.
 
 ### 7. A mount that ran over is not asked again until its timeout has passed, and then by one call.
 
-- A late call sets a mark on its mount, which stands for one timeout.
-- While it stands, a timed call on that mount is not sent. The answer is one `ErrorKind.backend_unavailable` at the mount's path, `retryable=True`. Its words are "not asked: this mount ran over its timeout on an earlier call". Its data holds `timeout_ms` and `retry_after_ms`, the time until the mark can be tried, at least 1. The merge rules treat it as any failure of the mount.
-- The first timed call after that is the probe of the mark. It moves the mark one timeout on, and is sent. Calls that arrive meanwhile are still answered at once.
-- Any timed call that ends in time clears the mark, whatever it answered. So does `update_mount` when it is given a `timeout`. `remove_mount` drops it.
+Here a mount has run over when its root was asked and did not answer, and the one call is the kernel's own.
+
+**Only the root's own `stat` marks a mount.** A mark hides a mount from every caller, so it must rest on a question that is small for any mount.
+
+- A `stat` of the root alone that had the whole timeout and did not answer sets the mark, which stands for one timeout and is then due.
+- **Any other late call sets no mark.** That is a `glob`, `grep` or `search`, the `stat` of roots a caller named, a page of `tree`, and any call whose wait a line cut. After such a call `LateCalls` starts a **check**: one `stat` of the mount's root, as the system actor, in a task of its own with a fresh `contextvars.Context`, so that no line's deadline or ceiling reaches it. The caller's answer does not wait for it.
+- The check has the mount's whole timeout. If it answers in time, whatever it says, it clears any mark. An exception is an answer here too, and is dropped: the next call meets it. If the check does not answer, it is cancelled and kept as a late call is, and the mark is set.
+- One check runs for a mount at a time. After a late call none is started while a mark stands and is not due.
+- While a mark stands, a timed call on that mount is not sent. The answer is one `ErrorKind.backend_unavailable` at the mount's path, `retryable=True`. Its words are "not asked: this mount ran over its timeout on an earlier call". Its data holds `timeout_ms` and `retry_after_ms`, the time until the mark is due, at least 1. The merge rules treat it as any failure of the mount.
+- **A mark that is due is tried by a check, and never by a caller's own call.** The first timed call that finds the mark due moves it one timeout on, starts the check and waits for it for at most `CHECK_WAIT = 1.0` second, and never longer than its own wait. If the check answers by then, the call is sent, with what is left of its one wait. If it does not, the call is answered "not asked" and the check runs on to the mount's whole timeout. Calls that arrive meanwhile are answered so at once. A mount that is well gives one row in far less than a second, so the first call after an outage has its rows. A mount that is still dead costs one call a second, and not a timeout.
+- **The check outlives the caller that started it.** A caller who cancels, or whose line is cut, leaves the check to end by itself, so the mount is learned to be well all the same.
+- Any timed call that ends in time clears the mark, whatever it answered. `update_mount` with a `timeout`, and `remove_mount`, drop the mark and cancel the check.
 - A mark holds the storage object it was set for. A listing that began before a mount was replaced cannot mark the new one.
 - A call that is not timed reads no mark, sets none and clears none.
 - Calls that were already waiting when the mark was set each wait out their own time.
+- A storage that declares no `stat` (`Mount.declared_caps`) is never marked, because there is no small question to ask it. Each call over it waits its timeout. Both databases declare `stat`. A mount whose `deny_ops` holds `stat` is checked all the same: the question is the kernel's own, and its answer reaches no caller.
+- `LateCalls` reads only tasks of the running loop. A check left by a loop that has ended counts as none.
 
-**A late page of `tree` sets no mark by itself.** A page under `max_depth` reads more rows than it returns until part 10 is built. One caller with such a page could then hide a healthy mount from everyone. So after a late page the kernel sends one timed `stat` of the root, and that call marks or does not, as any does. The `stat` answers only the kernel, and its record is dropped. A call over a dead mount waits two timeouts for its first page, and the pages after it wait for none. EXECUTED, the verbs probe: two calls on the mount for the first page, none for the second.
+EXECUTED, the review probe:
 
-**A mount that is only busy can be marked.** An in-memory storage serves one call at a time, and a pool can be used up. The `stat` of a root then waits behind other work, and 30 seconds of that is a mark. It means the mount did not serve a one-row read in 30 seconds. It clears with the first probe after the work ends.
+| Case | What happened |
+|---|---|
+| A `glob`, `grep`, `search`, page of `tree` or `stat` of named roots runs over on a live mount | one check each, no mark; another caller's `ls("/")` has no error, and its next search is sent |
+| Ten `grep` calls over a dead mount, each cut by a line | one check, which sees no line deadline and no row ceiling; the mark stands after the whole timeout, and the next `grep` sends nothing |
+| Ten calls at once find a mark due with a timeout of 3 seconds, and the mount is still dead | one `stat` is sent and no `grep`; all ten are answered while the check is still out |
+| One call finds a mark due, and the mount is well | the same call returns the mount's rows |
+| That caller is cancelled while the check is out | the check goes on, clears the mark, and the next caller has the rows |
+| A long `grep` finds a mark due, and the mount is well | it is late, and no mark is left |
+
+**What the first callers wait.** A mark is set one timeout after a late call that was not the root's own. So a second `grep` right after the first waits again, and a third does not. On a page of `tree` the mount point's head is asked after the page (part 6, decision 14). That is the root's own `stat`, so the first page over a dead mount waits two timeouts and sets the mark, and the pages after it wait for none. EXECUTED, the verbs probe.
+
+**A mount that is only busy can be marked.** An in-memory storage serves one call at a time, and a pool can be used up. The check then waits behind other work, the late call that is still unwinding included, and 30 seconds of that is a mark. A mark therefore means one thing: the mount did not serve a one-row read in the whole of its timeout. It clears with the first check after the work ends.
 
 The other side keeps no memory. Every listing above a dead mount would then wait a whole timeout for as long as the mount is down. That is the outcome this part is to end.
 
@@ -193,7 +217,8 @@ A line that is killed at its deadline returns nothing, so a timeout longer than 
 
 - The line's deadline reaches the kernel through a context variable in `src/vfs/deadline.py`, beside the ceilings that already travel so: `line_deadline(deadline)`, a context manager that keeps the sooner of its argument and the one in force, and `current_line_deadline()`. `shell/host.py` cannot be asked: it stands above `mounts.py` on the ladder.
 - `_line_run` in `shell/host.py` enters it where it sets the line's other ceilings. `within` in `programs/limits.py` enters it around the task of a program's run, whose own deadline kills it in the same way.
-- **A wait cut by a line sets no mark.** The mount did not run over its own timeout, and a caller who sends a line with a short deadline must not hide a mount from others. The price: over MCP, where a line has 10 seconds and the default timeout is 30, a dead mount is never marked by a line, and each line that searches the whole tree takes about 9 seconds and then answers. A host that serves agents sets `mount_timeout=5.0`, and then the first line marks it. The docs say so.
+- **A wait cut by a line sets no mark itself.** The mount did not run over its own timeout, and a caller who sends a line with a short deadline must not hide a mount from others. The mount is marked by the check that its first line starts. With both defaults over MCP that is about 39 seconds after the first line: 9 of its wait and 30 of the check. Until then each line that searches the whole tree takes about 9 seconds and then answers.
+- **A later search in the same line may lose live mounts too.** The first search that meets a dead mount can spend all but a second of its line. A later one in the same line then waits for each mount, live ones among them, for half of what is left, and a live mount that needs longer is named as late and gives no rows. That lasts until the check of decision 7 has marked the dead mount. The outcome is promised for the first listing or search of a line. EXECUTED, the review probe: a line of 30 seconds with two `grep` calls over a live mount that takes 1.5 seconds and a dead one prints the live rows once, names both mounts after `second`, and exits 1. After the check the same line prints them twice and exits 0.
 - A mount whose timeout is `None` is waited for without limit in a line too, and the line's deadline ends the line.
 
 EXECUTED, the line probe: with 10 seconds, `grep -r hay / ; echo after` ends at 124 with nothing today. On the trial it prints the rows of `/fast`, names `/dead` on standard error, runs `echo after`, and exits 0.
@@ -210,32 +235,36 @@ The records of other kinds, a truncated listing for example, stay dropped as the
 
 ### 10. `close()` gives late calls half of `close_timeout`, and then closes their storages.
 
-The storage beneath a late call may still be unwinding it. After the wait for `/bin` starts, `close()` makes one deadline of `close_timeout`. It waits for the late calls for at most half of it, and then closes every target at once within what is left. `KernelStore.close(within=...)` is given the same remainder. With no late call the wait is not entered, and each target has the whole `close_timeout`, as now.
+The storage beneath a late call may still be unwinding it. After the wait for `/bin` starts, `close()` makes one deadline of `close_timeout`. It cancels the checks first, which end at once and leave their `stat` among the late calls. It waits for the late calls for at most half of it, and then closes every target at once within what is left. `KernelStore.close(within=...)` is given the same remainder. A check that starts after that is refused as closed before it reaches a storage, because the mount table is empty (READ, `src/vfs/base.py`, `_call_storage`). With no late call the wait is not entered, and each target has the whole `close_timeout`, as now.
 
 - Only calls that are late already are waited for. A timed call in the middle of its time belongs to a caller, and a database lets the sessions in hand end first (`closing.py`).
-- `LateCalls.drain(within)` waits only for the tasks of the running loop, because a task of another loop cannot be awaited.
+- `LateCalls.drain(within)` cancels and waits for only the checks and tasks of the running loop, because a task of another loop cannot be awaited.
 - A late call that is still there after that is left to its storage's `close`, which either waits for it or cuts it.
 
-EXECUTED, the close probe: a late call that ends within the half has unwound before its storage is closed, and one that never ends does not keep `close()` from returning.
+EXECUTED, the close probe: a late call that ends within the half has unwound before its storage is closed, and one that never ends does not keep `close()` from returning. EXECUTED, the review probe: a check that is out is cancelled by `close`, by `remove_mount` and by `update_mount(timeout=)`, and nothing is left of it.
 
 ## Cost
 
 | Added | Rides on | Arithmetic | Bound |
 |---|---|---|---|
-| Statements | every verb call | none. EXECUTED, the engines probe: seven calls over three mounts send the same number of statements with a limit and with `None`, on SQLite and on Postgres 16 | none needed |
+| Statements | a verb call whose mounts answer in time | none. EXECUTED, the engines probe: seven calls over three mounts send the same number of statements with a limit and with `None`, on SQLite and on Postgres 16 | none needed |
 | A task and a timer | each timed call | a listing or search over `m` mounts makes `m`, or `2m` where roots are probed. About 113,000 reads a day; one task and one timer handle each, no I/O | freed when the call ends |
 | A round trip | an unpaged `tree` over mounts | the `tree` of a mount follows its `stat` | one |
 | A `stat` more | a bare `tree` with a gate | the trash; a page with no `limit`; a storage that does not page itself | one for each mount entered |
-| A mark | each mount that ran over | one small object | the number of mounts |
-| A late task | each late call | at the peak, 20 calls a second for the first 30 seconds are up to 600 for each dead mount, all waiting at once. Then one probe in each timeout: 2,880 a day | it ends when its driver lets go |
+| A check | each mount that had a late call | one `stat` of one row by the system actor. A dead mount that is asked all day has one in every two timeouts, one of waiting and one of asking: 1,440 a day at 30 seconds. Each holds one caller for at most a second | at most one at a time for each mount; it takes no slot of part 6 |
+| A mark | each mount whose root did not answer | one small object | the number of mounts |
+| A late task, outside a line | each late call | at 20 calls a second, all over the whole tree, a dead mount first met by a `stat` is marked after 30 seconds: 600 late calls. First met by a `grep` it is marked after 60: 1,200, of which 600 wait at once | two timeouts of arrivals, then one check in every two timeouts |
+| A late task, over MCP with both defaults | each line over the whole tree | a line waits about 9 seconds, so 180 callers wait at once. The mark comes after about 39 seconds: about 780 late calls | the first line's wait and one timeout of arrivals, then as above |
+
+A wait that a line cuts sets no mark itself. Until the check that its late call starts has run its timeout, each line over the whole tree waits about 9 seconds and leaves one late call. After it, the mark answers. With `mount_timeout=5.0` the mark comes after 10 seconds, and 200 late calls.
 
 No lock is added, and no read waits on a writer.
 
-**What one listing over dead mounts can wait.** Part 6 asks 16 at a time, so the first listing over `d` dead mounts waits up to `d / 16` turns of the timeout, rounded up. Two hundred dead mounts are 13 turns, six and a half minutes at 30 seconds. The next listing waits for none of them. When the marks run out together, one listing in each timeout pays those turns again, as the probe. In a line the wait is cut by the line's own time. One dead mount is one turn.
+**What one listing over dead mounts can wait.** Part 6 asks 16 at a time, so the first listing over `d` dead mounts waits up to `d / 16` turns of the timeout, rounded up. Two hundred dead mounts are 13 turns, six and a half minutes at 30 seconds. A mark lasts one timeout, so the first of them are due before such a listing ends. The next listing finds them due and waits for their checks, 16 at a time and at most `CHECK_WAIT` each: 13 seconds and not six minutes. Listings that arrive together share the checks, since a mount whose check is out is answered for at once. In a line the wait is cut by the line's own time. One dead mount is one turn.
 
-**A late task that never ends.** A driver that does not let go of a cancelled call keeps its task and its connection. When the pool is used up, later probes wait for a connection and are cancelled there, which costs nothing. So the connections held are bounded by the pool. The tasks grow only as the probes do, and only on a driver that ignores a cancel.
+**A late task that never ends.** A driver that does not let go of a cancelled call keeps its task and its connection. So the connections held are bounded by the pool. On Postgres a call cancelled in the pool's queue ends there. On a SQLite file it stays until a connection is free, until part 5, decision 5, is built. This part does not wait for part 5. Once the mark stands, the tasks grow only as the checks do, and only on a driver that ignores a cancel.
 
-**Several waits in one call.** A `grep` over MCP with a read budget asks its mounts one after another (`src/vfs/base.py:7254`), so its waits add up. A `glob` may ask its rows, and then a head. After the first late call the mark answers the rest at once.
+**Several waits in one call.** A `grep` over MCP with a read budget asks its mounts one after another (`src/vfs/base.py:7254`), so each dead mount costs a wait of its own. This is the `grep` verb asked for `content` under a byte ceiling, and not the shell's `grep`, which names no columns (READ, `src/vfs/base.py:3405`, `src/vfs/shell/served.py:305`). Its waits add up: `d` dead mounts are `d` timeouts, one after another, in the first such call. The check of each starts as its own wait ends, so each is marked one timeout after that. A page, and a `glob` whose rows hold a mount point, ask the rows and then a head: two waits for one dead mount in the first call.
 
 ## Left as it is
 
@@ -268,19 +297,23 @@ Each is written first and seen failing. Those that guard what stays are seen fai
 | `test_a_page_past_a_mount_neither_asks_it_nor_clears_its_mark` (`tree` and `glob`) | 2, 7 |
 | `test_a_late_call_is_cancelled_kept_and_let_go` (one task kept while it unwinds, none after; a fault reaches the loop's handler) | 6 |
 | `test_a_callers_cancel_is_raised_as_it_was_given_and_marks_nothing` | 6 |
-| `test_a_marked_mount_is_not_asked_until_its_timeout_has_passed` (calls counted; the kind, `retry_after_ms`, `timeout_ms`) | 7 |
-| `test_one_probe_is_sent_in_each_timeout` (ten calls at once after the mark ran out send one) | 7 |
-| `test_an_answer_in_time_clears_the_mark` (a success and a refusal) | 7 |
-| `test_a_mark_goes_with_a_new_timeout_and_with_the_mount` (`update_mount`; `remove_mount` and `add_mount`; a late answer of the storage that was there before) | 7 |
-| `test_a_late_page_of_a_tree_marks_only_a_mount_whose_root_is_late_too` | 7 |
+| `test_a_marked_mount_is_not_asked_until_its_timeout_has_passed` (a late `stat` of the root alone marks; calls counted; the kind, `retry_after_ms`, `timeout_ms`) | 7 |
+| `test_a_long_search_of_a_live_mount_does_not_hide_it` (`glob`, `grep`, `search`, a page of `tree` and named roots late, the root's `stat` prompt: no mark, one `stat` more, and the next caller's call is sent) | 7 |
+| `test_a_call_cut_by_a_line_starts_one_check_that_marks_a_dead_mount` (ten cut calls send one `stat`; it sees no line deadline and no ceiling; the mark is set after the whole timeout) | 7, 8 |
+| `test_one_check_is_sent_when_a_mark_is_due` (ten calls at once send one `stat` and nothing else, and each is answered after `CHECK_WAIT` with the check still out; when the root answers, the call that waited returns the mount's rows) | 7 |
+| `test_a_check_goes_on_when_the_caller_that_started_it_is_cancelled` (the caller of a due mark cancelled, and cut by a line; the root answers, the mark is gone, and the next caller has the rows) | 7 |
+| `test_a_storage_with_no_stat_is_never_marked` | 7 |
+| `test_an_answer_in_time_clears_the_mark` (a success, a refusal and an exception of the check; a success of a call that was waiting) | 7 |
+| `test_a_mark_goes_with_a_new_timeout_and_with_the_mount` (`update_mount`; `remove_mount` and `add_mount`; a check that is out is cancelled; a late answer of the storage that was there before) | 7 |
 | `test_a_mount_with_no_limit_is_awaited_in_the_callers_own_task` (no task is made) | 4, 6 |
-| `test_a_timed_call_leaves_a_line_the_time_to_answer` (10 seconds left waits 9, one second waits a half; no mark) | 8 |
-| `test_a_mark_names_no_mount_a_refused_caller_may_not_see` (`glob`, `grep` and `tree` by a caller whom the holder refuses; a leak test) | 7 |
+| `test_a_timed_call_leaves_a_line_the_time_to_answer` (10 seconds left waits 9, one second waits a half; no mark when the call ends) | 8 |
+| `test_a_second_search_in_a_line_names_each_mount_it_could_not_wait_for` (one record for each mount cut in each search, and no mark on the live one) | 8 |
+| `test_a_mark_names_no_mount_a_refused_caller_may_not_see` (`glob`, `grep` and `tree` by a caller whom the holder answers with a refusal; a leak test. A holder that is late in place of refusing may name a mount beneath it, by decision 11 of part 6, where only a denial hides) | 7 |
 
 Elsewhere:
 
-- `tests/base/test_mounts.py::test_close_waits_for_a_late_call_before_it_closes_the_storage` and `::test_a_late_call_that_never_ends_does_not_hold_the_close`, for decision 10.
-- `tests/base/test_mount_admin.py::test_a_timeout_is_set_kept_and_taken_away` (constructor, `add_mount`, `update_mount`, the root, the payload) and `::test_a_timeout_that_is_no_time_is_refused_before_anything_is_made` (zero, negative, `nan`, `inf`, `True`, a word; no `mkdir` is counted).
+- `tests/base/test_mounts.py::test_close_waits_for_a_late_call_before_it_closes_the_storage`, `::test_a_late_call_that_never_ends_does_not_hold_the_close` and `::test_close_cancels_a_check_that_is_out`, for decision 10.
+- `tests/base/test_mount_admin.py::test_a_timeout_is_set_kept_and_taken_away` (constructor, `add_mount`, `update_mount`, the root, the payload) and `::test_a_timeout_that_is_no_time_is_refused_before_anything_is_made` (zero, negative, `nan`, `inf`, `True`, a word, `10**400`; no `mkdir` is counted).
 - `tests/shell/test_host.py::test_a_line_over_a_stuck_mount_gives_the_other_rows_and_names_it` and `::test_ls_in_a_line_keeps_the_record_of_a_mount_that_is_down`.
 - `tests/programs/test_limits.py::test_a_run_hands_its_deadline_to_the_calls_it_makes`, with the doubles that file has.
 - `tests/test_deadline.py::test_a_line_deadline_inside_another_is_the_sooner`.
@@ -294,7 +327,7 @@ One existing test breaks: `tests/base/test_mount_admin.py::test_every_payload_is
 
 In, one pull request:
 
-- `src/vfs/mounts.py`: `MOUNT_TIMEOUT`, `TIMEOUT_KEY`, `validate_timeout`, `LateCalls`, `ran_over`, the two errors, the field of `Mount` and `MountPayload`.
+- `src/vfs/mounts.py`: `MOUNT_TIMEOUT`, `LINE_RESERVE`, `CHECK_WAIT`, `TIMEOUT_KEY`, `validate_timeout`, `LateCalls`, `ran_over`, the two errors, the field of `Mount` and `MountPayload`.
 - `src/vfs/listing.py`: `called`, `globbed`, `listed`, `tree`, `_in_turn`, `_heads`, `root_probes`, `_root_probe`, the new `several`, the field `late`. `_heads` is split into the asking and the making of rows, so that `tree` makes the rows from the answers of its gates.
 - `src/vfs/cursor.py`: `reaches`, and one line in `served`.
 - `src/vfs/base.py`: the constructor, `add_mount`, `update_mount`, `_attach_mount`, `_detach_mount`, `close`, `_rebuild_sorted_mounts`, `_route_single`, `_glob_dispatches`, `_grep_dispatches`.
@@ -313,11 +346,11 @@ Out:
 
 ## What the docs must say
 
-- `documentation/maintainers/mounts.md`: the last paragraph of "What a listing shows at a mount point" says that a listing waits with no time limit (`:61`). It gives way to a section "How long a call waits for a mount": the table of decision 1, the gate, the mark and its probe, and the turns of 16. The bullet on cost (`:55`) says that `tree` asks a mounted root before that mount's subtree.
-- `documentation/how-to/take-vfs-to-production.md`: one step. A mount has 30 seconds in a listing or a search over several. A host that serves agents over MCP sets `mount_timeout=5.0`, because a line there has 10. A storage built with longer budgets needs three times its longest. `None` waits for ever.
+- `documentation/maintainers/mounts.md`: the last paragraph of "What a listing shows at a mount point" says that a listing waits with no time limit (`:61`). It gives way to a section "How long a call waits for a mount": the table of decision 1, the gate, the check, the mark, and the turns of 16. The bullet on cost (`:55`) says that `tree` asks a mounted root before that mount's subtree.
+- `documentation/how-to/take-vfs-to-production.md`: one step. A mount has 30 seconds in a listing or a search over several. A dead mount is answered for at once after two timeouts at most, so a host that serves agents over MCP, where a line has 10 seconds, may set `mount_timeout=5.0` to learn it in about 10 seconds and not in about 39. A host that sets `mount_timeout=5.0` also builds its storages with `grep_wall_seconds`, `glob_wall_seconds` and `search_wall_seconds` of at most a third of it, or a search that honestly takes longer loses that mount's rows and names it. An in-memory storage takes the first two alone (`src/vfs/storage/backends/memory.py:79`). A storage built with longer budgets needs three times its longest. `None` waits for ever.
 - The same page: a call that names one mount, and a batch of paths, wait without limit, and so does every write.
 - `documentation/reference/glossary.md`: the Mount term gains a sentence on its timeout.
-- `documentation/maintainers/cancellation.md`: a third source of a cancel, the kernel's own at a mount's timeout, whose caller does not wait for the unwind.
+- `documentation/maintainers/cancellation.md`: a third source of a cancel, the kernel's own at a mount's timeout, whose caller does not wait for the unwind. The check is a call that no caller owns, and `close`, `remove_mount` and `update_mount(timeout=)` cancel it.
 - Docstrings: both constructors, `add_mount`, `update_mount` (whose `None` differs here from its other arguments), `close`, `Mount`, `MountPayload`, and one sentence each in `ls`, `tree`, `glob`, `grep` and `search`: a mount that ran over is named by a record, and none of its rows are in the answer.
 - `context/standards/roadmap.md`, story H6: criterion 1 met by the mount's `timeout=`, criterion 5 met, criterion 2 with nothing to refuse.
 
@@ -332,17 +365,17 @@ Out:
 ## Not checked
 
 - The Postgres leg ran on version 16 alone, over asyncpg. psycopg was not run.
-- A peer that vanishes from the network was not run. A held lock and a held connection stood in for it. INFERRED: a cancel sent to a peer that is gone ends when the driver gives up, and the task is kept until then.
+- A peer that vanishes from the network was not run. A held lock and a held connection stood in for it, for the check too. INFERRED: a cancel sent to a peer that is gone ends when the driver gives up, and the task is kept until then.
 - `within` was read and changed on the trial, and no program was run: none is on the machine used. READ: wasiverse carries its caller's context into a tool's thread (`_door_tools.py`, `contextvars.copy_context`). The test of decision 8 for programs settles it.
-- The trial does not guard `drain` by loop, does not take the sooner of two line deadlines, and holds no docstrings. `ty` was not run on it.
-- The gate in the trash, and with `after` alone, was built in the trial and not run.
+- The trial does not guard `drain` or the checks by loop, does not take the sooner of two line deadlines, and holds no docstrings. `ty` was not run on it.
+- The gate in the trash, and with `after` alone, was run by the review and not by a saved probe.
 - The whole suite was not run, so a few more tests that pin a signature or a payload may break.
 
 ## Choices to confirm
 
-1. **Is the limit cut by a line's deadline?** The side taken: yes, and such a cut sets no mark (decision 8). The other side leaves the two numbers apart, and with both defaults a dead mount then ends every whole-tree line over MCP at 124 with no rows and no name. It is additive, and can be taken out by removing one `min`.
-2. **What is the default timeout for a host that serves MCP?** The side taken: 30 seconds everywhere, and the docs advise 5. The other side has `vfs serve` pass 5 by itself, which marks a dead mount at the first line and cuts a mount whose honest search takes six.
-3. **Does a late page of `tree` cost a second call to the root?** The side taken: yes, so that a heavy page never hides a healthy mount (decision 7). The other side marks at once and waits one timeout and not two. After part 10 a page reads what it returns, and the second call can go.
+1. **Is the limit cut by a line's deadline?** The side taken: yes, and such a cut sets no mark but starts a check (decisions 7 and 8). The other side leaves the two numbers apart, and with both defaults a dead mount then ends every whole-tree line over MCP at 124 with no rows and no name. It is additive, and can be taken out by removing one `min`.
+2. **What is the default timeout for a host that serves MCP?** The side taken: 30 seconds everywhere, and the docs name 5 with its price. The other side has `vfs serve` pass 5 by itself, which marks a dead mount after about 10 seconds and not 39, and cuts a mount whose honest search takes six.
+3. **Does the call that finds a mark due wait for the check?** The side taken: yes, for at most a second, so that a mount that is well again gives its rows to the first call that asks (decision 7). The other side answers that call "not asked" at once as well. Nobody then ever waits for a marked mount, and the first call after an outage misses a live mount's rows, however long ago the outage was.
 4. **Is a page of `tree` with a `limit` timed?** The side taken: yes, by part 6. A page that honestly takes longer than the timeout loses that mount's rows and names it. The remedy is a longer `timeout` or a listing with no `limit`. The other side asks each root on each page.
 5. **Are the words `"default"` and `"unchanged"` or a public marker object?** The side taken: the words, as `if_vid="absent"` has it. A marker object would be one more public name.
 6. **Does a batch of paths over several mounts wait without limit?** The side taken: yes, as the source rules. The other side times each mount's share of a `stat` or a `read`, so that `grep -r hay /fast /dead` in a line is answered too. It would put a limit on a 10,000-row read. It can be added later.
@@ -351,4 +384,4 @@ The mount's `timeout=` over a call's `deadline=`, and the default of 30 seconds,
 
 ## One line
 
-A listing or a search over several mounts waits a set time for each, returns what the others gave with a record that names the late one, cancels the late call, and asks that mount once in each timeout until it answers; a write, a batch and a read of one mount are never cut by time.
+A listing or a search over several mounts waits a set time for each, returns what the others gave with a record that names the late one, cancels the late call, and, once a one-row question to that mount has gone unanswered too, stops asking it until such a question is answered; a write, a batch and a read of one mount are never cut by time.

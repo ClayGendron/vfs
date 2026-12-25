@@ -96,6 +96,56 @@ Dated 2026-12-25. Round 1 of at most 2, by a fresh reader that did not write the
 - **L1**: taken in Existing tests that change and in decision 12, with the text given. Added: `already` runs before the seam `grants:before-lock`, and an answer that holds no grant is how `_seal` knows that nothing was written.
 - **L2**: taken in Cost, with the text given and the probe it rests on.
 
+## Round 2
+
+Dated 2026-12-25, the last round. The amended text was read whole from the working tree (SHA-256 beginning `8fa69628f86a`) against round 1, its Disposition and the saved outputs under [after-review](../probes/part-8/after-review/). `src/` and `tests/` are still those of `0b0dbfda`. Three of the four new probes were run again and gave the saved answers: [two restores out of one set](../probes/part-8/after-review/what_two_restores_out_of_one_set_leave.py), [the redriven step](../probes/part-8/after-review/what_a_redriven_relabel_step_skips.py) and [the versions slice](../probes/part-8/after-review/what_the_versions_slice_reports_beside_a_destroy.py). The fourth, [the grant beside a held delete](../probes/part-8/after-review/what_a_grant_waits_for_beside_a_held_delete.py), was run with more calls beside the batch, and once more with batches that follow one another without a gap. Every step was reached. The labels are those of the first paragraph.
+
+- **H1: closed.** Decision 13 holds the three guards. EXECUTED: the four pairs leave damage over the locks alone and none with the guards. READ: once `_claim_restores` is done the call holds each row it cleared, so a parent that `_prove_parents` finds live stays so to the commit. No row can join a delete set after its delete, so the locked read of the members is the whole set.
+- **M1: closed.** Decision 10 and test 15 hold the text. EXECUTED: the mended body reports no row and no warning.
+- **M2: closed**, for the wait it named. A grant elsewhere returns beside the held delete (EXECUTED). The remedy brings two new faults, M3 and M4.
+- **L1, L2: closed.** The text is in place.
+
+**The questions, against the amended text.**
+
+1. Anchors, roots, the path guards and `prove_held` close the pairs of live rows, as round 1 found, and decision 13 closes the pairs of deleted rows. No open pair was found.
+2. No directory arrives or leaves unseen. A later pair beneath a landed destination works under rows this call inserted or rewrote, and a path the call vacated cannot be taken by a rival before the commit, since the name key still guards it.
+3. The guarded answers are complete with decisions 10 and 13.
+4. `FOR KEY SHARE` is strong enough for `mkedge` and the repairs. It is not weak enough beside `FOR UPDATE`, which an edit, an append and a `chmod` keep: that is M3.
+5. Yes, as round 1 found. Nothing in the amendment touches it.
+6. Yes, as round 1 found. The text now says how the look reaches the write, and a hand-set posture is rightly left.
+
+**The departures, judged.**
+
+- The place of decision 13, the lock in the lateral form alone, the count of postings without an entry, and test 20: sound.
+- **A relabel step that takes its rows first, in place of a sentence that names the wait: the right side.** The order is sound: a rival rights change is found by the lock on rights or by the second read.
+- **A step forgets its plan when it is lost: right, and a real repair.** EXECUTED: 6 rows of 20 keep their old level today, and none with the change. A plan kept by a step whose commit was then lost is remade, because its cursor is not the one the mark holds (READ).
+
+### New findings, both made by decision 14
+
+6. **M3 (Medium). An edit, an append or a `chmod` of a file the batch does not name waits for the whole batch, behind the relabel step** (decision 9, decision 14, Cost, "What waits longer"). Decision 14 says that what the step holds while it waits "stops no edit, no write and no bump". It stops an edit. READ: a single-target edit, an append and a `chmod` read their rows through `locked_lookup` (`writes.py:496`, `modes.py:141`), and decision 9 keeps that read `FOR UPDATE`, the one level that conflicts with the step's `FOR KEY SHARE`. EXECUTED, over the prototype of decision 14, with a delete under `/bulk/a` held and a posture change over `/bulk`:
+
+   | Beside the held delete | Today | The part as written | With the fix below |
+   |---|---|---|---|
+   | an edit of `/bulk/0/1.txt` | returned | **waits** | returned |
+   | a `chmod` of `/bulk/0/3.txt` | returned | **waits** | returned |
+   | an overwrite of `/bulk/0/2.txt` | returned | returned | returned |
+   | a grant at `/other` | returned | returned | returned |
+
+   The saved probe could not see it. It writes and does not edit, and its file `/bulk/b/1.txt` sorts after the batch's files, so the step had not reached it. Consequence if built: a step holds up to 50,000 rows while it waits, and each edit of one of them waits for a batch that never named it, which "Per lock" forbids. None of the three verbs changes a key column, so none needs `FOR UPDATE`. Closes with four texts.
+   - In decision 9, in place of its first three sentences: "`locked_lookup` gains a keyword `level`, `"no_key_update"` by default or `"key_share"`, and an `ORDER BY` on its key. `_endpoint_rows` in `edges.py`, `repair_edge_drift` and `repair_segment_drift` ask for `"key_share"`. An edit, an append and a `chmod` take the default, `FOR NO KEY UPDATE`: it conflicts with itself, with every update and with a delete's stamp, and not with `FOR KEY SHARE`, and none of the three changes a key column. `lock_rows` takes the level and spells it, `FOR UPDATE` where none is given."
+   - In decision 14, after "stops no edit, no write and no bump": ", since an edit, an append and a `chmod` lock their row `FOR NO KEY UPDATE` (decision 9)".
+   - In test 9, after its last sentence: "While the posture change waits, an edit, an append and a `chmod` of files of its region that sort before the batch's files return before the release too."
+   - In Existing tests that change, for `TestLockedLookup`: "it gains the `ORDER BY` and the two levels, and its default is spelled `FOR NO KEY UPDATE` on Postgres." Part 5's slice of the index pass uses the default level, and so waits for no relabel step either.
+7. **M4 (Medium). A posture change beside batches that follow one another fails, where today it answers** (decision 14, "Left as it is"). A relabel step runs at `REPEATABLE READ` (READ, `backend.py:2366`, `dialects.py:551`). Its first plain read now fixes its snapshot, and then it waits. When the batch commits, the row waited for has changed since that snapshot, so Postgres answers `40001`: every wait costs one of the four attempts. EXECUTED, with deletes under `/bulk/a`, each holding its rows before the one before it commits: `set_posture` on `/bulk` met four of them and answered `conflict`, "a retryable engine conflict outlived 4 attempts", with its mark left standing. Today's step returned beside the first. With the step at `READ COMMITTED` the same call answered `ok`, on two steps in all, and no mark was left. The part says only that the caller waits as long as the batch. Consequence if built: in the night, when a batch is almost always running, a posture change over a region being deleted from or moved is told that it failed, although its posture is in force, and its labels wait for the next `set_posture`. Closes with four texts.
+   - In decision 14, after the numbered steps: "**A step runs at `READ COMMITTED`**: `_settled` sends each chunk through `_execute_leased`, the level of the topology verbs. At `REPEATABLE READ` its snapshot is older than its wait, so each batch it waits for would cost it one of its four attempts. The lower level is safe, because the lock on rights keeps every other rights change and every other step out, the revision and the mark are read again under it, and a row that arrives meanwhile was labelled by a mint or a move that proved its posture at its commit."
+   - In "Left as it is", in place of the line on isolation: "The isolation levels: `READ COMMITTED` for a topology verb and `REPEATABLE READ` for a rights change. A relabel step alone moves to `READ COMMITTED` (decision 14)."
+   - A new test, in the second commit: "24. `test_topology_locks.py::test_a_posture_change_outlasts_batches_that_follow_one_another`, Postgres: five deletes under one directory, each holding its rows before the one before it commits, and a posture change over the directory. The posture change succeeds, its labels are right and no mark is left."
+   - In Scope, the `backend.py` line gains `_settled`, and the docstring of `_execute_leased`, which speaks of a lease alone, joins the docstrings to be rewritten.
+
+Disposition of round 2, on 2026-12-25: both findings were right, and each is taken by a change of design; M3 in decision 9, decision 14, Cost, Scope, test 9 and Existing tests that change, and M4 in decision 14, Left as it is, Cost, Scope, the docstrings and test 24, each with the text given and a saved probe, [what a relabel step costs its neighbours and itself](../probes/part-8/after-review/what_a_relabel_step_costs_its_neighbours_and_itself_output.md), that shows both faults and neither with the fixes. Departures: `accept_body`, which locks its row through `lock_rows` and waited in the same way (EXECUTED), takes `FOR NO KEY UPDATE` too; `lock_rows` has a named level for its default; `test_writes.py::TestWriteMechanics::test_an_edit_of_many_targets_takes_no_lock_first` breaks on the new spelling and is named; decision 9 says how the slice of part 5 keeps its path order beside the new `ORDER BY`; and decision 14 says that a rights change committed during a wait still costs a step one attempt. No third round is held.
+
 ## Verdict
 
 Not yet: H1, two restores out of one delete set leave a live row with no live parent and wrong postings; and M1 and M2. On the uncommitted draft over `0b0dbfda`, SHA-256 beginning `44b30c485b42`.
+
+2026-12-25, round 2, re-read as amended: Not yet: M3, an edit waits for a batch that never named its file, behind a relabel step; and M4, a posture change beside batches that follow one another fails after four attempts. Both come from decision 14, both have their fix text above, and both fixes were run. Every finding of round 1 is closed. On the uncommitted draft over `0b0dbfda`, SHA-256 beginning `8fa69628f86a`.

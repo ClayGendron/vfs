@@ -152,6 +152,69 @@ Test, in `tests/base/test_approved_exec.py`: `test_an_answer_for_a_script_is_not
 - **L7**: taken in decision 9 and in the docs.
 - Beside the findings, a note of [part 4's review](part-4-spec-review.md) is taken in decisions 6, 8 and 14: the seen vids go to the step at the place the saved part names, which is not always the place the job waits at.
 
+## Round 2
+
+Dated 2026-12-25, the last round. A fresh reader that did not write the spec read the amended text whole from the working tree, on the draft whose SHA-256 begins `1ab1fe85e77e`, against round 1 and its Disposition. Also read: part 4 whole; part 3 at its decisions 5, 10 to 15 and 19; the plan at the lines on this part; and parts 6 and 10 where they name it. Nothing under `src/`, `tests/`, `crates/` or `documentation/` has changed since `0b0dbfda` (EXECUTED). The probes about, vids and at work were run again. The first two printed their saved outputs line for line, and the third the same facts. Two throwaway probes were run. *Marks*: over 27 routed verbs, a restore to another path and a copy across mounts among the calls, with the log on and off, each verb was admitted once, in the call that has no parent. The same held for an `exec` of a tool, of a tool with an `@path` and of a stored script with the log on, and what the script did was admitted beneath. *Proof*: a write over two mounts whose second mount's transport fails while the rights are proved. The box was 45 minutes, and every step was reached.
+
+**Round 1, each finding.**
+
+- **H1: closed.** The lone call is marked by its id, and the mark singles out one admission for every verb (EXECUTED, marks), not only for the `edit` the part ran. A policy's calls, those inside `within` and those beneath the lone call are left out in words, and three tests hold it.
+- **H2: closed.** A partly kept batch ends at the second claim, and a second claim of a change never waits again. So no first claim can follow a run that may have made a change, and decisions 8, 10 and 11 now agree.
+- **H3: closed** for the lookup, in decision 8, step 3. The same fault is left one step later, in the proof of rights: M5.
+- **M1: closed.** A failure that may pass stores nothing at a second claim, and any other refusal carries the warning. The conflict for a stale vid is not retryable and its class is `refresh` (READ, `src/vfs/results/envelope.py:123-133`, `src/vfs/result_errors.py`), so a file that moved does end the job, and no job is retried for ever over it.
+- **M2: closed.** The fourth row asks that every person be one of the job's, and the fifth is narrowed so that it does not answer the mixed one first.
+- **M3: closed.** A step inside a stand-in has no place, is given no answer, and asks nothing of any thing around it.
+- **L1 to L7: closed**, as the Disposition says. `vfs.unavailable.in_doubt` has the class `refresh`, so `may_pass` is false of it, as decision 9's table needs (READ, `src/vfs/result_errors.py`).
+
+**The questions, on the amended text.**
+
+1. *The order in `_admit`*: it holds for the three routes, for no policy, for a stand-in and for a partly kept batch. It fails where the proof of one mount fails in passing (M5).
+2. *The second claim*: all four cases come to a true end. A gate refusal is told by `looked`; a caller's own key is looked up as the job's is; the batch ends in doubt; a first run still at work is waited for or warned of.
+3. *State read after the call*: no two states contradict each other in a lone call. For a thing, the comparison of decision 12 is made against vids that may belong to another step (L8).
+4. *`seen_vids`*: no new shape was found, and the probe of the vids gave the same output on both engines.
+5. *Who may answer*: yes in each form asked about, and in every state, since the table is read before the state and again after each lost write.
+6. *The vids at a second question*: not enough where the step changed between two stops (M4). For a step with no seen vids nothing unseen is covered, since the digest holds all that was shown.
+
+**The departures, judged.**
+
+- **The part with no kept answer is in doubt, and not "not made": sound**, and better than round 1's text, by M1.
+- **Every stop of a second claim of a change ends in doubt: sound.** It is the only end that keeps the time of the first claim, and choice 7 names the other side.
+- **One failure that may pass is enough at a second claim: sound.** The next resume looks again, and the time rule ends it.
+- **The narrowed fifth row, and the empty page for a `user` who acts for somebody else: sound**, and they agree with each other.
+- **`recalled` as ids, `question` and `seen_place`: sound.** Part 4's decision 9 needs the last.
+
+**New findings.**
+
+**M4. An answer recorded for one step outlives the vids it was given on** ([decision 12](../part-5-an-answer-carries-the-stored-call-out-once-as-its-caller-in-any-process.md#12-a-run-that-stops-again-puts-its-own-job-back)). The comparison runs only "when `used` is set or `recalled` holds any". When neither does, because the step has another digest, the held vids are replaced and `answers=None` leaves the old list standing. The trace, INFERRED from the text: a batch over mounts A and B, and two policies that ask. The first is answered on A at its first vid, and the second waits. Mount B becomes read-only, so the shown call is A alone, no answer matches, and the job stops with A at a second vid. Mount B is writable again, so the step is the first one again. The first policy's old answer is recalled, the second asks, and the comparison finds A equal to what the job now holds. One more yes carries the change out. The first person's yes covered text that person never saw, which is what the paragraph exists to prevent. Round 1 answered question 6 by the equal digest alone and missed that a stop of another digest may stand between. Closes with this text, after the bullet "The answers", and its test:
+
+> **An answer lives only as long as the vids it was given on.** When `used` is not set and `recalled` is empty, no comparison was made, and the new vids replace the old. The recorded answers at the place of this stop are then dropped: `answers` is the old list without them, which for a lone call is the empty list. So every answer a lone call's job holds was given on the vids it holds. The people are asked again.
+
+The bullet "The answers" then reads: "When it is not, and `recalled` holds any, `answers` is `None`, and the given answer is dropped."
+
+Test, in `tests/base/test_resuming.py`: `test_an_approval_does_not_come_back_after_the_step_was_another`: two mounts and two policies that ask; the first answered, then one mount read-only at a resume with the other's file changed, then writable again; the first policy asks its question again. Mutant: `answers=None` at every stop that used none.
+
+**M5. A proof that fails in passing on one mount of a batch spends the approval** ([decision 8](../part-5-an-answer-carries-the-stored-call-out-once-as-its-caller-in-any-process.md#8-what-_admit-does-in-a-run), step 5). The amendment made one failed lookup hold back the whole lone call, and left the proof as it is today: only "a refusal of every part is returned with no claim". `admits_refusal` turns a transport that failed into a refusal of that part. With the second mount away at the proof, the policy was shown `/a.md` alone, and both paths again when the mount was back (EXECUTED, proof). Consequence if built: a yes given for both files meets a step of another digest. A policy that asks about any change asks again about half of the call, and the yes is dropped. A policy that asks only about the mount that is away asks nothing, so step 10 claims the job and ends it with "no policy asks the question that was answered". Decision 9 says of this very case that the approval is kept, and its test has one mount only. Closes with this text, at the end of step 5:
+
+> For the lone call, where the proof of any part, or of any pair of a copy across mounts, gives a failure that may pass (decision 9), `_admit` answers those failures, with no claim. No policy is asked and nothing is dispatched. A part refused for another reason is cut away as today. Reason: a mount that is away for a moment is no change of the step, and the answer was given for the whole of it.
+
+Where some part was refused for good beside it, `_admit` answers only the failures that may pass, so the fourth row of decision 9 holds.
+
+Test: `test_a_failure_that_may_pass_leaves_the_job_waiting` gains a batch over two mounts with one away at the proof, under a policy that asks about every change and under one that asks only about the mount that is away: the row's revision is the same, 0 policies are asked, and the next yes changes both files.
+
+**L8. The comparison of decision 12 does not say which stop it is for.** `store_stop` is also called by the outermost running thing. A line whose first `edit` was approved and made, and whose second `edit` of the same file then asks, has a new vid for that path by its own act. As written the second stop is a conflict. No job of this part meets it, but parts 8 and 9 build on the sentence. Fix text, after "the seen vids of the new preview are compared with those the job held":
+
+> This is done only where the new stop stands at `seen_place`, the place the held vids belong to. A thing that went on and stops at a later place has made the earlier step, and its own change is no reason to refuse.
+
+`test_the_vids_go_to_the_step_their_place_names` gains the case: a test's own `Running` that stops at a second place on the file its first step changed is stored as waiting.
+
+**Checked in this round and found clean.** The state table of part 3 against each write, a stop at a second claim of a read among them. Parts 6 and 10 where they rest on decisions 8, 9 and 11: a refusal by a session's guard before `_admit` is in doubt at a second claim, as `looked` gives it, and a resume with `None` once a lease is over is a second claim, which uses no answer. The five statements of a resume still stand, since the amendment adds none. Every new test counts rows, versions, policies or statements, and none reads a clock.
+
+Note, not counted: decision 6 does not say what `claim()` answers when the store itself fails. The reading that agrees with decision 5 is that it answers the store's own fact and sets neither `held` nor `lost`, and the fourth and fifth rows of decision 9 then hold. One sentence in decision 6 would save the builder the guess.
+
+Disposition of round 2, on 2026-12-25: every finding is taken, and one probe was added, [proof](../probes/part-5/a_proof_that_fails_on_one_mount.py). **M4**: taken in decision 12, as a last rule with its reason, in the bullet "The answers" and in its test; the trace was run for what the policy is shown and for the vids, with a right taken away in place of a read-only mount (EXECUTED, proof); the rule is stated by whether the held vids are replaced with no comparison, so that a thing's stop at the empty place, which replaces none, drops nothing. **M5**: taken in decision 8, step 5, in decision 9 and in the test, which gains a copy across mounts (EXECUTED, proof); one departure: on a first claim the call goes on where what is left has the stored step digest, because a mount that was away at the stop too was never part of what was asked, and a test of its own holds it. **L8**: taken in decision 12 and its test; `recalled` holds the place of each answer, so that an answer given back at the vids' place is told from one at another. **The note**: taken in decision 6 and in `test_a_run_claims_once`. Beside the findings, decision 4 states that a question asked again after its step was another has its first id again, and choice 9 is new. No third round is held.
+
 ## Verdict
 
 Not yet: H1, H2 and H3, with M1, M2 and M3. The shape is sound, one saved call made again under one claim, one key and the vids that were shown; what must be settled is which calls that shape is about, and what a second claim may say when it does not know. On the draft whose SHA-256 begins `ce718ac1c44f`.
+
+2026-12-25, round 2: Not yet: M4 and M5. The three Highs and three Mediums of round 1 are closed, and no High stands. M4 and M5 are each closed by the text given in full above with its test, and L8 by its fix text. On the draft whose SHA-256 begins `1ab1fe85e77e`.

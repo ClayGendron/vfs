@@ -26,7 +26,7 @@ await finish_job(store, held, payload, lifetime=week)
 - **The destroy pass**, `expiry_destroyer` and `PassCursor` (READ, `src/vfs/kernel_store/destroy.py`). Built.
 - **`locking`**, which holds a session's row on Postgres (READ, `src/vfs/kernel_store/sessions.py:212`). Built.
 - **The rebuild doors of an authority**, `_REBUILD_DOORS` (READ, `src/vfs/authority.py:250`), and the rule for one, decisions 11 and 12 of [the door spec](../2026-11-25-a-bare-authority-constructor-is-closed-by-a-door-token/spec.md). Built.
-- **Part 2**, built before this part. Decision 2: the fields of `Job`, whose `turn` is a turn's id. Decision 3: the fields of `Interrupt`, and `asked_for`, "the ids of the people who may answer, sorted". Decision 4: a checked answer is JSON bytes. Decision 6: `StepPreview`. Decision 8: `JobPage(rows, next_after)`. Decision 13: `Answerer`, made by `answerer_of(authority)`, and the record of who answered. Decision 17: a saved call is `bytes`. Decision 19: `call_digest`, 64 hexadecimal characters.
+- **Part 2**, built before this part. Decision 2: the fields of `Job`, whose `turn` is a turn's id. Decision 3: the fields of `Interrupt`, and `asked_for`, "the ids of the people who may answer, sorted". Decision 4: a checked answer is JSON bytes. Decision 6: `StepPreview`. Decision 8: `JobPage(rows, next_after)`. Decision 13: `Answerer`, made by `answerer_of(authority)`, and the record of who answered. Decision 17: a saved call is `bytes`. Decision 15: no fact carries a job's id in its data. Decision 19: `call_digest`, 64 hexadecimal characters, is for the join, and `step_digest`, as long, is what a question and a recorded answer hold.
 
 ## Terms
 
@@ -82,7 +82,7 @@ A time is `DateTime(timezone=True)`, bound from `store.now()`. JSON is the text 
 | `session_life` | `String(26)` | yes | the session's life |
 | `turn_number` | `BigInteger` | yes | the turn it stopped in; 0 outside every turn |
 | `turn_id` | `BytewiseString(255)` | yes | that turn's id, for `Job.turn` alone |
-| `session_policies` | `Text` | no | JSON list of the names of the session's policies that judged at any stop, each once; `[]` |
+| `session_policies` | `Text` | no | JSON list of the names of the session's policies that judged at any stop, or that what was stopped may meet, each once; `[]` |
 | `kind` | `String(16)` | no | `call`, `line`, `tool` or `program` |
 | `verb` | `String(32)` | no | the verb of the step it stopped before |
 | `path` | `BytewiseString(MAX_PATH_LENGTH)` | yes | the first path that step names |
@@ -106,7 +106,7 @@ A time is `DateTime(timezone=True)`, bound from `store.now()`. JSON is the text 
 | `result` | `LargeBinary` | yes | the result, under the same bound |
 | `pages` | `Text` | no | decision 4 |
 
-Two columns are more than the plan lists. Part 2's `Job` prints a turn's id and the time of the first store, so `turn_id` and `created_at` are needed. The plan's "who ended the job and the reason" is one column, because part 2 puts both in one record.
+Two columns are more than the plan lists. Part 2's `Job` prints a turn's id and the time of the first store, so `turn_id` and `created_at` are needed. The plan's "who ended the job and the reason" is one column, because part 2 puts both in one record. Part 6 adds one more, `session_write_guard`, a `Boolean` that is null for a job with no session, and with it the field `write_guard: bool` of `JobSession`.
 
 The question, the preview and the answers are always in the row. Part 2's constants bound the first (2,000 characters and two parts of 64 KiB), part 4 bounds the second, and each answer is at most 64 KiB. A job with many answers writes their list again at each one. That grows with the square of the answers, which are a person's acts, so no cap is set.
 
@@ -171,7 +171,7 @@ They are stdlib dataclasses, `frozen=True, slots=True, kw_only=True`. The module
 | Value | Fields |
 |---|---|
 | `JobSession` | `owner_id`, `id`, `life`, `turn_number`, `turn_id: str \| None`, `policies: tuple[str, ...]` |
-| `JobWork` | `kind`, `saved: bytes`, `fingerprint: str \| None = None`, `journal: bytes \| None = None`, `replaces_journal: bool = False` |
+| `JobWork` | `kind`, `saved: bytes`, `fingerprint: str \| None = None`, `journal: bytes \| None = None` |
 | `JobStop` | `authority`, `interrupt: Interrupt`, `place: str`, `question_digest`, `step_digest`, `verb`, `path: Path \| None`, `paths_count`, `session: JobSession \| None = None`, `work: JobWork \| None = None` |
 | `RecordedAnswer` | `interrupt_id`, `place`, `question_digest`, `step_digest`, `value: bytes`, `who: Answerer`, `answered_at` |
 | `PageSet` | `write_id`, `count`, `bytes` |
@@ -179,20 +179,18 @@ They are stdlib dataclasses, `frozen=True, slots=True, kw_only=True`. The module
 | `JobWritten` | `word`, `job: StoredJob \| None = None` |
 | `JobEnd` | `stored: bool`, `warning: ResultError \| None = None` |
 
-`replaces_journal` with no `journal` is a `ValueError`, raised when the `JobWork` is made: a journal is replaced by another and never by none.
-
 `place`, `question_digest` and `step_digest` of a `StoredJob` are `None` when its `question` column is null.
 
 `StoredJob` has two members of its own.
 
-- **`job`**, a property: part 2's `Job`. `started_by` is the actor's id and `expires_at` is `lapses_at`. `interrupt` is set only while the state is `interrupted`, as part 2's decision 2 requires. The `Interrupt` it holds is built from `question` and `preview`, with `asked_for` the distinct ids, sorted, of the authority's subjects of kind `user`: one person may stand in an authority twice, with different scopes. With the id twice the insert of a stop was refused as unavailable and the upsert of a claim raised `ValueError`; with it once both were stored (EXECUTED, last).
+- **`job`**, a property: part 2's `Job`. `started_by` is the actor's id and `expires_at` is `lapses_at`. `interrupt` is set only while the state is `interrupted`, as part 2's decision 2 requires. The `Interrupt` it holds is built from `question` and `preview`, with `asked_for` the distinct ids, sorted, of the authority's subjects of kind `user`: one person may stand in an authority twice, with different scopes. With the id twice the insert of a stop was refused as unavailable and the upsert of a claim raised `ValueError`; with it once both were stored (EXECUTED, last). `people_of(authority)` of `src/vfs/authority.py` gives these ids (part 4, decision 10). This part lands first, so it adds the function, and part 4 uses it.
 - **`claimed_again`**, a property: `claims - claims_at_stop > 1`, the plan's second claim.
 
 The job's id is made by the caller, because part 4 derives an interrupt's id from it before anything is stored. `new_job_id()` in the store's module is `secrets.token_hex(16)`. An id is a name and never a credential.
 
 ### 6. The join digest is one function, and it is over the owner, the session, the kind of join and the work
 
-`join_digest(authority, session, kind, work)` is `digest(["vfs.job.join.1", owner_key(authority), [owner id, id, life], kind, work])`, with three empty strings for no session. `kind` is the verb, `cli` or `exec`, and `work` is `call_digest` or a running thing's `inputs_digest()`, both the caller's to give. The function is in `src/vfs/jobs/records.py`, and `digest` is that of `request_keys.py`.
+`join_digest(authority, session, kind, work)` is `digest(["vfs.job.join.1", owner_key(authority), [owner id, id, life], kind, work])`, with three empty strings for no session. Part 6 puts the sorted names of `session.policies` after the life, with an empty list for no session. `kind` is the verb, `cli` or `exec`, and `work` is `call_digest` or a running thing's `inputs_digest()`, both the caller's to give. The function is in `src/vfs/jobs/records.py`, and `digest` is that of `request_keys.py`.
 
 `owner_key` counts names alone (READ, `src/vfs/authority.py:653`). So the same people calling with other scopes join the waiting job, and it is carried on under the scopes it was stored with.
 
@@ -207,13 +205,13 @@ The job's id is made by the caller, because part 4 derives an interrupt's id fro
 3. **The commit.** It holds the session (decision 8), inserts the row, inserts the subjects in one statement of at most 192 binds, and inserts the last group of pages. The insert is `ON CONFLICT DO NOTHING` on the partial index, with the predicate written as text, since Postgres matches an index to it only so.
 4. **A lost insert.** The same transaction reads the row that won and answers as step 1 does. When that row has lapsed, it deletes it by its id and the revision it read, then, only when that removed the row, its subjects, and inserts again either way: a holder's finish or stop may have landed since the read. By the id alone, a finish that had been answered as stored was then removed; with the revision it stayed (EXECUTED, last). When it is gone, because it ended meanwhile, it inserts again. After `JOIN_TRIES`, 3, it raises `KernelStoreUnavailable` with a retryable `vfs.unavailable`: `the same call kept being stored and ended while this one was made; send it again`.
 
-The words are `stored`, `joined`, `running` and `no_turn`. Part 4 turns `running` into the plan's retryable `vfs.unavailable`.
+The words are `stored`, `joined`, `running` and `no_turn`. Part 4 turns `running` into the plan's retryable `vfs.unavailable`, which holds no id of the job.
 
 With no page and no session it is three statements: one read, and two in one commit. A join is one. Twenty equal stops from two stores at once left one row and gave one id on both engines, and so they did where a lapsed row held the digest (EXECUTED, rivals).
 
 The index covers `running` because an index over `interrupted` alone lets a second job in, and then refuses the first its next stop (EXECUTED, [the join probe](probes/part_3_a_join_that_covers_a_job_being_carried_on.py)).
 
-A join writes nothing, so it adds no name to `session_policies`: the job stays the first call's, and goes on under the policies that judged that call.
+A join writes nothing, so it adds no name to `session_policies`: the job stays the first call's, and goes on under the policies that judged that call. From part 6 on it needs to add none: the names are in the digest, so a job that is joined holds at least the names the joining call would have given.
 
 A caller cancelled before the commit has no job. One cancelled after it has a job it never heard of: the same call made again joins it, a list shows it, and it lapses.
 
@@ -269,7 +267,7 @@ No transaction is open while the work runs. Work longer than the lease can be cl
 - `stop.interrupt` carries the new interrupt's id and this job's id. It writes the question, the preview, the verb, the path and the count from `stop`. `claims_at_stop` becomes `claims`, `first_claimed_at` and `lease_ends_at` become null, and `stopped_at` is now.
 - `answers` is the whole list to keep, or `None` to leave it. A run with no claim passes the old ones and the new one. A run that must record nothing after its claim passes the old ones.
 - **`stop.work` given** writes `kind`, `saved` and `fingerprint` again. **`None` leaves them**, for a stop at the empty place. A job of another kind than `call` refuses a `work` of the kind `call`, by `ValueError`, since the plan says it never turns back.
-- **`work.journal`** is added after the writes the row names. With `replaces_journal=True` it takes their place. This is needed because part 7 replaces a finished script's entries by one reply, and those entries may have been stored at an earlier stop.
+- **`work.journal`** is added after the writes the row names, and never takes their place. A journal that grew shorter is still an addition: the encoding of [part 7](part-7-a-line-run-again-on-its-recorded-replies-does-what-it-did-and-says-when-it-cannot.md), decision 10, carries its own cut, so an entry read back at a position already taken drops everything from that position on, and part 8 appends `journal.changes()` as it is. A flag that replaced the stored journal would be used by nothing.
 - The authority, the owner, the join digest, `created_at`, and the session's owner id, id, life and turn never change. A `stop` of another authority or another job's id is a `ValueError`.
 - **`session_policies` grows.** It becomes the names it held and then those of `stop.session.policies` that are not among them, in order. Reason: a line may be judged by a policy of its session at its second question and not at its first, and a job that any of them judged is resumed only through a handle that carries them. The names are read from the `StoredJob`, and the guard on the revision keeps two stops from losing one. A `stop.session` of `None` adds no name. One whose owner id, id, life or turn number is not the job's is a `ValueError`, and so is any session given for a job that has none.
 - Where the job has a session, decision 8's two statements come first. On `no_turn` nothing is written, and the caller ends the job with `cancel_job`.
@@ -299,7 +297,7 @@ A result is a part like the others: in the row to 64 KiB, in pages beyond, with 
 1. The jobs of that life that are `interrupted` and have not lapsed, and whose `turn_number` is at least `from_turn` where one is given, become `cancelled`. It returns how many.
 2. The subjects of the jobs of that life that are `cancelled` with that very `lapses_at` get it too.
 
-It drops no part. A job that is `running` is left to finish. It changed 200 of 300 jobs from the second turn of three, and then the other 100 (EXECUTED, lists).
+It drops no part. A job that is `running` is left to finish. It changed 200 of 300 jobs from the second turn of three, and then the other 100 (EXECUTED, lists). Part 6 makes `life` several lives, `lives: Sequence[str]`, cut by `store.key_chunks`; the second statement is then left out where the first changed no row, and `from_turn` is lawful with one life.
 
 **Its caller holds the session's row first**, by the `FOR UPDATE` of a rewind or by the update that frees a removed session's name. Each of the two waits for every stop that decision 8 holds. The close of a removal, which sets `removed_at` alone, does not wait for them, so a cancel in that commit could miss a job. Of the three statements, run on the real `vfs_sessions` of Postgres while a stop's hold stood, the first two waited and the close did not (EXECUTED, lapse).
 
@@ -359,6 +357,7 @@ A lapsed job's pages go in the same pass as its row, since `jobs` is registered 
 - `state` is one state or `None`. A lapsed job is never given. `limit + 1` rows are read. The page is the first `limit` of them, and `next_after` is set when the one beyond was there.
 - `next_after` is made from the last row read for the page, decoded or not: its job id, and in a person's list the `lapses_at` of its `vfs_job_subjects` row, written as the microseconds since 1970, a hyphen and the id. An `after` of neither form raises `ValueError("after is not the next_after of a page of jobs")`, which part 5 answers as `vfs.invalid`. So do `subject` and `life` together, and `owner` without `subject`, by `ValueError`.
 - It reads no `saved`, `result`, `answers` or `pages`.
+- Part 6 adds `shown: Callable[[Authority], bool] | None = None`, lawful only with `life` and asked about each row after it is read, so a page may then hold fewer rows than `limit`.
 - A row that cannot be decoded is left out, and one `WARNING` on the logger `vfs.kernel_store.jobs` names its id. One damaged row must not hide every other job.
 
 A person's list visits the rows it returns, and besides them those that `state` or `owner` leaves out. In it a job that is claimed moves toward the end, so one walk may show it twice. A job that finishes, is cancelled or stops again inside its lease moves back by at most `JOB_LEASE_SECONDS`, where one lifetime is in use, so one walk may miss it, and the next one shows it. A walk of one row a page missed a job that finished after the first page, and gave the one that only waited (EXECUTED, last). A session's list visits all of that session's jobs. The system's list visits lapsed rows that no destroy has removed, and the system is who calls `destroy`.
@@ -446,7 +445,7 @@ Each is written first and seen failing. A test of the store runs on `BOTH_ENGINE
 - `test_a_second_claim_is_known_by_the_counts`: `claimed_again` after one claim, two, a stop and one more; `first_claimed_at` stays through the second and is null after a stop.
 - `test_a_claimed_job_outlives_its_lease_by_a_lifetime`: a lifetime of 10 seconds; at 305 seconds the same call answers `running`, `find_job` and the person's list give the job, a second claim wins, and a finish by its holder is stored; a job claimed 60 seconds before a lapse of 7 days is still found a day later; each claim is 2 statements, and a lost one is 1.
 - `test_a_held_change_after_the_lapse_puts_its_people_back`: a pass is stopped after the chunk that removed the people of a lapsed running job; a held finish, a held stop and a held cancel are each stored, and the person's list shows each job; where the job's row has gone too, each is lost and no row of people is made.
-- `test_a_job_that_stops_again_keeps_its_work_or_takes_new_work`: with and without a claim; the answers left and replaced; `call` to `line`, and `line` to `call` refused; the journal added to and replaced; the subject's lapse moved; a job stored with no policy of its session and stopped again with one names it, a third stop with another names both, and one with none names both still; a stop of another life or turn, and one with a session for a job that has none, is a `ValueError`.
+- `test_a_job_that_stops_again_keeps_its_work_or_takes_new_work`: with and without a claim; the answers left and replaced; `call` to `line`, and `line` to `call` refused; the journal added to; the subject's lapse moved; a job stored with no policy of its session and stopped again with one names it, a third stop with another names both, and one with none names both still; a stop of another life or turn, and one with a session for a job that has none, is a `ValueError`.
 - `test_a_job_is_not_stored_under_a_turn_that_is_gone`: `no_turn` for a session removed, one of another life and a missing turn; 0 rows and 0 pages; turn 0 is stored.
 - `test_a_stop_against_the_rewind_of_its_turn_leaves_no_job_waiting`: the stop is held at a seam until the rewind holds the session, and the reverse; 0 jobs wait under the turn. It fails on Postgres when decision 8's statements are one.
 - `test_a_sessions_cancel_is_two_statements_in_the_callers_transaction`: 300 jobs in three turns, with and without `from_turn`; a running and a lapsed job untouched; a rollback leaves all.
@@ -462,7 +461,7 @@ Each is written first and seen failing. A test of the store runs on `BOTH_ENGINE
 - `test_a_job_that_cannot_be_read_is_named_and_hides_no_other`: one column at a time made wrong; the words hold no stored value; the list gives the others and logs once.
 - `test_a_root_that_names_no_place_stores_no_job`: `vfs.unsupported` and 0 statements; a root in memory stores one.
 
-`tests/jobs/test_records.py`, new: `test_a_join_digest_moves_with_each_thing_it_is_over`: and not with a scope, a source or the order of subjects. `test_a_stored_job_is_a_public_job`: each state; a question only while it waits; `asked_for` leaves out a service; a person named twice with different scopes is one id. `test_a_journal_is_never_replaced_by_none`: `replaces_journal=True` with no journal is a `ValueError`. `test_a_recorded_answer_comes_back_equal_from_its_text`: the keys of the object, a `value` beyond ASCII, and the time in UTC.
+`tests/jobs/test_records.py`, new: `test_a_join_digest_moves_with_each_thing_it_is_over`: and not with a scope, a source or the order of subjects. `test_a_stored_job_is_a_public_job`: each state; a question only while it waits; `asked_for` leaves out a service; a person named twice with different scopes is one id. `test_a_recorded_answer_comes_back_equal_from_its_text`: the keys of the object, a `value` beyond ASCII, and the time in UTC.
 
 `tests/test_authority.py`: `test_an_authority_comes_back_equal_from_its_record`: every door, `edge` included; a record with an unlawful name, a system actor with a subject, a missing field and a folder outside `/tmp` are refused.
 
@@ -484,7 +483,7 @@ No right of a file changes, so there is no leak test of rights. The test of the 
 **In.** One pull request, green at its end.
 
 - New: `src/vfs/kernel_store/jobs.py`; `src/vfs/jobs/records.py`; the tests named; `tests/support/job_records.py`.
-- Changed: `src/vfs/models/kernel_rows.py`; `src/vfs/kernel_store/store.py` (`place_named`); `src/vfs/authority.py` (the record and its door); `src/vfs/jobs/values.py` (`JOB_LIFETIME` and its check); `src/vfs/result_errors.py` (a docstring); `src/vfs/base.py` and `src/vfs/sync.py` (`job_lifetime`, and the two destroyers in `base.py`); the tests listed; the pages below.
+- Changed: `src/vfs/models/kernel_rows.py`; `src/vfs/kernel_store/store.py` (`place_named`); `src/vfs/authority.py` (the record and its door, and `people_of`); `src/vfs/jobs/values.py` (`JOB_LIFETIME` and its check); `src/vfs/result_errors.py` (a docstring); `src/vfs/base.py` and `src/vfs/sync.py` (`job_lifetime`, and the two destroyers in `base.py`); the tests listed; the pages below.
 
 `base.py` imports the two makers, `jobs_destroyer()` and `job_pages_destroyer()`, and no SQLAlchemy, as the lint asks.
 
@@ -513,7 +512,7 @@ No right of a file changes, so there is no leak test of rights. The test of the 
 
 ## Not checked
 
-- Nothing was built in the tree. The prototype holds the columns the statements read, and not all of decision 2's, and the text of an item of `answers` was not written. `stop_again`, `cancel_job`, the replaced journal, the list of a session and the system's were not run.
+- Nothing was built in the tree. The prototype holds the columns the statements read, and not all of decision 2's, and the text of an item of `answers` was not written. `stop_again`, `cancel_job`, the list of a session and the system's were not run.
 - Postgres ran on version 16 alone. The rule of decision 8 is that of READ COMMITTED in every version (INFERRED).
 - The two orders of locks of decision 9 were run for a finish against the pass. A held stop, a held cancel and a stop that replaces a lapsed row were not. The names of a session's policies were joined in Python alone, and no stop wrote them.
 - How long the last call of a pass holds SQLite's writer over many named pages was not measured.

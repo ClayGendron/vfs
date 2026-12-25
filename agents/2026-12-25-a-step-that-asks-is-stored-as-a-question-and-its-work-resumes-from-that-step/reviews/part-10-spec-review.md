@@ -107,8 +107,65 @@ And a test: `test_a_question_no_answer_fits_is_put_three_times`: a strict model 
 
 ## Disposition
 
-Awaits the answers.
+2026-12-25, after round 1.
+
+- **H1**: taken in decision 6, "What `resume` or `_carry_on_job` answered", and Tests: a storage that is away hides the question only where the job still waits on the question the state names, and a job that waits on another question is always asked about. Departure: the test of a passing failure is part 5's `may_pass` and not `retryable` alone, since a transport that failed leaves `retryable` false and part 5 keeps the job for it too. `test_a_new_question_is_asked_though_a_mount_is_away` is added.
+- **M1**: taken in a new decision 12, in decisions 6 and 8, Scope and Tests: `_carry_on_job` takes up a running job alone and is handed no answer. One more way was found by which `None` reached `resume`, a form of one field accepted with that field missing; decision 3 now raises there, and the question is put again.
+- **M2**: taken in decision 4, decision 9 and Tests: the state holds a round, and `ASK_ROUNDS` is 3. Departure: `question` makes no request after the last round, in place of `carried` setting `ask` to false; the reply is the same. The SDK's client put such a question ten times and raised, and with a bound of three its agent read the refusal (EXECUTED, `probes/part-10/an_answer_no_client_can_give.py`).
+- **M3**: taken in decision 2, the example, Tests and choice 4, with a departure. The fix text indents the preview alone and leaves the message to its author. A message that opens an HTML comment then hid every line after it, the indented preview included, and a connected server writes the message of its own question (part 9, decision 13). So the whole text is indented, beneath one fixed line that keeps the indent when a client strips the message or takes a common indent off it (EXECUTED, `probes/part-10/how_a_markdown_reader_draws_a_question.py`). The line of "Not checked" on Markdown is replaced by one that says which reader was run.
+- **L1**: taken in decision 8, with one departure: a refusal for `cli` or `exec` goes through `run_of` after it is made. `refused("cli", ...)` alone has status 0 on a failed run (EXECUTED, the probe of M2).
+- **L2**: taken in decision 6 and the how-to, with the warning that the ended job's call may have been made, so the file is read first.
+- **L3**: taken in decision 8, with the budgets handed to `LineCall.parse`, since the capture needs its cap before `reply`.
+- **L4**: taken in decision 6, with a crossing test for part 8.
+- **L5**: taken in decision 3 and Tests, and widened: any other `oneOf`, `anyOf`, `allOf` or `not` makes no form either, but the two titled lists of texts that a connected server writes are kept as they are.
+
+## Round 2
+
+Dated 2026-12-25, the last round. By a fresh reader. The amended draft (SHA-256 beginning `d1ececde0a38`) was read whole from the working tree against round 1 and its Disposition, with part 5's decisions and the places of parts 2, 4 and 9 it rests on, and `serve.py`, `line_tool.py`, `verb_tool.py` and `_admit`. The probes of the drawn question and of the unfit answer were run again and gave what their outputs say. One throwaway probe asked how a line that holds only a no-break space is escaped, indented and drawn, and what a fact's message says. Every step was reached inside the box. The labels are those of the first paragraph.
+
+**The round-1 findings.**
+
+- **H1: closed for the case it named.** A job that waits on another question is always asked about, and the test names both ways to it (READ). The same silence is left on one narrower way, where the question is the same: M4.
+- **M1: closed.** `_carry_on_job` takes up a `running` row alone, and a row that moved to any other state is answered as the look answers it (READ, decision 12). Part 5's second claim leaves `given` as `None` and offers nothing (READ, part 5, decisions 6 and 11). `NoAnswerError` closes the other way.
+- **M2: closed.** The count is in the sealed state, so a client cannot change it. Three questions and then the refusal (EXECUTED, the probe run again).
+- **M3: closed for the change itself.** With the fixed line and the indent, no line of the preview was lost in any of the three readings (EXECUTED, the probe run again). One edge is left in a message: L6.
+- **L1, L2, L3, L4, L5: closed.** `run_of(refused("cli", ...))` names `cli` (EXECUTED), and has status 126 where the saved probe prints it (EXECUTED). A `Cancel` of a job whose lease is over ends it with the in-doubt fact, as the text says (READ, part 5, decision 13).
+
+**The departures, judged.**
+
+- **`may_pass` in place of `retryable`: sound.** A transport that failed gives `retryable` false and the retry class `transient` (EXECUTED), and part 5 keeps the job by the same test.
+- **`question` makes no request after the last round: sound.** The reply is the same, and one function holds the bound.
+- **The whole text indented beneath a fixed line: sound, and better than the first fix text.** Choice 4 takes the side that can be changed later.
+- **A refusal for a line goes through `run_of` after it is made: sound.**
+- **The titled lists kept as forms: sound.** They are part 9's own (READ, part 9, decision 13).
+
+**The questions, answered again on the amended text.**
+
+1. Every row of decision 6 holds against part 5's states. `None` reaches no policy.
+2. The reply that leaves out the job is right for one path. For a batch it is still silent about the other paths in one case: M4.
+3. The type, the job and the image are right for a verb, `exec` and a line.
+4. The owner key: as round 1 found, and unchanged. No wrong caller is let in. A client whose id changed is refused, and the job waits.
+5. A question that no answer fits ends after three rounds.
+6. The change cannot be hidden from a CommonMark reader. A part of a message can: L6.
+
+**M4 (new, Medium). For a keyed batch, the reply that leaves out the waiting job names one path and is silent about the others** ([decision 6](../part-10-over-mcp-the-question-goes-to-the-client-and-the-same-call-made-again-finishes.md#6-a-call-that-carries-a-state-never-makes-the-call-anew), the first bullet of "What `resume` or `_carry_on_job` answered"). The amendment keeps the rule for a job that waits on the same question, and says that the agent "may call again". Take a `write` over `/a` and `/b`, on two mounts, sent with the caller's own `request_key`, which the served verbs offer (READ, `src/vfs/mcp/schemas.py:151`). The user approves, and the storage of `/b` is away. The kept answers are looked up first, and a lookup that failed for a while makes `_admit` answer "those failures", with no policy asked and nothing dispatched (READ, part 5, decision 8, step 3). So the question is the same, the only fact is that of `/b`, and the first bullet holds. The reply is `write errors: ERROR /b/x.md: Unavailable` with `Retry shortly` (EXECUTED, on an answer of that one fact). That `/a` was not written is not said (INFERRED). An agent that repeats `/b` alone makes another call, and the approved change of `/a` is never made. This is H1's consequence. It is a Medium because it needs a caller's key, two mounts and a storage lost between the question and the answer. Closes with this text, after "The agent reads that a storage was away and may call again.":
+
+> Where the job names more than one path (`job.paths_count` above 1), one fact is put first in that reply: `classified(ErrorKind.unavailable, job.path, retryable=True)` with the detail `no part of this call was carried out; make the whole call again as it was`. A lookup of a kept answer that failed gives the fact of its own mount alone, and a reply of that would not say that the other paths were not changed.
+
+And a test in `tests/mcp/test_asking.py`: `test_a_keyed_batch_that_was_not_carried_out_says_so_of_the_whole`: a `write` with a `request_key` over two mounts, the second lost between the question and the approval; the reply begins with that fact, holds the fact of the second mount and none of the kind `vfs.interrupted`; neither file changed; the same call made again, with the mount back, is asked about and writes both. Mutant: the fact is left out.
+
+**L6 (new, Low). A message line that holds only a no-break space is called blank and ends the indented block** ([decision 2](../part-10-over-mcp-the-question-goes-to-the-client-and-the-same-call-made-again-finishes.md#2-the-question-shown-is-the-interrupts-own-text-indented-beneath-one-fixed-line)). The amendment does not say what blank means, and its probe uses `str.strip`. That takes U+00A0, U+2003 and U+3000 for blank, `shown_text` lets each through, and CommonMark does not take them for blank. A message of such a line, then `it deletes <!-- every contract --> one file` and an image, was drawn as prose: the comment was gone and the image was an image. The preview, after its blank line, was drawn whole (EXECUTED). With four spaces before every line that is not empty, all of it was drawn as it stands (EXECUTED). Fix text, in place of "each line that is not blank has four spaces before it": "each line that is not the empty text has four spaces before it. A line of spaces alone gets them too: a no-break space is blank to `str.strip` and not to CommonMark, where it would end the indented block." `test_every_line_of_a_question_is_indented` says "not empty" in the same way, and its message gains a line of one no-break space.
+
+**L7 (new, Low). A fact shown above the question does not say which path it is about** ([decision 2](../part-10-over-mcp-the-question-goes-to-the-client-and-the-same-call-made-again-finishes.md#2-the-question-shown-is-the-interrupts-own-text-indented-beneath-one-fixed-line), "When a round has carried an answer"). A fact is shown by its `message`, and that of a storage that is away is the one word `Unavailable` (EXECUTED). Decision 6 now rests on the user reading the fact of the lost mount above the second question. Fix text, in place of "one line each, by their `message` through `shown_text`": "one line each, as `{path}: {message}`, or the message alone where the fact has no path, through `shown_text`". The test of the new question beside a lost mount then looks for the path in that line.
+
+**Checked and found clean in the amended text.** The state is 77 bytes with a round of one digit. The indent of at most 20 entries of 40 lines and a message of 2,000 characters is about 8 KB, as the cost says (INFERRED from part 4's bounds). No new statement, lock or wait is added. `LineCall` and `make` fit `call_cli` and `VerbCall.run` as they stand (READ). The scope is still one pull request.
+
+Disposition of round 2, on 2026-12-25: **M4** taken in decision 6 and Tests, and widened: the fact on the whole call is put first for every job of the kind `call`, and not only where `job.paths_count` is above 1, since a mount that was away at the stop too is not counted there; it is not put for a line, whose earlier commands did run; and it needs no caller's key, since part 5's decision 8, step 5, now answers a mount lost at the proof of rights in the same way, so the test is `test_a_batch_that_was_not_carried_out_says_so_of_the_whole`, with a key and without one, and the second half of `test_a_new_question_is_asked_though_a_mount_is_away` moves into it (EXECUTED for the words of the reply, `probes/part-10/what_a_batch_that_was_not_carried_out_says.py`). **L6** taken in decision 2 and Tests as written, and run over every space that `shown_text` lets through (EXECUTED, `probes/part-10/a_line_that_holds_only_a_space.py`). **L7** taken in decision 2 and Tests as written. No third round is held.
 
 ## Verdict
 
 Not yet: H1, a new question hidden behind a mount that is away, and M1 to M3, a `None` that may stand as an answer, a question asked without an end, and a line of the change that a client can hide. On the draft `02d3d5b7390f` over `0b0dbfda`.
+
+2026-12-25, round 2, on the draft `d1ececde0a38` over `0b0dbfda`: Not yet: M4, a keyed batch whose reply does not say that the other paths were not changed. H1 to M3 and L1 to L5 are closed. M4, L6 and L7 each carry the text that closes them, and none changes a decision.
+
+2026-12-25, after round 2, with no review held of it: one bullet was added to decision 6 and one test to Tests. Part 9's second amendment found that a tool changed after the stop answers `vfs.conflict` with its job still waiting, and that decision 6 would then put the same question up to three times. Such a refusal is now sent without the job and is not asked about. A second sentence, handed over by this part to part 5, was not written there: it would change what the fifth row of part 5's decision 9 answers, and the case stays under "Not checked" here.

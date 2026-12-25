@@ -115,7 +115,7 @@ Step 4 is reached only by tests until part 5 enters a `Run`.
 
 A task that a policy starts copies the context and shares the object, so a question asked inside `gather` counts in the same row. A task the policy leaves behind finds it closed, and gets the `RuntimeError` in its own task (EXECUTED, stops).
 
-`recall` is `Callable[[str, int, str, dict[str, Any]], Recalled | None] | None`. It is given the raiser, `n`, the message and the schema's JSON. `Recalled` is a `NamedTuple` of `interrupt_id` and `value`, the bytes of the answer. It is how the context reaches a job's answers without `decisions.py` importing them, since that module sits below the store's records.
+`recall` is `Callable[[str, int, str, dict[str, Any]], Recalled | None] | None`. It is given the raiser, `n`, the message and the schema's JSON. `Recalled` is a `NamedTuple` of `interrupt_id` and `value`, the bytes of the answer. It is how the context reaches a job's answers without `decisions.py` importing them, since that module sits below the store's records. In part 5 `recall` may also answer an `Offered` raw answer, and `Verdict` gains `unfit`.
 
 ### 3. `require_approval` is `interrupt` with `Approval`, turned into a decision
 
@@ -225,7 +225,7 @@ Steps 3 and 6 send their bodies to the pool by `call_offloaded(offload_pool(), .
 
 `no_turn` cannot come back, since no session is passed. Part 6 adds it with the session.
 
-For a lone call the kind is `call`, the body is `encode_call(saved)`, the kind of join is the verb, and the work is `call_digest`.
+For a lone call the kind is `call`, the body is `encode_call(saved)`, the kind of join is the verb, and the work is `call_digest`. Part 9 gives `stop_call`, and `_admit` which hands it on, the keyword `fingerprint: str | None = None`, stored with a job of the kind `call` whose call is an `exec` of a tool or of a connected server's tool, and joined over with its `call_digest`.
 
 A call that joins gets the waiting job as it was stored, with that job's preview. The one just made is dropped. Its cost is the two reads.
 
@@ -235,7 +235,7 @@ A call that joins gets the waiting job as it was stored, with that job's preview
 - the interrupt's id is the first 32 characters of `digest(["vfs.interrupt.1", job_id, place, raised_by, n])`;
 - the question's digest is `digest(["vfs.question.1", message, json_schema])`.
 
-Reason: the job source's decision 9, with its NUL-joined text replaced by the one canonical form the tree has. `details` is in neither digest.
+Reason: the job source's decision 9, with its NUL-joined text replaced by the one canonical form the tree has. `details` is in neither digest. Part 5 makes the interrupt's id over the question's digest and the step's digest too, `["vfs.interrupt.1", job_id, place, raised_by, n, question_digest, step_digest]`, so that an id names one question about one step.
 
 `Interrupt.expires_at` is the store's `now()` and the lifetime. The row's own time is the one a reader is given.
 
@@ -289,7 +289,9 @@ The module holds `Run`, `Running`, `CannotStop`, `PendingStop`, `cannot_stop` an
 
 **`let_through` is how a thing learns of a change in time.** `_admit` calls it on every running thing, outermost first, for each step it lets through, but for those a policy makes while it is asked, with the public call. It is synchronous, may be called twice for one call of a connected server, and does no more than note what it is told. A thing whose `refusal()` speaks of changes counts one from that moment, and not from the moment it lands. So a change that is still on its way refuses the stop. Which steps count is each kind's own, by the verb and, for an `exec`, by its path. A change that the storage then refuses stays counted, so a tool whose `edit` failed cannot be stopped later in that run, although no file changed: an `edit` whose text is not there was let through and then answered `vfs.invalid` (EXECUTED, told). This is the safe side: a failure may be in doubt, and nothing in the seam says that a call has ended. A way to take a count back can be added.
 
-**`PendingStop`** is a frozen value of `authority`, `interrupt`, `place`, `question_digest`, `step_digest`, `verb`, `path`, `paths_count` and `seen`. It is what a stop holds before it is known what is stored with it.
+**Part 8 adds two more methods.** `stop_call` awaits `make_ready()` on every running thing, outermost first, after the preview and before the second look at `stopped` described below; `printed(fs, journal)` gives what a thing had printed, for a `Cancel`. A stand-in does nothing in the first.
+
+**`PendingStop`** is a frozen value of `authority`, `interrupt`, `place`, `question_digest`, `step_digest`, `verb`, `path`, `paths_count` and `seen`. It is what a stop holds before it is known what is stored with it. Part 6 adds `session: JobSession | None = None`, for a thing that stores its stop at its end.
 
 **The context.** `run_thing(fs, thing)` is a context manager that adds a thing beneath those that run. `things(fs)` gives those of one file system, outermost first. They are kept by file system, as `CallContext.consulting` is, so a tool that calls another file system makes that one's own calls. A plain tool's thread copies the context, and so sees them.
 
@@ -318,7 +320,7 @@ The last two are not in the plan. Without them a policy that asks about `/tmp` o
 
 `KINDS: Final[Mapping[JobKind, Callable[[object, StoredJob, bytes], Running | ResultError]]] = MappingProxyType({})`. Its docstring says that each kind adds itself there, and that `call` has no entry. Its rung is that of `vfs.tool_edges`, above the shell, the catalogue and the connected servers, and beneath `vfs.base`.
 
-`Run` is a frozen value of `job_id` and `answers`, a mapping from an interrupt's id to a `GivenAnswer` of `place`, `question_digest`, `step_digest` and `value`. `in_run(fs, run)` sets it and `current_run(fs)` reads it. Where one is set, `_admit` hands `judge` a `recall` that finds the answer by the interrupt's id, uses it where its place, question's digest and step's digest are all equal, and only when every running thing's `answer_holds(place)` is true. Where a `Run` holds an answer at this place, `_admit` works out the step's digest before it calls `judge`, by `call_offloaded(offload_pool(), ...)`, and the `recall` closes over it. Reason: `recall` is synchronous and runs on the loop, and the digest hashes every body of a batch. A call with no `Run`, and one at a place no answer is for, never works it out. Part 5 adds the given answer, the claim, the door and the thing, and what a stop inside a `Run` does.
+`Run` is a frozen value of `job_id` and `answers`, a mapping from an interrupt's id to a `GivenAnswer` of `place`, `question_digest`, `step_digest` and `value`. `in_run(fs, run)` sets it and `current_run(fs)` reads it. Where one is set, `_admit` hands `judge` a `recall` that finds the answer by the interrupt's id, uses it where its place, question's digest and step's digest are all equal, and only when every running thing's `answer_holds(place)` is true. Where a `Run` holds an answer at this place, `_admit` works out the step's digest before it calls `judge`, by `call_offloaded(offload_pool(), ...)`, and the `recall` closes over it. Reason: `recall` is synchronous and runs on the loop, and the digest hashes every body of a batch. A call with no `Run`, and one at a place no answer is for, never works it out. Part 5 adds the given answer, the claim, the door and the thing, and what a stop inside a `Run` does. It makes `Run` a mutable class, and nothing in this part relies on it being frozen.
 
 ### The preview
 
@@ -344,6 +346,7 @@ Its reads are the public `stat`, `read` and `tree` as the caller, so every rule 
 - **Changed lines** are those of `compute_diff` (`src/vfs/models/versioning.py:97`) that begin with `+` or `-`, without the two headers. The sign is followed by a space. Its mark for a missing last newline is kept, since a change may be of that alone.
 - **A bytes body, or a text over the bound,** gives the note `2 bytes to 14 bytes`. An `edit` of such a file gives its `old` and `new` lines.
 - **The vid** is that of the row whose text was shown, so of the `read` where there was one. A `read` gives the text and the vid in one row (EXECUTED, reads). A storage that gives no vid leaves none. The `stat` names no columns: the default ones hold the `kind`, the `version`, the `vid`, the size and the `content_hash` that decision 16 reads (EXECUTED, facts).
+- **A lone surrogate** in what a preview shows is written as its escape, such as `\ud800`. Pydantic validates a text that holds one and then fails to write it as JSON (EXECUTED, [part 3's rows probe](probes/part-3/what_a_row_must_carry_output.md)), so an answer that carried such a job could not be dumped.
 - **`compute_diff` always runs on the offload pool.** It is Python's `difflib`, whose worst case grows with the square of the lines.
 
 A step that reads nothing, such as `grant`, is shown by its arguments. The job source had `None` there. Reason: a person asked about a `grant` must see the level, and one asked about an `exec` must see the words. Part 2 rules this in its decision 3.
@@ -511,7 +514,7 @@ Each is written first and seen failing. A store is in memory unless it says othe
 
 **In**
 
-- `src/vfs/decisions.py`, `src/vfs/judging.py`, `src/vfs/authority.py` (`people_of`)
+- `src/vfs/decisions.py`, `src/vfs/judging.py`, `src/vfs/authority.py` (`people_of`, where part 3 has not added it)
 - `src/vfs/jobs/running.py`, `src/vfs/jobs/kinds.py`, `src/vfs/jobs/stopping.py`, `src/vfs/jobs/preview.py`, `src/vfs/policies.py`, all new
 - `src/vfs/base.py`: `_admit`, `_exec_core`, `_exec_script_streams`, `_run_cli_call`, `_session_cli`, `_walk`, `_route_edge_batch`, `_route_pairs`, `exec_takes_input`, `_with_saved_output`, `add_mount`, `_held_back`, `_stop_kernel`, `_kernel`
 - `src/vfs/catalogue.py` and `src/vfs/mcp_servers/call.py`: the member `may_not_start` of the two runtimes

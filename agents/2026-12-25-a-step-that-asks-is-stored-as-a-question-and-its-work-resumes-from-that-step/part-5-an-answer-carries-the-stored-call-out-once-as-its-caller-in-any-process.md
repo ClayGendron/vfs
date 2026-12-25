@@ -1,8 +1,8 @@
 # An answer carries the stored call out once, as its caller, in any process
 
-A draft, written on 2026-12-25 against `dev` at `0b0dbfda`. It was [reviewed](reviews/part-5-spec-review.md) once on 2026-12-25 and amended, and nothing is built. It is part 5 of [the plan](plan.md) for spec 3 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md), "A step can be stopped, asked about and resumed". It serves domain B, story H4, "the durable run", and story H3 of [the roadmap](../../context/standards/roadmap.md). It is converted from decisions 16, 17, 19, 20, 22 to 24, 27, 29 and 31 of [the job source](../2026-11-22-a-job-is-interrupted-and-resumed/spec.md), decision 3 of [the ask source](../2026-12-06-a-policy-may-ask-its-caller-and-a-call-that-names-no-person-fails-instead/spec.md), and [the approved-exec source](../2026-12-17-an-approved-exec-judges-each-call-its-script-makes/spec.md). It rests on [part 2](part-2-a-question-an-answer-and-a-job-are-values-that-print-and-a-call-is-written-down-and-read-back.md), [part 3](part-3-a-job-is-a-record-in-the-roots-database-that-one-caller-at-a-time-may-claim.md) and [part 4](part-4-a-policy-that-asks-stops-the-call-and-stores-it-with-its-question-and-a-preview.md), which are not built.
+A draft, written on 2026-12-25 against `dev` at `0b0dbfda`. It was [reviewed](reviews/part-5-spec-review.md) twice on 2026-12-25; every finding is answered in the text, and nothing is built. It is part 5 of [the plan](plan.md) for spec 3 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md), "A step can be stopped, asked about and resumed". It serves domain B, story H4, "the durable run", and story H3 of [the roadmap](../../context/standards/roadmap.md). It is converted from decisions 16, 17, 19, 20, 22 to 24, 27, 29 and 31 of [the job source](../2026-11-22-a-job-is-interrupted-and-resumed/spec.md), decision 3 of [the ask source](../2026-12-06-a-policy-may-ask-its-caller-and-a-call-that-names-no-person-fails-instead/spec.md), and [the approved-exec source](../2026-12-17-an-approved-exec-judges-each-call-its-script-makes/spec.md). It rests on [part 2](part-2-a-question-an-answer-and-a-job-are-values-that-print-and-a-call-is-written-down-and-read-back.md), [part 3](part-3-a-job-is-a-record-in-the-roots-database-that-one-caller-at-a-time-may-claim.md) and [part 4](part-4-a-policy-that-asks-stops-the-call-and-stores-it-with-its-question-and-a-preview.md), which are not built.
 
-EXECUTED names one of six probes: [vids](probes/part-5/what_a_vid_held_from_the_stop_meets.py) ([output](probes/part-5/what_a_vid_held_from_the_stop_meets_output.md)), on SQLite and Postgres 16; [keys](probes/part-5/a_call_sent_again_under_a_jobs_key.py) ([output](probes/part-5/a_call_sent_again_under_a_jobs_key_output.md)); [answers](probes/part-5/an_answer_of_every_verb_as_a_payload.py) ([output](probes/part-5/an_answer_of_every_verb_as_a_payload_output.md)); [rivals](probes/part-5/rivals_that_resume_one_job.py) ([output](probes/part-5/rivals_that_resume_one_job_output.md)), on both engines; [about](probes/part-5/which_calls_a_resume_is_about.py) ([output](probes/part-5/which_calls_a_resume_is_about_output.md)); and [at work](probes/part-5/a_first_run_still_at_work.py) ([output](probes/part-5/a_first_run_still_at_work_output.md)), on Postgres 16. READ was read at the place named. INFERRED follows from the others.
+EXECUTED names one of seven probes: [vids](probes/part-5/what_a_vid_held_from_the_stop_meets.py) ([output](probes/part-5/what_a_vid_held_from_the_stop_meets_output.md)), on SQLite and Postgres 16; [keys](probes/part-5/a_call_sent_again_under_a_jobs_key.py) ([output](probes/part-5/a_call_sent_again_under_a_jobs_key_output.md)); [answers](probes/part-5/an_answer_of_every_verb_as_a_payload.py) ([output](probes/part-5/an_answer_of_every_verb_as_a_payload_output.md)); [rivals](probes/part-5/rivals_that_resume_one_job.py) ([output](probes/part-5/rivals_that_resume_one_job_output.md)), on both engines; [about](probes/part-5/which_calls_a_resume_is_about.py) ([output](probes/part-5/which_calls_a_resume_is_about_output.md)); [proof](probes/part-5/a_proof_that_fails_on_one_mount.py) ([output](probes/part-5/a_proof_that_fails_on_one_mount_output.md)); and [at work](probes/part-5/a_first_run_still_at_work.py) ([output](probes/part-5/a_first_run_still_at_work_output.md)), on Postgres 16. READ was read at the place named. INFERRED follows from the others.
 
 ## The outcome wanted
 
@@ -57,6 +57,7 @@ page = await fs.jobs(state="interrupted", authority=ada)
 - **More than the lone call passes `_admit`.** While one edit was made, the policy's own `read` and `write` as the system, and a `stat` made inside `decisions.within`, each passed it (EXECUTED, about).
 - **A lookup that failed is taken for an answer.** `replay_lookup` gives a refused outcome for it, and `None` only for a miss (READ, `src/vfs/mounts.py:466-472`). With one mount of a batch kept and the other's transport down, `_admit` answered the whole call. With one mount's database away, the other mount's part was still shown to the policy and written (EXECUTED, about).
 - **Not every failure that may pass says so.** A database that is away is `retryable`. A transport that failed is `vfs.unavailable.backend` with `retryable` false, and its retry class is `transient` (EXECUTED, about).
+- **A mount that is away changes the step.** Where the proof of rights fails on one mount of a batch, in passing or for good, the policy is shown the other mount's part alone. When the mount answers again, it is shown the first step again, over files that may have changed meanwhile (EXECUTED, proof).
 
 ## The problem
 
@@ -118,13 +119,15 @@ Without it, the answer is for whatever the job waits on. Consequence: two people
 
 **An id must then name one question about one step.** Part 4 makes it from the job, the place, the raiser and its count. A step that changed while it waited is asked about again under the same id. So the id is now over `["vfs.interrupt.1", job_id, place, raised_by, n, question_digest, step_digest]`. Whether an answer may be used is still judged on the place and the two digests, as the plan rules.
 
+The honest limit: the id does not name the vids. A step may become another and then the first one again, over a file that changed meanwhile (decision 12). Its question then has its first id again. A yes sent with that id for the first asking, and arriving only then, is taken for the second. The id cannot hold the vids as it is made, since a recorded answer is looked up by its id before any preview is read (part 4, decision 13). See choice 9.
+
 The parameter is optional because the ruled form of `resume` is two values and an authority. See choice 1.
 
 ### The flow
 
 ### 5. A resume reads the row, judges who answers, then makes the saved call again inside a `Run`
 
-`src/vfs/jobs/resuming.py` holds it, handed a frozen `ResumeKernel` of `fs`, `store`, `lifetime` and `make`, as part 4 hands `stop_call` a `StopKernel`. `make(door, saved, authority)` is `getattr(door, saved.op)(**saved.arguments, authority=authority)`, in `base.py`. Its rung in `LAYERS` is a new one just beneath `vfs.base`.
+`src/vfs/jobs/resuming.py` holds it, handed a frozen `ResumeKernel` of `fs`, `store`, `lifetime` and `make`, as part 4 hands `stop_call` a `StopKernel`. `make(door, saved, authority)` is `getattr(door, saved.op)(**saved.arguments, authority=authority)`, in `base.py`. Its rung in `LAYERS` is a new one just beneath `vfs.base`. Where the door is a session's guard, part 6 makes it `door.send(saved.op, saved.arguments, authority=authority)`.
 
 In order:
 
@@ -147,6 +150,8 @@ In order:
 
 A failure of the store before the claim is that store's own fact, and nothing has changed.
 
+Steps 1 and 2 are one private function that gives the row or the refusal, so that part 10's look at a job, which holds no answer, makes the same checks.
+
 The log's row of the call holds the job's id: the wrapper of the log sets `Call.job_id` from `current_run` when it begins a call that has no parent. At the first such call of a run it also sets `Run.call_id` to the call's id. A call has an id where the log is off too (READ, `src/vfs/call_log.py:565-570`). It is set there and not in `_admit`, since a call the gate refuses never reaches `_admit`.
 
 ### 6. `Run` gains the given answer, the claim, the door and the thing
@@ -163,13 +168,14 @@ Part 4's `Run` becomes a mutable class in `src/vfs/jobs/running.py`. It imports 
 | `used` | The bytes of the given answer, once a policy has taken it |
 | `door` | The object every call of the resume is made on. The file system, until part 6. |
 | `thing` | What `KINDS` made, or `None` |
+| `journal` | Added by part 8: the pages of the job's journal, which `resume` reads beside the saved part for a job whose row names one |
 | `key` | Decision 10's |
 | `second`, `claimed_at` | Whether this follows a lease that ended, and when the answer was first claimed. `given` is then `None`. |
 | `looked` | Whether `_admit` came to the kept answers for the lone call. It tells a refusal of the gate from one of `_admit`. |
-| `recalled` | The ids of the interrupts whose recorded answer was given back to a policy, for the job's own step |
+| `recalled` | The interrupts whose recorded answer was given back to a policy, for a step the run is about: a mapping from each id to its place |
 | `held`, `lost`, `unfit`, `closed` | Whether the claim is held; what a lost one answered; the refusal of an answer that did not fit; whether the resume has ended |
 
-`async def claim() -> Outcome | None` takes the claim once. It holds an `asyncio.Lock`, answers `None` at once when the claim is held, and answers `lost` at once when it was lost. Otherwise it awaits `take`, a function `resuming.py` hands it. That calls `claim_job` with the used answer as a `RecordedAnswer`, with `answerer_of(authority)` and the store's time, or with `None` where none was used or this is a second claim. A loss sets `lost`, and sets `stopped` on the outermost running thing. `current_run` answers `None` for a closed run, so a task the call left behind is outside it.
+`async def claim() -> Outcome | None` takes the claim once. It holds an `asyncio.Lock`, answers `None` at once when the claim is held, and answers `lost` at once when it was lost. Otherwise it awaits `take`, a function `resuming.py` hands it. That calls `claim_job` with the used answer as a `RecordedAnswer`, with `answerer_of(authority)` and the store's time, or with `None` where none was used or this is a second claim. It passes the file system's `_job_lifetime` as `lifetime`: a claim keeps the job until its lease's end and one lifetime more, so a second resume after a lost process finds it. A loss sets `lost`, and sets `stopped` on the outermost running thing. When the store itself fails, `claim()` answers the store's own fact and sets neither `held` nor `lost`, so a later call of it tries again, and the fourth and fifth rows of decision 9 hold. `current_run` answers `None` for a closed run, so a task the call left behind is outside it.
 
 ### 7. The given answer is checked inside the policy that asked, and one that does not fit ends the asking
 
@@ -187,7 +193,7 @@ Only `interrupt` holds the schema's type. So `recall` may answer `Offered` where
 **Which steps the run is about.** `_admit` works it out once, at its head, and hands the run or `None` on to the `recall`, to `stop_call` and to `store_stop`. None of them reads `current_run` again. Inside a `Run`, a step is one the run is about when either holds:
 
 - it is the step of the call whose id is `Run.call_id`, by `current_call()`;
-- a running thing of this file system stands around it.
+- a running thing of this file system stands around it, and the outermost one was started by the call whose id is `Run.call_id`; a thing that a re-ranker or another call beneath the lone call started is none of the run's.
 
 A call made while a policy is asked (`fs in ctx.consulting`), or inside `within` (`fs in ctx.inner`), is never one, whatever stands around it. Nor is a call that something else makes beneath the lone call, such as a re-ranker's.
 
@@ -208,19 +214,23 @@ Outside a `Run` nothing changes but one context variable read. For a step the ru
    - On a second claim, some slots are answered and some are not: decision 11's rule for a part of a batch.
    - On a first claim, the slots that are left go on, as today.
 4. **A second claim** of a change or an `exec` that may not run again ends in doubt (decision 11).
-5. **The proof of rights** as today, and also where no policy matches. A refusal of every part is returned with no claim.
+5. **The proof of rights** as today, and also where no policy matches. A refusal of every part is returned with no claim. For the lone call, the proof of a part, or of a pair of a copy across mounts, may give a failure that may pass (decision 9). Then `_admit` answers those failures and no others, with no claim, also where every part was refused. No policy is asked and nothing is dispatched. A part refused for another reason is cut away as today.
+   - One case goes on: a first claim where the step that is left has the step digest stored with the job. The mount was away at the stop too, so the answer was given for exactly what is left. The failure is then one of the facts of the answer, as at the stop. A call with a key of its caller's is held back by step 3 before this, since a part whose kept answer cannot be read may have been made already.
+   - Reason: a mount that is away for a moment is no change of the step. Without this rule the policy was shown one path of two (EXECUTED, proof). A policy that asks about every change would ask again about half of the call, and one that asks only about the mount that is away would ask nothing, so step 10 would end the job.
 6. **The policies**, with the recall. No matching policy is an allowance.
 7. **An unfit answer**: decision 7.
 8. **A denial**: `claim()`, then the refusal.
 9. **A stop**: decision 12.
-10. **An answer nobody asked for.** `given` is set and `used` is not, or this is a second claim and `question` is not in `recalled`; and the step is the lone call's, or inside a thing the job's own. `claim()`, then `vfs.conflict`: `no policy asks the question that was answered, so the call was not made; make it again`. The step does not run.
+10. **An answer nobody asked for.** `given` is set and `used` is not, or this is a second claim and `question` is not in `recalled`; and the step is the lone call's, or inside a thing the job's own. `claim()`, then `vfs.conflict`: `no policy asks the question that was answered, so the call was not made; make it again`. The step does not run. Part 8 puts `"unasked": True` in the fact's `data`, by which a line's command prints its words.
 11. **An allowance.** `claim()` when `used` is set, or when the verb is in `WRITE_GATED_OPS`. An `exec` alone is no reason, since the thing it starts claims for itself.
 12. The kept slots gain the seen vids, when decision 14 says that they belong to the step.
 13. The second look and `let_through` of part 4's decision 6, with no await after them. The claim is taken before them.
 
 A kept answer is told from a refusal by its success: a call that was refused keeps nothing (EXECUTED, keys).
 
-`claim()` that answers a loss is the answer of the step, in every place above.
+What `claim()` answers when it is not `None`, a loss or the fact of a store that failed, is the answer of the step, in every place above, and nothing is dispatched.
+
+Both runtimes' `has_exec_policy` answers true inside a `Run`, so that the `exec` of a tool whose policy was removed while its job waited still reaches `_admit`.
 
 The three routes that dispatch their own `kwargs` dispatch the arguments of the slot `_admit` kept instead. So a key and a vid that `_admit` adds reach every storage call by one way.
 
@@ -243,7 +253,9 @@ Why the claim stands there: what a run does before is reads, so two runs may bot
 | No claim, for any other reason, such as a right that was lost or a read made again by a second claim | `claim_job`, then `finish_job` | the answer of the call |
 | The claim is held | `finish_job` | the answer of the call |
 
-**A failure that may pass keeps the approval.** A storage that is away while the rights are proved has decided nothing, and a person should not be asked twice for it. `may_pass(error)` in `resuming.py` is true of an error whose `retryable` is true or whose `retry_class` is `RetryClass.transient`. Both are read, because a transport that failed leaves the first false (EXECUTED, about). A failure is an entry of the severity `error`: the mark `vfs.replayed` is none.
+Part 9 adds a first row: `Run.other`, a member it adds, is set and the claim is not held; nothing is written; `resume` answers that failure, with the job as it stands.
+
+**A failure that may pass keeps the approval.** A storage that is away while the rights are proved, for the whole call or for one part of it (decision 8, step 5), has decided nothing, and a person should not be asked twice for it. `may_pass(error)` in `resuming.py` is true of an error whose `retryable` is true or whose `retry_class` is `RetryClass.transient`. Both are read, because a transport that failed leaves the first false (EXECUTED, about). A failure is an entry of the severity `error`: the mark `vfs.replayed` is none.
 
 **The claim made at the end** passes the given answer where it was used, and `None` where it was not. Part 3 needs a claim before a finish. When it is lost, the second row holds.
 
@@ -311,13 +323,17 @@ Reason: the answer was recorded for the whole of the batch. As built, the policy
 
 `store_stop` of part 4, handed a run by `_admit` or by the outermost running thing, calls `stop_again` on the run's job in place of `store_job`. `stop_call` and `store_stop` each gain the keyword `run: Run | None = None` for it. The interrupt's id is made over the same job id. For a lone call the work is the new seen vids and the same body. A job of another kind that stops at the empty place passes `work=None`, as part 3's decision 11 has it.
 
-- **The answers.** When `used` is set, the list is the old one and the used answer, with `answerer_of` whoever gave it and the time. When it is not, `answers` is `None`, and the given answer is dropped.
+- **The answers.** `answers` is the whole list to keep: the old one, without those that the last rule of this decision drops, and with the used answer where `used` is set, with `answerer_of` whoever gave it and the time. When that is the old list as it stood, `answers` is `None`. A given answer that was not used is dropped.
 - **An answer that was dropped** because the step or the question is another adds one warning to the answer: `vfs.conflict`, `what was asked about has changed, so the answer was not used`.
 - **A second claim of a change never waits again.** Where a policy stops it, because the policies or the step are not what they were, `_admit` takes `claim()` and answers decision 11's in doubt. Reason: `stop_again` clears the time of the first claim (part 3, decision 11). The next resume would then be a first claim, which looks for nothing, although the run before the lost one may have made the change. An `exec` has ended in doubt before a policy is asked.
 - **A second claim of a read** may stop again. It takes its claim first, since a job that runs may be put back only by its holder.
 - **`lost`** makes the run lost, by `claim()`'s rule, and `resume` answers as decision 9.
 
-**An earlier approval does not pass to a file that has changed since.** Two policies ask in turn. The first is answered, and the second then stops the call, with a new preview. When `used` is set or `recalled` holds any, the seen vids of the new preview are compared with those the job held. Where a path has another, the call is not stopped: `claim()`, then `vfs.conflict` at that path, `the file changed after its change was approved; make the call again`. Reason: without it the new vids would replace the old, and the first person's yes would cover text that person never saw.
+**An earlier approval does not pass to a file that has changed since.** Two policies ask in turn. The first is answered, and the second then stops the call, with a new preview. When an answer at the place of this stop was used or given back in this run, by `used` or `recalled`, the seen vids of the new preview are compared with those the job held. This is done only where the new stop stands at `seen_place`, the place the held vids belong to. A thing that went on and stops at a later place has made the earlier step, and its own change is no reason to refuse. Where a path has another, the call is not stopped: `claim()`, then `vfs.conflict` at that path, `the file changed after its change was approved; make the call again`. Reason: without it the new vids would replace the old, and the first person's yes would cover text that person never saw.
+
+**An answer lives only as long as the vids it was given on.** Where the new vids replace the old and no comparison was made, the recorded answers at the place of this stop are dropped. For a lone call the list is then empty, so every answer its job holds was given on the vids it holds. The people are asked again. A stop that passes `work=None` replaces no vids and drops nothing.
+
+Reason: a step can become another and then the first one again. Two policies ask about a write over two mounts, and the first is answered. The right to the second mount is then taken away, so the job stops about the first mount alone, over a file that has changed. When the right is given back, the step has its first digest again (EXECUTED, proof, for what the policy is shown and for the vids). Had the old answer stood, it would have been given back, and the vids compared would have been those of the stop between. The first person's yes would then cover text that person never saw.
 
 ### 13. A `Cancel` ends the whole job without making the call
 
@@ -325,7 +341,7 @@ It is taken before any policy runs, by `cancel_job` with `answerer_of(authority)
 
 On a job whose lease ended it also ends the job. The stored result then holds a second fact, decision 11's in doubt, because the call may have been made.
 
-On a job of another kind it does the same in this part. Part 8 adds what a line had printed, by the `result` that `cancel_job` takes.
+On a job of another kind it does the same in this part. Part 8 adds what a line had printed, by the `result` that `cancel_job` takes. For that `Running` gains `printed(fs, journal)`: for a job that is not a `call`, a `Cancel` then reads the saved part and the journal, makes the thing, awaits `printed`, and hands its answer to `cancel_job` as `result`.
 
 ### 14. The seen vids go to a storage as `seen_vids`, judged as preconditions and left out of the fingerprint
 
@@ -427,13 +443,15 @@ Each is written first and seen failing. A test of the claim, the seen vids or th
 - `test_a_finished_and_a_cancelled_job_answer_again_and_write_nothing`.
 - `test_an_answer_that_does_not_fit_changes_nothing`: the row's revision is the same, the policy that swallows it changes nothing, the next answer is taken, the reply is `interrupted`.
 - `test_an_answer_for_another_question_is_not_used`: two policies ask in turn; a second yes with the first id is `vfs.conflict`, and the job still waits. It guards against a yes that nobody gave.
-- `test_a_step_that_changed_is_asked_about_again_under_another_id`: a mount's part is refused at the resume and was not at the stop; the warning; no answer recorded; the new preview holds lines, which only a read of its own can give it.
+- `test_a_step_that_changed_is_asked_about_again_under_another_id`: a mount's part is refused for good at the resume and was not at the stop; the warning; no answer recorded; the new preview holds lines, which only a read of its own can give it.
 - `test_an_answer_nobody_asks_for_does_not_run_the_step`: the policy removed, and one that now allows; `vfs.conflict`; the file as before; the job finished. Mutant: `_admit` returns early when no policy matches.
 - `test_a_denial_names_who_gave_it_and_the_reason`, through a service, as the system, and one recorded at an earlier stop; a policy's own denial after an answer reads as a policy's.
 - `test_a_second_policy_stops_the_same_job_and_keeps_the_first_answer`: one row; the first policy is not asked of a person again.
 - `test_an_approval_does_not_pass_to_a_file_that_changed_before_the_second_question`.
+- `test_an_approval_does_not_come_back_after_the_step_was_another`: a write over two mounts and two policies that ask. The first is answered. The right to one mount is taken away at a resume, with the other mount's file changed, and is then given back. The first policy asks its question again, the job holds no answer from before, and nothing is written until both are answered. Mutant: `answers=None` at every stop that used none.
 - `test_a_cancel_ends_the_job_and_makes_no_call`: 0 calls of the storage; on a job whose lease ended it holds two facts.
-- `test_a_failure_that_may_pass_leaves_the_job_waiting`: a storage that is away during the proof; then a yes that lands.
+- `test_a_failure_that_may_pass_leaves_the_job_waiting`: a storage that is away during the proof; then a yes that lands. And a batch over two mounts with one away at the proof, under a policy that asks about every change and under one that asks only about the mount that is away; and a copy of two pairs across mounts, with one destination away: the row's revision is the same, 0 policies are asked, and the next yes makes the whole change. One part refused for good beside the one that is away changes none of it. Mutant: only a refusal of every part is returned.
+- `test_a_mount_that_was_away_at_the_stop_too_holds_nothing_back`: the yes for the part that was shown carries it out, the answer holds the failure of the other mount, and the job is finished.
 - `test_a_transport_that_failed_leaves_the_job_waiting`: its `retryable` is false.
 - `test_a_right_that_was_lost_refuses_the_call_and_ends_the_job`.
 - `test_a_policy_that_calls_the_file_system_spends_no_answer`: a policy that reads, and one that appends to an audit file, as the system before it asks; at a first claim and at a second; with the log on and off. One claim, the change made once, and the policy's own append made at each asking. Mutant: every step inside the `Run` is taken for the lone call's.
@@ -472,9 +490,9 @@ Each is written first and seen failing. A test of the claim, the seen vids or th
 - `test_a_seen_vid_is_not_in_the_fingerprint`: a keyed call with it, then the caller's own resend without it, is `vfs.replayed`.
 - `test_a_seen_vid_lowers_no_right`: `absent` for a caller that may only add, at a path where another's file is.
 
-**`tests/base/test_seen_vids_routing.py`**, new: `test_a_move_does_not_hold_what_its_own_pairs_change`; `test_the_vids_go_to_the_step_their_place_names`, with a `Run` whose `seen_place` is not its `place`, over a test's own `Running`; `test_a_storage_without_the_trait_is_sent_required_vids`, and one that issues none is sent nothing.
+**`tests/base/test_seen_vids_routing.py`**, new: `test_a_move_does_not_hold_what_its_own_pairs_change`; `test_the_vids_go_to_the_step_their_place_names`, with a `Run` whose `seen_place` is not its `place`, over a test's own `Running`, and with one that stops at a second place on the file its first step changed, which is stored as waiting and not refused; `test_a_storage_without_the_trait_is_sent_required_vids`, and one that issues none is sent nothing.
 
-**`tests/jobs/test_running.py`**: `test_a_run_claims_once`: 20 callers at once, one `take`; after a loss every caller is answered the loss and the outermost thing has stopped. **`tests/jobs/test_results.py`**: `test_a_result_comes_back_equal`, one of each verb, and one that cannot be written. **`tests/documentation/test_graph_recipe.py`**: decision 18.
+**`tests/jobs/test_running.py`**: `test_a_run_claims_once`: 20 callers at once, one `take`; after a loss every caller is answered the loss and the outermost thing has stopped; after a failure of the store, neither `held` nor `lost` is set and the next caller takes it. **`tests/jobs/test_results.py`**: `test_a_result_comes_back_equal`, one of each verb, and one that cannot be written. **`tests/documentation/test_graph_recipe.py`**: decision 18.
 
 **Existing tests that change.**
 
@@ -501,7 +519,7 @@ Each is written first and seen failing. A test of the claim, the seen vids or th
 
 ## What the docs must say
 
-- **[The how-to](../../documentation/how-to/interrupt-a-job-and-ask-a-person.md)**: steps 1, 2 and 4 to 6, "Cancel a Job", "Interrupt With Any Answer", "Find Jobs That Are Waiting", "Who May Resume, and for How Long" and the LangGraph section lose the mark of what is not built. Step 3 keeps it until part 6, since it calls through a session. The examples print ids and not names. The sentence that a result over 1 MiB loses its rows goes. "Resuming does not make a new call" becomes: it makes the saved call again, once. `interrupt=job.interrupt.id` stands in each example. A folder's limit is said beside "It changes the file Ada saw".
+- **[The how-to](../../documentation/how-to/interrupt-a-job-and-ask-a-person.md)**: steps 1, 2 and 4 to 6, "Cancel a Job", "Interrupt With Any Answer", "Find Jobs That Are Waiting", "Who May Resume, and for How Long" and the LangGraph section lose the mark of what is not built. Step 3 keeps it until part 6, since it calls through a session. The examples print ids and not names. A changed line of a preview is printed as its sign, a space and the text. Where [part 3 of spec 10](../2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/part-3-a-principal-has-an-optional-display-name-and-a-reply-prints-it.md) has landed and a name is written, it is `ada.lovelace`, since `Principal` refuses a space, and `Authority.system` takes no name. Where [part 7 of spec 10](../2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/part-7-every-page-and-example-runs-or-says-why-not-and-the-older-docs-tree-is-gone.md) has landed, step 7, steps 8 and 9 and the section "Resume a Job Through Its Session" move to a page under `documentation/reference/planned-api/` in the same commit, with a row of names not yet built in its index, and parts 8, 9 and 6 each move their section back. The sentence that a result over 1 MiB loses its rows goes. "Resuming does not make a new call" becomes: it makes the saved call again, once. `interrupt=job.interrupt.id` stands in each example. A folder's limit is said beside "It changes the file Ada saw".
 - **[The planned page](../../documentation/reference/planned-api/jobs-and-interrupts.md)** is removed, and its text, corrected by parts 2 to 5, goes into `documentation/reference/python-api/jobs.md`, which part 2 makes. What parts 6, 8 and 9 add stays there under one heading that says it is not built. "Choices Still Open" goes. "Other Refusals" gains the answer for another question, the answer in doubt, and the warning that an earlier resume may still be at work. The page also says that a finished answer and a preview are not judged again, and that a policy's own calls to the file system are no part of a job.
 - The links to that page in `documentation/reference/glossary.md:219` and `:231`, `documentation/navigation.json:88` and `documentation/maintainers/kernel-store.md:280`, and the marks beside them.
 - **[The kernel's store](../../documentation/maintainers/kernel-store.md)**: what a claim is for, and the table of decision 11.
@@ -516,7 +534,7 @@ Each is written first and seen failing. A test of the claim, the seen vids or th
 - **Job source 24**: the result is kept whole, with the verb it is read by.
 - **Job source 29**: the list is a person's, not a caller's.
 - **Part 4, decision 8**: what an interrupt's id is over. **Part 4, decision 13**: `Run` is not frozen, and an answer is recalled only for a step the run is about.
-- **The plan, part 5**: added are a failure that may pass, which leaves the job waiting; an earlier approval held to its own preview; a move's sources that its own pairs change; which steps a run is about; and, on a second claim of a change, a new question and a batch kept in part, which both end in doubt and are not asked about again.
+- **The plan, part 5**: added are a failure that may pass, which leaves the job waiting; an earlier approval held to its own preview, and dropped with it; one mount that is away, which holds the whole call back; a move's sources that its own pairs change; which steps a run is about; and, on a second claim of a change, a new question and a batch kept in part, which both end in doubt and are not asked about again.
 
 ## Not checked
 
@@ -524,6 +542,7 @@ Each is written first and seen failing. A test of the claim, the seen vids or th
 - The send beside a first run still at work was run on Postgres 16 alone, through the public verb and with no job. For SQLite the same conflict was read in the keyed store's own test (READ, `tests/storage/database/test_replays.py:1369`).
 - The mark of the lone call was run with a stand-in for it. A re-ranker's call was not among those that were run.
 - The probe of the answers ran on SQLite in memory. A `datetime` or a float that is not finite, placed by a storage where no type is declared, would come back as text or as nothing; no answer of the 36 held one.
+- The proof of a pair of a copy across mounts that fails in passing was read and not run (READ, `src/vfs/pairs.py:295-319`). The stops of decision 12's last rule are not built: what a policy is shown, and the vids, were run without them.
 - A second claim was run for one mount. For a batch over two, the lookups and what the policy is then shown were run, and the end of decision 11 was not.
 - LangGraph itself was not run. That a node runs again from its top is that library's published rule.
 - The rule for the sources of a move that its own pairs change was drawn from the four shapes of the probe.
@@ -538,6 +557,7 @@ Each is written first and seen failing. A test of the claim, the seen vids or th
 6. **An approved delete of a folder is held to the folder's own vid, and not to what is in it.** The other side counts or reads the tree again. Taken because the cost of the other grows with the tree, and a guard can be added.
 7. **A second claim of a change that a policy stops ends in doubt.** The other side asks the new question and waits. Taken because a stop loses the time that says whether a kept answer may have expired, so a change could be made twice; a column that keeps the time can be added.
 8. **A second claim that finds one mount of a batch made ends the job, with the rest in doubt.** The other side carries the rest out under the first approval. Taken because the first run may still be at work on the rest, and because carrying on can be added.
+9. **An interrupt's id does not name the vids that were shown.** The other side makes it over them too, so that a late yes for an earlier asking of the same question is refused. Taken because a recorded answer is looked up by its id before a preview is read, and because the case needs a step that became another and then the first again; the id can be made over more before the release.
 
 ## One line
 

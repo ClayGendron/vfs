@@ -201,7 +201,7 @@ Reason: the plan's outcome is that what was shown is what is carried out. A path
 
 `named(names)` in `src/vfs/shown.py` gives `ann`, `ann and bob`, `ann, bob and 1 other`, `ann, bob and 3 others`. The bound is `NAMED_PRINCIPALS`, 2. It is what prints `{people}` in decision 8 and *who* in decision 13.
 
-Decided 2026-12-25 by the plan: ids are printed. This reverses the job source's rule that a principal's id is in no message. When spec 10's `printed_name` lands, it is called where the values are made, in `answerer_of` (decision 13) and in part 3's reading of a row, and `named` does not change.
+Decided 2026-12-25 by the plan: ids are printed. This reverses the job source's rule that a principal's id is in no message. When spec 10's `printed_name` lands, it is called where the values are made, in `answerer_of` (decision 13) and in part 3's reading of a row, and `named` does not change. An error whose sentence then prints a name carries the id under `data`, and a sentence written later from a stored record prints the id, unless the first sentence was kept.
 
 ### An answer that waits
 
@@ -493,6 +493,7 @@ It is one pull request, green at its end.
 - **`documentation/reference/python-api/jobs.md`**, new, titled "Jobs": one block for each of `Approval`, `Cancel`, `Choice`, `Interrupt`, `Job`, `JobKind`, `JobPage`, `JobState`, `PreviewedEntry` and `StepPreview`. Its first lines say that these are the values of a design being built, that no call is stopped yet, and link [the planned page](../../documentation/reference/planned-api/jobs-and-interrupts.md). It is needed now because an exported name on no page fails the docs gate (READ, `scripts/docs_export.py:548-562`). Part 5 moves the planned page's text into it.
 - **`python-api/index.md`** lists the ten names. **`python-api/results.md`** says what `job` and `interrupted` are.
 - **The planned page** is corrected where this part decides: the kind `call`, `tool` and `program`; no `step`; `asked_for`; the space after a sign; ids in place of names in "Denial and Cancel" and in the example lines; no `name` on `Principal`; `Choice` and `Approval` as here; `started_by` is the actor; under "What an Agent Reads", what decision 11 says of a line, of a tool and of a program, and that a program is handed no job; the row on a question that is not an approval, which has words of its own.
+- **`planned-api/index.md`**: where [part 7 of spec 10](../2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/part-7-every-page-and-example-runs-or-says-why-not-and-the-older-docs-tree-is-gone.md) has landed, the names this part exports leave the row of `jobs-and-interrupts.md` in the index's table in the same commit, since `test_no_name_of_the_planned_index_is_built` refuses a built name there.
 - **[The programs page](../../documentation/reference/programs.md)** adds the first two kinds to `EACCES` and the third to `ECANCELED`. **[The shell page](../../documentation/reference/shell.md)** adds the three to the row `Permission denied`.
 - **Docstrings**: `ErrorKind` describes the record of each kind, as it does for the others. The module docstring of `saved_call.py` shows the round trip.
 - The how-to is not changed. Parts 4 and 5 make it true, and part 8 its step 7, whose sentence that the command was not run is wrong for a command of several calls.

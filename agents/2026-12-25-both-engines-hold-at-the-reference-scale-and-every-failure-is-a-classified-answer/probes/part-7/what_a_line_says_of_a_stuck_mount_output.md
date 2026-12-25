@@ -22,10 +22,10 @@
   - stderr: ''
 - `grep -r hay /` with 10 s: exit=0 errors=['vfs.timeout']
   - names /fast: True, says after: False
-  - stderr: 'grep: /dead: warning: grep was not answered within 8.5 s, the time the line had left for it, and was cancelled\n'
+  - stderr: 'grep: /dead: warning: grep was not answered within 8.8 s, the time the line had left for it, and was cancelled\n'
 - `ls /` with 10 s: exit=0 errors=['vfs.timeout']
   - names /fast: True, says after: False
   - stderr: ''
 - `grep -r hay / ; echo after` with 10 s: exit=0 errors=['vfs.timeout']
   - names /fast: True, says after: True
-  - stderr: 'grep: /dead: warning: grep was not answered within 8.9 s, the time the line had left for it, and was cancelled\n'
+  - stderr: 'grep: /dead: warning: grep was not answered within 9 s, the time the line had left for it, and was cancelled\n'

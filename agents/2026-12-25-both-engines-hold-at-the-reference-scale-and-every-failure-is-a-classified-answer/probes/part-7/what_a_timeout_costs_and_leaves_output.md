@@ -14,7 +14,7 @@
 
 - grep: success=True rows=['/b.md'] errors=[('vfs.timeout', 'warning', '/m')]
 - late calls still unwinding when the answer came: 1
-- the next grep: errors=[('vfs.unavailable.backend', ['retry_after_ms', 'timeout_ms'])]
+- the next grep: errors=[('vfs.timeout', ['timeout_ms'])]
 - after the lock is let go: late calls left=0, connections checked out=one shared
 - a read that names the mount alone: success=True, the file is whole=True
 - a grep after it, inside the timeout: errors=['vfs.unavailable.backend']
@@ -34,7 +34,7 @@
 
 - grep: success=True rows=['/b.md'] errors=[('vfs.timeout', 'warning', '/m')]
 - late calls still unwinding when the answer came: 1
-- the next grep: errors=[('vfs.unavailable.backend', ['retry_after_ms', 'timeout_ms'])]
+- the next grep: errors=[('vfs.timeout', ['timeout_ms'])]
 - after the lock is let go: late calls left=0, connections checked out=0
 - a read that names the mount alone: success=True, the file is whole=True
 - a grep after it, inside the timeout: errors=['vfs.unavailable.backend']

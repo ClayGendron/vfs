@@ -110,6 +110,46 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 - **L5**: taken in decision 15, the docs and "Earlier decisions this reverses" as written.
 - **L6**: taken in decision 8 as written.
 
+## Round 2
+
+Dated 2026-12-25, the last round. The amended text was read whole from the working tree, SHA-256 beginning `ae5d7d0b2822`, by a fresh reader, against round 1, its Disposition, the tree, and the saved outputs of the connection code, dropped storage and surrogate probes. Parts 2 and 5 were read by their headings and at the lines on this part. Four throwaway probes were run: a dropped storage collected under the suite's own warning filters; the same with the warning ignored; a first touch that is overtaken by a close; and the frozen table of parameter rules with two more rules on `exec`. The saved probes were read and not run again. The labels are those of the first paragraph.
+
+- **M1: closed.** The row, its two codes and its two test rows are in the text, and agree with the saved output (READ). `42501` is asked before it. A kernel store's flush behind such a refusal is still held and not lost: its second try meets the same refusal, and that is answered as held (READ, `store.py:886-916`).
+- **M2: closed.** The rule and its test cover the password function, the hook, the listener and `async_creator` (READ).
+- **M3: closed.** The false sentence is gone. The collection, its order and its bound are stated, and the saved output shows both the served and the refused case. The named test cannot pass as it is described (L7).
+- **M4: closed.** `args` and `env` have the rule, and the reason now agrees with the saved output. One frozen table moves with it (L9).
+- **L1, L2, L4, L5, L6: closed**, as written. **L3: closed**, with one gap beside it (L8).
+
+**The departures, judged.**
+
+- **The frame that raised, and not the engine arguments: sound, and better than the fix text of round 1.** A hook and a listener stand in no argument. Every row of the saved output falls on the right side. A hook that hands the driver a value of a wrong class is refused in the driver's frame and is `deployment`, which is right. Where the frame is in neither package the answer is retryable, the cheap side. SQLAlchemy raises the driver's exception again with its own traceback, so the last frame is still the one that raised.
+- **One collection in a host's life: sound.** A refused mount does not pay at each call. The cost of the choice, a name that stays taken when its holder is dropped later, is stated and is choice 8.
+- **No collection while the holder is in use: sound.** The host's pass holds it, as the saved output shows, and the one collection is not spent.
+- **A cancelled dispose releases nothing: sound.** `SessionGate.leave` drops its note before it disposes (READ), so the next `close` is what finishes both, as the text says.
+
+**The questions, on the amended text.**
+
+1. The wrapper is the right single place. Nothing in the amendment moves it.
+2. No attempt under `with_retry` sends anything after its guarded commit. The one bare commit that could be repeated is `store.py:813`, which part 5's decision 9 guards (READ); this part is built after it.
+3. The reading is sound now that the frame is read beside the class. A failure of a vfs listener is raised in `vfs` or in a library, and is retryable with its own text, so a defect there is visible in the detail and not called the driver's.
+4. The register holds through a failed first touch, a close, a restart, a dropped storage and the kernel store. One case is left, a claim made after the close (L8).
+5. The order holds, and nothing is sent for a mount with no schema. The amendment changed the words on an application's own setting alone.
+6. The tests on `conflict` were searched again (READ). The others that expect a retryable one get it from a guard's signal, a lease or a Postgres code, and not from SQLite's code 5. No other caller or test was found that depends on the three.
+
+**L7 (new, Low). `test_a_storage_dropped_with_no_close_frees_its_name` fails under the suite's filters although the name is freed** (Tests, `test_engine.py`; made by the answer to M3). `aiosqlite` warns with a `ResourceWarning` when an open connection is collected, and `pyproject.toml:178` makes that an error. EXECUTED: a test that writes to a storage, drops it and collects ends in `PytestUnraisableExceptionWarning`. It passes with the warning ignored around the collection. Fix text, at the end of that test's line: "The driver warns with a `ResourceWarning` for each connection that is collected open, and the suite makes one an error, so the part of the test that drops the storage and makes the second call runs under `warnings.catch_warnings()` with that class ignored."
+
+**L8 (new, Low). A first touch overtaken by a close can claim the name again after the release** (decision 14; made by the answer to L3). `ensure_ready` asks whether the gate is shut before it waits for the first-touch lock, and not after. EXECUTED: with two first calls at once and a close that returned while the first was held, the second entered `_first_touch` with the gate shut and the engine disposed. It would claim the name before its first session is refused, and a closed storage that is still referenced would keep the name until its next `close`. An attempt that is run again after a close does the same (INFERRED). Fix text, after "`EngineHost._first_touch` claims before its first statement.": "It raises `StorageClosed` before the claim where the gate is shut, so a closed host never takes a name. No `await` stands between the two." And a test: "`test_a_first_touch_overtaken_by_a_close_claims_nothing`: two first calls at once, the first held before its first statement, and a close; both are refused, and another storage on the name is served."
+
+**L9 (new, Low). The frozen table of value rules moves and is not named** (decision 17, Tests). `tests/test_steps.py::test_the_rules_are_unchanged` compares the text of every rule with `tests/fixtures/params/table.json`. EXECUTED: with a rule added for `args` and one for `env`, it fails. The rules for `ext`, `ext_not`, `query` and `columns` move it too. Fix text, under "Others": "`tests/fixtures/params/table.json`: `value_rules` gains the `Encodable` rows of decision 17, which `tests/test_steps.py::test_the_rules_are_unchanged` reads."
+
+Note: `shared_memory_name` says "where the pool is one connection". SQLAlchemy alone gives `file::memory:` another pool, and vfs requires the pool of one for it (READ, `drivers.py:176`, `:379`), so the test of the URL is the one `merge_engine_arguments` makes, `lives_in_one_connection` or `_memory_read_as_file`, and not the first alone. The two existing tests that the text names on that spelling show that it is meant.
+
+Not reached: a run of any built part of the design, and the sources other than the seam's.
+
+Disposition of round 2, on 2026-12-25: **L7** taken in Tests as written; the warning was seen again, and a test of the described shape failed under the suite's filters and passed with the class ignored. **L8** taken in decision 14 and Tests as written, with the reason beside it; both the fault and the fix were run and saved in [the probe of the register](../probes/part-3/round-2/what_the_register_of_shared_memory_rests_on_output.md). **L9** taken in Tests as written; decision 17 also names the verbs that take `columns` and the order of the new rules, since the frozen table holds both. **The note on `shared_memory_name`** taken in decision 14: the test of the URL is the one `merge_engine_arguments` makes. The same probe showed a case beyond the findings, a `memdb` database opened with `cache=shared`, which locks a second storage out; decision 14, Tests and choice 6 now register it. "Builds on" now cites part 5's decisions by number, since that part is written; no third round is held.
+
 ## Verdict
 
 Not yet: M1, M2, M3 and M4. On the uncommitted draft over `0b0dbfda`, SHA-256 beginning `1fd9b7472ad9`. The design holds and no High stands; each Medium closes with the text given and one test.
+
+2026-12-25, round 2, re-read on the amended draft over `0b0dbfda`, SHA-256 beginning `ae5d7d0b2822`: Fit to build. M1 to M4 and L1 to L6 are closed, no High or Medium stands, and L7, L8 and L9 are write-ins that carry their fix text.

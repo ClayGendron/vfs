@@ -108,6 +108,53 @@ The part composes Mount and Entry and adds no primitive. It adds no numpy, no sc
 - **L7**: taken as written, in Cost, with the arithmetic.
 - **L8**: taken as written, in Tests, with the tests named. Three new tests that guard an answer of today join the list.
 
+## Round 2
+
+Dated 2026-12-25, the last round. The amended text was read whole from the working tree against round 1, its Disposition, the saved output of the review probe and [the amended patch](../probes/part-6/the_amended_trial.patch). Four throwaway probes ran on a scratch copy with that patch, on storage doubles and on in-memory SQLite: chosen drains, one of them on `0b0dbfda` as well; a drain over real stores, on both trees; a page at `hop_budget=1`, on both; and 1,500 random tables of 3 to 6 mounts, each listed whole and drained at limits 1 and 2 by `tree` and by `glob`. The labels are those of the first paragraph. The 45 minutes were passed only while the last random run finished. Nothing ran on Postgres.
+
+**The round-1 findings.**
+
+- **H1: closed.** EXECUTED: in 3,000 whole listings and 6,000 drains over the random tables, no record named a mount beneath one that refused the caller unless a row showed it. READ: the filter stands in `tree` after the merge, and `served` drops the skip records behind the key.
+- **M1: closed.** The text of decision 15 and its test are there, and the saved output gives version 2 on each page (READ).
+- **M2: closed.** The formula and both tests are there, and the saved output shows each ceiling (READ).
+- **M3: closed.** EXECUTED: `tree` and `glob` showed the same points on all 1,500 tables, where `dev` differed on 73 of 400.
+- **M4: closed.** Decision 14 says when the gate holds and what it costs, and choice 6 gives the other side.
+- **M5: closed.** One set of slots is made for one `ls`, and the saved output shows 16 in flight for the batch (READ).
+- **L1, L2, L4 to L8: closed**, each with its text in place (READ). **L3: closed**, but for one case of the new rule (L10).
+
+**The departures, judged.**
+
+- **H1, the drop of `info` records behind the key: sound.** A mount is passed only when the key lies past everything beneath it, so each mount beneath it is passed too, and none of them can still have a row to come.
+- **M4, the gate also for `after` with no `limit`: sound.** That page has no bound, so it is an unpaged listing from a later start.
+- **L3, the rule of the unpaged listing in place of the kind and source: the right rule.** L10 is the one place where the trial does not follow it.
+
+**The questions, where round 1's answer changes.** Question 2: `tree` and `glob` agree. Question 3: a drain does lose rows (H2). Question 6: a paged listing asks its mounted roots outside any hop (L9). Exec stays unaffected: its depth is judged before the script is read, which the two rewritten tests rely on (READ, `tests/base/test_exec_scripts.py:1147`, `:1207`). The other answers stand.
+
+**H2 (new, High; round 1 missed it). A drain loses the rows of live mount points, because "told" is judged from one page's rows** ([decision 9](../part-6-a-listing-at-a-mount-point-answers-as-ls-does-and-asks-each-mounted-root-once.md#decisions), with decision 14). A point beneath a failed mount shows when a mount at or beneath it "gave at least one row". On a page a storage gives only what lies after the key, and only `limit` rows. So the same point is told on one page and not on the next, or is not told on the one page that could show it. Round 1's answer 3 was wrong here. Two ways were seen, both EXECUTED on the amended trial:
+
+- **The first row is dropped by decision 2.** `/a` is down. `/a/b` is a live in-memory store with `x.md`, `y.md` and `z.md`, and with a second store mounted at `/a/b/c`. The first row `/a/b` gives is the stored directory beneath that mount, which is dropped, so `/a/b` is not told. The key then moves past it. `tree` and `glob` drained at `limit=1` never show `/a/b` or `/a/b/c`, and list the three files. The whole listing shows both. On `dev` the drain gives the rows of the whole listing.
+- **The rows that told it lie behind the key.** With `/a` down or refusing, `/a/b` holding `a.md` and `b.md`, and `/a/b/c` silent, `/a/b/c` is lost at limits 1 and 2 by both verbs, and shown whole and at 50. On `dev` it is never lost.
+
+Over the random tables 64 of 6,000 drains lost a row, and 4 lost a record with it. Consequence if built: an agent that pages a listing while one mount is down is not shown a live mount, with no record that says so. That is new, and it breaks "Every drain gives the rows and versions of the unpaged listing". The design should judge from what the storage gave before the drop, and count the key as a row already given. EXECUTED with both changes in the scratch copy: none of the 6,000 drains lost, added or repeated a row or lost a record, no hidden name was told, `tree` and `glob` agreed on all 1,500 tables, and every case above was whole. Both are needed. With the key and a file at a road counted, but not the stored directory beneath a mount, 4 of 1,600 drains still lost a row (EXECUTED). Without the key the second way above stays open (INFERRED). Fix text, in place of the second paragraph of decision 9:
+
+> A point is **told** when a mount at or beneath it gave at least one row. A row counts as the storage gave it, before decision 2 drops any, but a row at the mount's own root does not count, and neither does one that `called` hides beneath a deeper mount. So the stored directory beneath a deeper mount counts, and so does a file that replaced a road. The caller can list a mount that gives such a row, so showing the points above it tells nothing that `ls` of that mount does not. Without the rule, `tree` lists a file whose directories are missing. In `tree`, a mount's own `tree` answer says whether it gave a row. In `glob`, its `glob` answer does, and `globbed` notes it before it drops anything.
+>
+> **On a page, each point at or above the key is told too.** A storage gives only the rows after the key, so the rows that told a point on an earlier page are not in hand. The key stands for them: rows are in path order, so a point still to come beneath a told directory shares that directory with the key. A key that the caller made up tells only the names the caller typed. A mount named so is still judged by its own answer. Without these two rules a drain at `limit=1` over a dead mount loses the live mounts beneath it.
+>
+> The walk stops at a told point, so a mount that gave no row still shows when the mount that holds it succeeded and is told. `ls` of that holder shows it to the same caller.
+
+In decision 14 the first bullet becomes: "`listed`, `tree` and `shown` take `bare: bool = False`, which leaves the heads out, and `after: Path | None = None`, the key of the page, for decision 9. The kernel passes both for `ls`, `tree` and `glob` when the call has a cursor. The key is read at its live path. `disclosed` is given the same told points, so a record on a page is kept as on the whole listing." In decision 11, "when its mount is told by a row" becomes "when its mount is told (decision 9)". Tests, in `tests/base/test_listing_cursor.py`: `test_a_drain_past_a_failed_mount_loses_no_point_beneath_it` (`tree` and `glob`; limits 1 and 2; the failed mount down and refusing; a live store with a mount beneath it whose stored directory is its first row; a silent mount after the holder's last row; a file at a road as the first row; the rows and records of the whole listing), for decisions 9 and 14.
+
+**L9 (new, Low). A page asks its mounted roots outside the hop** (decisions 12 and 15). `_dispatch_read` gives its hop back before the verb awaits `served`, so `heading` runs with the full budget. EXECUTED: at `hop_budget=1`, with a mount that wraps a kernel, `ls("/")` shows a bare row and `budget_exhausted`, and `ls("/", limit=50)` enters the wrapped kernel and shows its version. On `dev` both show the bare row. No loop can go on for ever, since each kernel above keeps its own hop while it is inside one. Fix text, at the end of the first paragraph of decision 15: "The callable that the kernel hands over takes one hop round `headed` and gives it back, by `_enter_hop` and `_exit_hop`, since the listing has given back its own by then. It is granted whenever the listing's was, so a page and a whole listing pass through the same number of kernels." Fix text, for Tests: `test_a_verb_gives_its_hop_back` gains "`ls` and `tree` with `limit` at `hop_budget=1` over a storage that wraps a kernel answer as without it".
+
+**L10 (new, Low; the amendment made it). `failed` holds mounts whose failure is recovered** (decisions 14 and 15). EXECUTED: `/a` holds a mount, its `tree` and `glob` say `not_found` at its root, and its `stat` says that it is down. The whole listing carries the warning of the `stat`, and no page does, because the cursor put `/a` in `failed`. On `dev` the page of `tree` carries it. Fix text, in decision 15, in place of "and `failed`, the mounts whose page call failed": "and `failed`, the failed answer of each mount whose page call failed, by the mount's path. `headed` first leaves out each one that decision 9 recovers, since the whole listing does not count it as failed." `failed` in the signature of `headed` is that mapping, and "a set of mounts" in the first sentence of decision 15 becomes "a mapping of mounts to their failed answers". `test_a_page_gives_the_records_of_the_whole_listing` gains the case.
+
+**Notes.** The sentence for the plan's row of part 7 is handed back and is not in [the plan](../plan.md) yet: its line on part 7 still says, with no exception for a page, that the deeper `tree` is asked only after the root has answered. `stat` of a guessed mount point whose storage says `not_found` now answers a directory (decision 3). That tells no more than `dev`, where the error's source and `locate` already name the mount. The random tables used doubles that do not page themselves, and the real stores did, so both roads of the cursor were seen.
+
+Not reached: a storage over a wire, cancellation of a page while its heads wait, and Postgres.
+
 ## Verdict
 
 Not yet: H1, and M1 to M5. On the uncommitted draft over `0b0dbfda`, 2026-12-25.
+
+2026-12-25, round 2, re-read on the amended draft over `0b0dbfda`: Not yet: H2. H1, M1 to M5 and L1 to L8 are closed, and L9 and L10 are write-ins. The fix text of H2 closes it as it stands, with its probe saved.

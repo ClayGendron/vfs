@@ -96,8 +96,66 @@ The part changes how Candidates are nominated and adds no primitive. No numpy, n
 
 ## Disposition
 
-Awaits the answers.
+2026-12-25, after round 1.
+
+- **H1**: taken in decision 7, decision 1 (`widest`), decision 6, Cost, Left as it is, Tests, the docs and Choices to confirm. A partial caller's walk asks for at most `rows × readable ÷ (4 × store)` rows, as the fix text says. The design goes further than the fix text in one place: a short walk of a partial caller is thrown away and the same window is read exactly, because an ordinary scope that holds few chunks meets the row cap with no file planted. `cut` is true where the last read filled a window narrower than wanted, which follows from the readable chunks alone. Two departures follow. `found` and `hits` stay in the answer, since no row of a short walk reaches them. The sentence on a caller who plants files is not carried, since how many rows a walk found is never answered; what remains, the misses of a filled walk and its time, is stated instead. EXECUTED, [output](../probes/part-5/what_a_short_walk_tells_of_hidden_files_output.md): the first draft's leg told the two stores apart on 16 of 16 queries, and the amended one on none. Two leak tests hold it.
+- **M1**: taken in Tests, "How a walk is staged", with the fix text. EXECUTED, [output](../probes/part-5/what_a_store_of_rewritten_files_counts_output.md): the shape is a syntax error on SQLite, and with `nearest` replaced the search succeeds and records true. `IndexWalk.serves` is replaced in those tests too, because under the rule of M2 a count of 0 no longer makes a small store walk.
+- **M2**: taken in decision 1, decision 4, Cost and `TestIndexWalk`. Two departures. The factor 260, which holds for a window of 100, is written as 2.6 times the window asked for, so that it holds for each window. The row cap is one field of 100,000 in place of `rows_per_row`, since 1,000 a row reaches it at every window of 100 or more.
+- **M3**: taken in decision 1 and The outcome wanted, with the fix text, and stated under What the code does today. EXECUTED, same output as M1: 30 files read as 180 after five rewrites, 30 to a partial caller, and 30 after a rebuild.
+- **L1**: taken in decision 8 and in two tests of `TestRebuildAnalysis`. One thing is added: a retention step that loses the lease adds the lease-lost record itself (READ, `backend.py:1995-1996`), so the analysis is not started there and no second record is added.
+- **L2**: taken in Tests as written, for a whole caller. A partial caller's short walk has a test of its own.
+- **L3**: taken in Tests as written, for the exact read. The walked answer has a test of its own, over the stores of H1's probe.
+
+The headings of decisions 6 and 7 were reworded to match what they now decide; their numbers stand.
+
+## Round 2
+
+Dated 2026-12-25, the last round. The amended text, SHA-256 beginning `91b9d9f26b7c`, was read whole from the working tree against round 1 and its Disposition, by a fresh reader. The outputs of the two new probes were read and not run again. `git diff` shows no change under `src/`, `tests/` or `crates/` since `0b0dbfda`. Two throwaway checks were run. The first evaluated `serves` and `widest` at every value the text gives. The second searched a SQLite store as a partial caller, with the narrow rung planted at 40 ids, beside 3, 10 and 30 hidden files (H2). Part 6, now written, was read at its decisions 10 and 11. The box was 45 minutes and every step was reached. The labels are those of the first paragraph.
+
+- **H1: closed as it was stated, and its aim is open by another way, as H2.** No row of a short walk is answered, and the window follows two numbers the caller may know. READ, the output: hits and `cut` are equal in 16 of 16 pairs, and in none under the first draft.
+- **M1: closed.** The replaced `nearest` runs and records true (READ, the output). The walk, the reread, the cut record, the probe after a reread and the analysis each have a test on SQLite, so the coverage gate needs no server.
+- **M2: closed.** EXECUTED: the rule changes at 20,001, 400,001, 536,871 and 23,351 as the text says. Every whole caller tried above the count walks, and `widest` is 100 or more at the smallest served count of each store from 2^15 to 2^30.
+- **M3: closed.** The outcome and decision 1 say what the count holds, with a probe.
+- **L1, L2, L3: closed.**
+
+**The questions, on the amended text.**
+
+1. *The forced walk on 15, 17, 18 and 19*: round 1's answer stands. It is INFERRED, and the engine leg reads the plan on each version before the landing.
+2. *The dear exact read*: the case is gone. A caller of one hundredth of the store now walks. The largest exact read is 536,870 chunks for a usual window. It costs no more than today's and is named as the weak row, so it is acceptable.
+3. *The two counts*: available after part 4, and 0 while no index is published, which gives the exact read. They differ in meaning, and the text now says how.
+4. *What a partial caller learns*: from the length of a walk, nothing past the power of two. From the rung of a scope, an exact count of hidden entries, and no leak test shows it (H2).
+5. *Coverage on SQLite*: yes, as M1 says.
+6. *`ANALYZE` under the lease*: it fits, as round 1 found. The two cases of a lost lease are now stated and tested.
+
+**The departures, judged.**
+
+- **The exact reread of a partial caller's short walk: sound.** It is the only way found to answer such a scope without its length following hidden files. It costs what today's read costs, after one bounded walk.
+- **`found` and `hits` stay: sound.** Both count a filled window or an exact read. What is left is the misses of a filled walk, which Left as it is names.
+- **The factor of 2.6 times the window, and one row cap of 100,000: sound.** Both follow from the figures of decision 1.
+- **The two rulings of the plan that are reversed in part** are named with their reason.
+
+**H2 (new, High; missed by round 1). The rung of a scope tells a partial caller exactly how many hidden entries the scope holds** ([decision 6](../part-5-a-search-on-postgres-does-not-depend-on-the-planners-statistics.md#6-the-leg-answers-which-read-it-took-and-whether-it-was-cut), [decision 7](../part-5-a-search-on-postgres-does-not-depend-on-the-planners-statistics.md#7-a-short-walk-is-cut-for-a-whole-caller-and-is-read-again-exactly-for-a-partial-one)). The leg walks only where "the scope is not on the narrow rung", and that rung now answers `native_exact`. The rung is `len(allow) <= 5,000` (READ, `search.py:741`). `allow` is every entry in the scope, counted without rights (READ, `pathterms.py:181`; `search_rows` passes it no view). So `tier` changes at the moment a scope passes 5,000 entries, hidden ones included. `hits` and `cut` change with it, since the narrow read takes the whole window and the walk takes `widest`.
+
+- EXECUTED, on SQLite with the rung planted at 40: a caller with `read_write` on `/docs/mine`, holding 20 files there, searched `/docs/**/*.txt` and added files one at a time. Beside 3 hidden files the rung changed after 16 additions, and beside 10 after 9. The difference is exactly 7. Beside 30 it had changed before the first. The rows were the same 20 files each time.
+- Today nothing in the answer follows the rung: `tier` is `native_ann` on both (READ, `embed.py:699-704`). The part makes the leak. It needs a caller whose store and readable count make `serves` true, which is the caller this part is for.
+- Consequence if built: decision 1 rounds the size of the whole store to hide it, and the exact size of any one hidden folder under 5,000 entries can be found with a few searches. That breaks the fifth line of The outcome wanted and the plan's outcome. It also breaks [part 6, decision 10](../part-6-a-folder-is-read-by-its-path-range-and-a-listed-file-by-its-path.md): "no answer, error, record or log line carries what `count` or the length of `ids` answers, because the spans are counted without rights".
+- What the design should be instead: for a partial caller the rung chooses how the rows are found, and nothing in the answer says which it was.
+- Fix text, for decision 6, in place of "The leg walks where `vector.walkable`, the profile's `index_walk` is set, the scope is not on the narrow rung, and `serves` says yes.": "The leg is **served** where `vector.walkable`, the profile's `index_walk` is set, and `serves` says yes. A served leg walks where the scope is not on the narrow rung. The rung is judged on a count of entries taken without rights, so for a partial caller no field may follow it. Such a caller's served leg on the narrow rung reads exactly, through the id chunks, at the windows of decision 7: `min(wanted, widest)`, and a second probe under the same conditions as a walk's. It answers `tier` `native_ann`, and `cut` by the rule of decision 7."
+- Fix text, for the `tier` item of decision 6: "`tier` is `native_ann` where the leg walked, and for a partial caller wherever the leg was served. It is `native_exact` otherwise: a small store, and a whole caller's narrow rung." The sentence on the reread stays.
+- Fix text, for decision 7, after the item on `cut`: "**The narrow rung follows the same three rules**, with an exact read in place of the walk. So a scope just under 5,000 entries and one just over it give the same window, the same `cut` and the same `tier`. Part 7 changes how the rung is chosen, and keeps this rule."
+- Fix text, for The outcome wanted, the fourth line: "`legs["vector"]["tier"]` names the read; for a partial caller it names the read that the two counts chose, whatever the scope." The page of results says the same.
+- A test beside it, `TestTheWalk::test_the_rung_of_a_scope_tells_nothing_of_hidden_files`, on SQLite, staged as the others, with `SCOPE_ID_BUDGET` planted at 40 and `rows` at 64: "20 readable one-chunk files under `/docs/mine`, beside 14 hidden ones under `/docs/theirs` in one store and 40 in the other, and a search with `globs=("/docs/**/*.txt",)` and a limit of 50. Both stores are over 32 chunks and under 64, and the scope is on the narrow rung in the first alone. `widest` is 64 × 20 ÷ (4 × 64) = 5 in both. The rows, `legs` and the records are equal: `native_ann`, 5 hits, `cut` true. It fails for a leg that lets the rung choose the tier or the window."
+
+**L4 (new, Low). The dearest reread is not the caller of half the store** ([Cost](../part-5-a-search-on-postgres-does-not-depend-on-the-planners-statistics.md#cost)). A caller of 90,000,000 chunks has a `widest` of 16,763 (EXECUTED), so its first window at a limit of 1,000 is the full 10,000, and a second probe may ask for 16,763. Fix text, in place of "That is the dearest case.": "A caller of nine tenths of the store has a `widest` of 16,763, so its first reread is about 10,000,000 chunks and 46,000,000 pages, and a second probe's about 16,800,000 chunks and 77,000,000 pages. That is the dearest case at that limit."
+
+**L5 (new, Low). `cut` is not stated where `widest` equals the first window** (decision 7). The second probe is then wanted and not sent, and the last read was not narrower than it was asked to be, so the rule says false though the leg did not read all it was asked for. Fix text, for the item on `cut`: "It is true too where a second probe was wanted and was not sent, because the first had filled a window of `widest`."
+
+Not reached: nothing. No Postgres run was made for this round, since H2 is decided before a statement is sent.
+
+Disposition of round 2, on 2026-12-25: **H2** is taken in The outcome wanted, decisions 6 and 7, Cost, Left as it is, Tests, the docs and Choices to confirm, with the fix text and its test, and EXECUTED by a prototype on SQLite, [output](../probes/part-5/what_the_rung_of_a_scope_tells_of_hidden_files_output.md): by the text as reviewed the two stores answered 20 and 5 hits, and by the amended one 5 and 5 with the same tier and `cut`. One statement of the finding is wrong, that nothing in an answer follows the rung today: the narrow rung sends one probe and the wide two, and `dev` gave 0 and 10 hits on the same two stores (EXECUTED, same output). So the amendment goes further than the fix text: a partial caller whose leg is not served sends its second probe on either rung, on SQLite too, with a test of its own, and a window is filled by the merged list. What the word leg tells of its rung is READ, named in Left as it is and left to part 7, which owns it. **L4** is taken in Cost, with one departure: a caller of nearly the whole store has a `widest` of 18,626, above the 16,763 of nine tenths, so the dearest case is stated for it, at 86,000,000 pages. **L5** is taken in decision 7 with the fix text, and has a test, `test_a_second_probe_held_back_by_the_widest_window_is_cut`. No third round is held.
 
 ## Verdict
 
 **Not yet: H1, M1, M2 and M3.** On the draft whose SHA-256 begins `9b8180d008bc`. The choice of the read, the plus zero, the declared settings and the `ANALYZE` are sound and well measured. What stands is a count that a cut walk gives away, a test that SQLite cannot run, a share that is right at one size only, and one false word about the stored count.
+
+2026-12-25, round 2, re-read on the amended draft whose SHA-256 begins `91b9d9f26b7c`: **Not yet: H2.** H1, M1, M2, M3 and L1 to L3 are closed as they were stated, and L4 and L5 are write-ins. The fix text of H2, with its test, closes it as it stands.

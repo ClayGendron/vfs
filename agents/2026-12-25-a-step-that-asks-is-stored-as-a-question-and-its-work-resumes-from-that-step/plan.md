@@ -2,7 +2,7 @@
 
 A plan, written on 2026-12-25 against `dev` at `0b0dbfda`, and [reviewed](reviews/part-1-spec-review.md) once on 2026-12-25 and amended. It is not a spec, and nothing it plans is built. It writes out the part of spec 3 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md), "A step can be stopped, asked about and resumed", that is not on `dev`, as nine parts after this page. Its first part, the policy that allows or denies, landed in pull request 130. Each of parts 2 to 10 is a spec in this folder, written to [the spec template](../templates/spec.md), and each reads this page first.
 
-It is converted from these sources, which stay as they are. Where a part and its source differ, the part wins.
+It is converted from these sources, which stay as they are. Where a part and its source differ, the part wins. Where a part decided otherwise than this page first said, this page was corrected on 2026-12-25 to what the part decides; a sentence in a part that names such a departure speaks of the earlier text.
 
 - [The job](../2026-11-22-a-job-is-interrupted-and-resumed/spec.md), called "the job source" below.
 - [The line that replays](../2026-11-22-an-interrupted-line-replays-its-replies/spec.md), "the line source".
@@ -107,9 +107,11 @@ Each is in [the rulings write-up](../2026-12-05-the-hard-specs-are-ruled-in-part
 
 **Written ahead of the code.** [The how-to](../../documentation/how-to/interrupt-a-job-and-ask-a-person.md) and [the planned reference](../../documentation/reference/planned-api/jobs-and-interrupts.md) already describe this work, and each part makes a named section of them true.
 
-- Of the how-to, part 4 makes steps 1 to 4 true, and part 5, which exports the names, drops their "not built" marks; part 5 makes steps 5 and 6, with the cancel, the other answers, the list, who may resume and the LangGraph section; part 8 makes step 7, and part 9 steps 8 and 9. The sections on combining policies and on the system authority are part 4's.
+- Of the how-to, part 4 makes steps 1 to 4 true, and part 5, which exports the names, drops their "not built" marks; part 5 makes steps 5 and 6, with the cancel, the other answers, the list, who may resume and the LangGraph section; part 8 makes step 7, and part 9 steps 8 and 9. The sections on combining policies and on the system authority are part 4's. Step 3 makes its calls through a session, so it is true as printed, and loses its mark, only when part 6 has landed; until then it holds for the same calls made on the file system, and so does step 4, which reads its result. Steps 8 and 9 go through a session and a line, so they lose the mark of what is not built with the last of parts 6, 8 and 9.
 - Of the planned reference, part 5 moves the page out of `planned-api`, and parts 6, 8 and 9 add their own rows. Part 10 writes the page on approval over MCP.
 - The kind of one verb is `call`, where the job source and the planned page say `step`, because what is stored is the call. The kind of a program is `program`, where spec 6's part 14 says `run`.
+- [Part 7 of spec 10](../2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/part-7-every-page-and-example-runs-or-says-why-not-and-the-older-docs-tree-is-gone.md) moves the section "Resume a Job Through Its Session" from the session guide to the end of the how-to, whose text is this work's from then on. Its test refuses an unbuilt step inside a built page. So where it has landed and part 5 drops the guide's unbuilt line, step 7, steps 8 and 9 and that section move to a page under `documentation/reference/planned-api/`, with a row of names not yet built in its index, and parts 8, 9 and 6 each move their section back when it lands.
+- Where that part has landed, a part that lands a name listed in the table "Every New Name" of `documentation/reference/planned-api/index.md` takes it out of the table and moves what the page says of it, in the same commit. The part that moves the last page out of `planned-api/` deletes the index and `test_no_name_of_the_planned_index_is_built`.
 
 ## What moved in the tree since the sources were checked
 
@@ -147,7 +149,7 @@ Each part is one pull request, green at its end.
 1. **Part 2**, then **part 3**. Both add names nothing calls yet.
 2. **Part 4**, then **part 5**. Both land before a release: part 4 alone would store questions nobody can answer. Until part 5 lands, part 4's `interrupt`, `require_approval` and `policies.review` are not exported from `vfs` and are on no documentation page as built. Part 5 exports the three.
 3. **Part 7** depends on no other part and may be built beside 2 to 5.
-4. **Parts 6, 8, 9 and 10** follow part 5 and may be built side by side, but part 8 also follows 7.
+4. **Parts 6, 8, 9 and 10** follow part 5 and may be built side by side, but part 8 also follows 7. Whichever of parts 8 and 10 lands second adds the test of a line stopped and finished over MCP, and whichever of parts 9 and 10 lands second the test of a tool that asks over MCP; both are in `tests/mcp/test_asking.py`.
 
 **The crossing of a session with a line or a tool** belongs to whichever part lands second. `Run` holds `door`, the object every call of a resume is made on: the file system, or the session's guard in the turn the job stopped in. Part 5 makes the field with the file system in it. Part 6 fills it for a session. Every `carry_on` makes its calls through it, and never on the file system by name. Part 6 lifts the refusal for each kind whose part has landed. The part that lands second of 6 and 8, and of 6 and 9, lifts what is left and adds the test of that crossing: a line, or a tool, stopped and resumed through a session, with its changes filed under the turn it stopped in. A run that stops again under a turn a rewind has removed ends its job as cancelled, with `REWIND_CANCEL_REASON`.
 
@@ -167,47 +169,51 @@ A name is made by one part and read by the others.
 
 | Part | Names it makes | What it changes that exists |
 |---|---|---|
-| 2 | `Approval`, `Choice`, `Cancel`, `Interrupt`, `Job`, `JobPage`, `StepPreview`, the `interrupted` and `job` of an outcome, the three kinds, all exported from `vfs`; `SavedCall`, `encode_call`, `decode_call` and `call_digest` in `src/vfs/jobs/saved_call.py` | the kind table, the renderer, the MCP reply's structured form |
+| 2 | `Approval`, `Choice`, `Cancel`, `Interrupt`, `Job`, `JobPage`, `StepPreview`, `PreviewedEntry`, `JobState` and `JobKind`, the `interrupted` and `job` of an outcome, the three kinds, all exported from `vfs`; `SavedCall`, `encode_call`, `decode_call`, `call_digest` and `step_digest` in `src/vfs/jobs/saved_call.py`; `AnswerSchema` in `src/vfs/jobs/schemas.py`; `with_job` in `vfs.results`; `awaiting_answer`, `denied_by` and `cancelled_by` in `src/vfs/result_errors.py`; `answerer_of` in `src/vfs/authority.py` | the kind table, the renderer, and the payload a program is handed; the MCP reply's structured form is not changed |
 | 3 | `src/vfs/kernel_store/jobs.py`: `store_job`, `stop_again`, `find_job`, `claim_job`, `finish_job`, `cancel_job`, `cancel_session_jobs`, `list_jobs`, `write_pages`, `read_pages`; the three tables; the constants `JOB_INLINE_BYTES`, `JOB_PAGE_BYTES`, `JOB_LEASE_SECONDS`; the argument `job_lifetime=` of both file systems | the kernel's format number, from 8 to one more than `dev` holds |
-| 4 | `interrupt` and `require_approval` in `src/vfs/decisions.py`; `review` in a new module `src/vfs/policies.py`, used as `policies.review`; `Interrupted`; the run context, `Run`, and the protocol `Running` in `src/vfs/jobs/running.py`; the mapping `KINDS`, empty, in `src/vfs/jobs/kinds.py`; the preview builder | `Verdict` gains `stopped`; `_admit` gains the stop; `rewind.py` refuses an ask; `Call.job_id` is filled; `run_line`, and the arms of `_exec_core` for a stored script, a tool, a connected tool and a program, each set a stand-in `Running` whose `refusal()` always answers "this call cannot be stopped". Parts 8 and 9 and spec 6's part 14 each replace their own |
+| 4 | `interrupt` and `require_approval` in `src/vfs/decisions.py`; `review` in a new module `src/vfs/policies.py`, used as `policies.review`; `Interrupted`; the run context, `Run`, and the protocol `Running` in `src/vfs/jobs/running.py`; the mapping `KINDS`, empty, in `src/vfs/jobs/kinds.py`; the preview builder | `Verdict` gains `stopped`; `_admit` gains the stop; `rewind.py` refuses an ask; `Call.job_id` is filled; `run_line`, and the arms of `_exec_core` for a stored script, a tool, a connected tool and a program, each set a stand-in `Running` whose `refusal()` always answers "this call cannot be stopped". The `write` that saves a cut reply and the `mkdir` of `add_mount` are made beneath a stand-in too, and `Router` gains the private property `_kernel`. Parts 8 and 9 and spec 6's part 14 each replace their own |
 | 5 | `resume` and `jobs` on both file systems; `AnswerRefused`; `Run.claim()` with its uses in `_admit` and at a running thing's end; `Run.door` and `Run.thing`; the seen-vid keyword of a storage; the trait `replay_hours` | the exports of `vfs`, which gain `interrupt`, `require_approval` and `policies`; the storage protocol, by two optional traits; the replay fingerprint, which leaves the seen-vid keyword out |
-| 6 | `policies=` of `fs.session`, `session.policies`, `session.resume`, `session.jobs`, `decisions.with_policies`, `Verdict.of_session`, `REWIND_CANCEL_REASON`, `Rewind.jobs` | `rewind_turns`, `remove_session` and the expiry of sessions, which each call `cancel_session_jobs` |
+| 6 | `policies=` of `fs.session`, `session.policies`, `session.resume`, `session.jobs`, `decisions.with_policies`, `decisions.matching`, `judging.judge_all`, `Verdict.of_session`, `SessionGuard.send`, `SessionLabel.write_guard` and `.life`, `SessionEndings.freed`, `REWIND_CANCEL_REASON`, `SESSION_CANCEL_REASON`, `Rewind.jobs`; the column `session_write_guard` | `rewind_turns`, `remove_session` and the expiry of sessions, which each call `cancel_session_jobs`; the kernel's format number, one more than `dev` holds |
 | 7 | `src/vfs/shell/journal.py`; `decisions.guarded(fs)`; the reply `denied`; the extension's `SHELL_FINGERPRINT` | the shell crate's boundary, and the host's one place that answers a request |
 | 8 | the kind `line`: `RunningLine` in `src/vfs/shell/line_job.py`, with its entry in `KINDS` | `run_line` and the arm of `_exec_core` that runs a stored script |
 | 9 | `ctx.interrupt` on both contexts; `approval=` and `version=` of `@tool`; the kind `tool`: `RunningTool`, with its entry in `KINDS`; the uses of `Run.claim()` in `ctx.interrupt`, in the check of `approval=True` and before a connected call is sent | the arm of `_exec_core` that runs a tool; the round that sends a connected call |
-| 10 | `state_keys=` of `serve`, the exchange in `src/vfs/mcp/asking.py` | `on_call_tool`, which may now answer that input is required |
+| 10 | `state_keys=` of `serve` and of both transport values, the exchange in `src/vfs/mcp/asking.py`, `LineCall` in `src/vfs/mcp/line_tool.py`, and the private `look_at_job` and `carry_on_job` in `src/vfs/jobs/resuming.py` with `AsyncVirtualFileSystem._look_at_job` and `._carry_on_job` | `on_call_tool`, which may now answer that input is required |
 
 **The tables, settled here so that parts 3, 6 and 8 can be written apart.**
 
 - `vfs_jobs`, one row a job. The key is `job_id`, 32 hexadecimal characters. Its columns:
-  - *Whose it is*: the owner key; the caller's authority in full; the session's owner id, id, life and turn number; the names of the session's policies that judged.
+  - *Whose it is*: the owner key; the caller's authority in full; the session's owner id, id, life and turn number, and the turn's id, which `Job.turn` prints; the names of the session's policies that judged at any stop, or that what was stopped may meet, which `stop_again` adds to and never takes from.
   - *What it is*: the kind (`call`, `line`, `tool` or `program`), the verb, the first path with the count of paths, the join digest, and the fingerprint of the build where the kind has one.
-  - *Where it stands*: the state, a revision, the lease's end, `claims`, `claims_at_stop`, when the present answer was first claimed, who ended the job and the reason given, and the times it stopped and lapses.
+  - *Where it stands*: the state, a revision, the lease's end, `claims`, `claims_at_stop`, when the present answer was first claimed, who ended the job and the reason given, and the times it was first stored, which `Job.created_at` prints, it last stopped and it lapses.
   - *What it carries*: the question, the preview, the recorded answers, the saved part and the result where each fits in 64 KiB, and the write ids of the pages of each part that does not.
 - **A second claim** is known by the counts: a claim is a second one of the same answer when `claims` exceeds `claims_at_stop` by more than one. Every stop sets the second to the first.
-- **A recorded answer** holds the interrupt's id, its place, the digest of its question, the digest of the step as it was shown, the value, who answered and when. It is found by the interrupt's id, which is made as the job source's decision 9 says, and is used only where all three of place, question and step are equal.
+- **A recorded answer** holds the interrupt's id, its place, the digest of its question, the digest of the step as it was shown, the value, who answered and when. It is found by the interrupt's id, which is made as part 5's decision 4 says, and is used only where all three of place, question and step are equal. For a policy's question the digest of the step is part 2's `step_digest`, over the call the policies were shown and without its request key, since a resumed call may be given a key of its own. For a question a tool or a connected server asks it is that of part 9's decision 4.
+- **The seen vids** have no column. They stand in front of the saved part of every kind, with the place of the step they were shown for, in the frame `encode_saved` and `decode_saved` of part 4 write and read, and a function of `KINDS` is given the body behind it.
 - **Indexes**: the join's; one on the session's columns with the state and the turn; one on the time the job lapses. The system authority's list is paged by `job_id`.
 - `vfs_job_pages`, keyed by the job, the part (`saved`, `journal` or `result`), the write id and the page number, 1 MiB a page. A page also holds the time it was written, with an index on it. A write id is 32 random hexadecimal characters made for each write of a part, so two resumes that stop at the same moment never write the same key. A journal is the pages of one write id for each stop, in order. It replaces the line source's `vfs_job_replies`: one table of pages, one destroyer.
-- `vfs_job_subjects`, one row for each `user` subject that may answer, indexed by the subject and the time stopped, so that a person's list is a seek.
+- `vfs_job_subjects`, one row for each `user` subject that may answer, indexed by the subject and the time the job lapses, so that a person's list is a seek past what has lapsed.
 
-**The join.** The join digest is SHA-256 over a format tag, the owner key, the session's owner id, id and life or three empty values, the kind of join, and the digest of the work.
+**The join.** The join digest is SHA-256 over a format tag, the owner key, the session's owner id, id, life and the sorted names of the session's policies the job may meet, or three empty strings and an empty list, the kind of join, and the digest of the work.
 
 - For a call, the work is `call_digest` of the whole public call, before any part was refused, and the kind of join is its verb.
-- For a running thing, the work is the outermost thing's `inputs_digest()`. A typed line's is over its text, directory, environment, name, words, limits and the digest of its standard input, and its kind of join is `cli`. That of a tool, a program or a script run by `exec` is `call_digest` of the `exec` call, and its kind of join is `exec`. So it is the digest that `exec` has when it is itself asked about.
+- For a running thing, the work is the outermost thing's `inputs_digest()`. A typed line's is over its text, directory, environment, name, words, limits and the digest of its standard input, and its kind of join is `cli`. That of a program or a script run by `exec` is `call_digest` of the `exec` call, and its kind of join is `exec`. For an `exec` of a tool or of a connected server's tool, the work is `digest(["vfs.tool.join.1", call_digest, fingerprint])`, whether the job is of the kind `call` or `tool`, so the call made again after the tool changed is a job of its own (part 9, decision 9). So it is the digest that `exec` has when it is itself asked about.
 - No answer, place, starts count or journal is in it.
 
-A partial unique index on the digest where the state is `interrupted` or `running` makes the join one insert that does nothing. The call then reads the row that won. An `interrupted` one is joined. A `running` one refuses the call with `vfs.unavailable`, retryable, with the job's id in its data. A lapsed row that still holds the digest is removed in the same transaction and the insert is made once more. The index is read before any page is written, so a call that joins writes no page, but for a call that loses a race at the insert, whose pages are then orphans. An index over `interrupted` alone was tried and does not hold: it let a second job in while the first was carried on, and the first could then not stop again. The wider one held on SQLite and on Postgres 16 (EXECUTED, [the join probe](probes/part_3_a_join_that_covers_a_job_being_carried_on.py), [output](probes/part_3_a_join_that_covers_a_job_being_carried_on_output.md)).
+A partial unique index on the digest where the state is `interrupted` or `running` makes the join one insert that does nothing. The call then reads the row that won. An `interrupted` one is joined. A `running` one refuses the call with `vfs.unavailable`, retryable, and the refusal holds no job id in its words or its data, since an MCP reply and a program's payload send a fact whole. A lapsed row that still holds the digest is removed in the same transaction and the insert is made once more. The index is read before any page is written, so a call that joins writes no page, but for a call that loses a race at the insert, whose pages are then orphans. An index over `interrupted` alone was tried and does not hold: it let a second job in while the first was carried on, and the first could then not stop again. The wider one held on SQLite and on Postgres 16 (EXECUTED, [the join probe](probes/part_3_a_join_that_covers_a_job_being_carried_on.py), [output](probes/part_3_a_join_that_covers_a_job_being_carried_on_output.md)).
 
 **The order of a stop.** Large pages are written first, in commits of at most 16 MiB, under a write id no row names yet. The row is inserted last, and that commit makes the job exist. So a stopped batch of large files never holds SQLite's one writer for the whole of its bodies. The destroyer removes a page with no job row, or of a write id its job's row does not name, once the page is a day old. So the pages of a stop still being written are never taken for orphans.
 
 **The seam `Running`, settled here so that parts 4, 8 and 9 and spec 6's part 14 agree.** It is what a running thing puts in one context variable, and `_admit` is the one that reads it. Running things nest: a tool inside a line inside a script.
 
-- `kind` and `place()`: a job's place is the place of each running thing, outermost first, joined.
-- `refusal()`: a fact when this thing may not be stopped now, or `None`. All of them are asked, and any fact makes the asking step fail with it. A tool answers one after it has changed a file. A program answers one too, or at its eighth start.
+- `kind` and `place()`: a job's place is the place of each running thing, outermost first, joined. A step's place in a line is a chain of request, verb call and step numbers, one group for each running line, because a position in the journal is given out again once a nested script is folded into one entry.
+- `refusal()`: a fact when this thing may not be stopped now, or `None`. All of them are asked, and any fact makes the asking step fail with it. A tool answers one once a change of its own has been let through, which it is told by `let_through(op, call)`; a change the storage then refuses stays counted, and a change made by a policy while it is asked is not told. It answers one too once it has run another tool or called a connected server (part 9, decision 5). A program answers one too, or at its eighth start.
+- `let_through(op, call)`: told by `_admit` of each step it lets through, and just before a call of a connected server is sent, with no await before the dispatch. A thing whose `refusal()` speaks of changes counts one from then.
 - `saved()` and `fingerprint()`: what the outermost thing stores, and what must be equal at a resume. The kind stored is the outermost thing's.
 - `inputs_digest()`: what the join is over.
-- `answer_holds(place)`: whether what the thing had read before that place is as it was at the stop. Where it is not, the answer is not used and the question is asked again. A line answers `True`, since its reads are replayed.
-- `stopped`: an outcome, set once, by a stop or by a resume that loses the claim. From then on every call beneath it is answered with that outcome and reaches no policy and no storage. A context's verb raises it out of the body.
+- `answer_holds(place)`: whether what the thing had read before that place is as it was at the stop. Where it is not, the answer is not used and the question is asked again. A line answers `True`, since its reads are replayed. A tool answers `True` too, since what it had read is in the step digest of its own question.
+- `stopped`: an outcome, set once, by a stop or by a resume that loses the claim. From then on every call beneath it is answered with that outcome and reaches no policy and no storage. `_admit` looks at it first and again as its last act, and every route that reaches a storage or starts a body before `_admit` looks at it too. A context's verb raises it out of the body.
+- `waiting`: the pending stop, set together with `stopped`. When its run has ended, the outermost thing stores it by `store_stop` of `src/vfs/jobs/stopping.py`, with its own kind, `saved()`, `inputs_digest()` and `fingerprint()`.
+- `make_ready()` and `printed(fs, journal)`: added by part 8. The first is awaited on every running thing once the preview is made and before the last look at `stopped`; the second gives what the thing had printed, for a cancel. A stand-in and a tool do nothing in the first, and a tool answers `None` to the second.
 - `carry_on(run)`: how `resume` runs it again, with every call made on `run.door`. An answer that denies, and an answer nobody asked for again, are handed to the thing and do not end the job.
 
 **From a stored kind back to a running thing.** `KINDS` maps a kind's name to a function that makes the running thing from the stored job, `(fs, job, saved) -> Running`. It may answer a refusal, on which nothing is claimed or recorded. Part 4 makes the mapping, and parts 8 and 9 and spec 6's part 14 each add one entry. It is in a module of its own, `src/vfs/jobs/kinds.py`, because it imports the module of every kind, and each of those imports the protocol from `running.py`. `resume` looks the kind up there. A name it does not hold is refused as `vfs.unsupported` and the job is left waiting. The kind `call` has no entry: `resume` makes the saved call itself. `Run.thing` holds what the mapping made, and the arm of `_exec_core`, or `run_line`, that would make the outermost running thing takes that one in place of a new one.
@@ -226,7 +232,7 @@ With no running thing, `_admit` stores the job itself, of the kind `call`. With 
 Part 2:
 
 - `Interrupt` prints its principal by id. A display name is added where names are printed, when that work lands.
-- `Step` gains no JSON form. What is stored is the call, by `SavedCall`, since a step leaves out arguments that a call carries, such as the columns of a read. The ask source's decision 6 becomes that codec, and `call_digest` is its canonical form. `decode_call` gives exact types. So [the fault of an argument whose class lies](../2026-12-12-a-policy-is-shown-the-objects-the-storage-is-handed/spec.md) cannot part what was approved from what a resume carries out.
+- `Step` gains no JSON form. What is stored is the call, by `SavedCall`, since a step leaves out arguments that a call carries, such as the columns of a read. The ask source's decision 6 becomes that codec, and `call_digest` is its canonical form. `call_digest` is for the join; `step_digest`, the same digest with the request key left out, is what part 4 stores of the call the policies were shown and part 5 compares before it uses an answer. `decode_call` gives exact types. So [the fault of an argument whose class lies](../2026-12-12-a-policy-is-shown-the-objects-the-storage-is-handed/spec.md) cannot part what was approved from what a resume carries out.
 
 Part 3:
 
@@ -242,6 +248,7 @@ Part 4:
 
 Part 5:
 
+- **Where they stand.** `resume` and `jobs` join `MANAGEMENT_METHODS` and not `FRONT_METHODS`, and `resume` takes an optional `interrupt=`, the id of the question the answer is for.
 - **The flow of a resume.** Read the row; judge who answers; decode; make the saved call again inside a `Run` that holds the answers. `Run.claim()` takes the claim once in a run and answers at once when it is already held. After the work the result is stored.
 - **When the claim is taken.** At the first of these moments:
   - in `_admit`, after the policies allow and before anything is dispatched, where the given answer was used in this run or the step is a change. The `exec` that starts a running thing is not counted as a change, since the thing claims for itself;
@@ -253,8 +260,9 @@ Part 5:
 - **Why there.** What a run does before the waiting place is reads and replay, so two runs may both do it. Nothing past that place, and no change, is made by a run that does not hold the claim.
 - **An answer that does not fit its schema** is refused where it is checked, before the claim, and the job is left as it was. A run that already holds the claim, because it took another way than before, puts the job back to wait on the same question by `stop_again`, records nothing, and answers the same refusal.
 - **A resume that loses the claim** runs nothing more. It sets `stopped` on the outermost running thing, so that no `cmd || fallback` runs, and its output is dropped. `resume` answers `vfs.unavailable`, or the stored result where the winner has finished. A run that stops again with no claim loses in the same way when the job's revision has moved.
-- **A second claim, after a lease ended.** Only a job of the kind `call` may be carried out again, under the key rule below, on the answer the job already holds. The answer passed is not used, but a `Cancel` still ends the job. For a job of any other kind `resume` takes the claim itself, ends the job as `vfs.unavailable.in_doubt` and runs nothing of it, since its first run may have gone past the waiting place.
-- **A step that is not the one shown.** If the step `_admit` builds has another digest than the one stored, because rights or mounts changed, no recorded answer is used and the question is asked again with a new preview.
+- **What ends a run early.** A resumed call that fails before the claim with only failures that may pass leaves the job waiting. A second question whose preview shows another vid than the one an earlier answer was given for ends the call in `vfs.conflict`.
+- **A second claim, after a lease ended.** Only a job of the kind `call` may be carried out again, under the key rule below, on the answer the job already holds. The answer passed is not used, but a `Cancel` still ends the job. For a job of any other kind `resume` takes the claim itself, ends the job as `vfs.unavailable.in_doubt` and runs nothing of it, since its first run may have gone past the waiting place. A second claim of a change that a policy stops, or that finds a kept answer for only some mounts of its batch, ends the job as `vfs.unavailable.in_doubt` and is not asked about again, because a stop would lose the time of the first claim. One that fails for a reason that may pass writes no result, since the first run may still be at work.
+- **A step that is not the one shown.** If the step `_admit` builds has another digest than the one stored, because rights or mounts changed, no recorded answer is used and the question is asked again with a new preview. On a second claim of a change the job ends in doubt instead.
 - **The seen vids** go to the storage as a keyword of their own, `seen_vids`, behind an optional trait, as `filing` does for a session. A storage judges them as `if_vids` and leaves them out of the replay fingerprint. A storage without the trait is sent them as `if_vids`.
 - **The key of a resumed call.** A call its caller keyed keeps its key, so the caller's own resend later finds the answer. A verb that takes a key and was sent none is sent one made from the job's id, where every mount it reaches keeps answers. So a second claim after a lost process gets the first one's answer and changes nothing twice. Where no key can be sent, a second claim of a change, or of an `exec`, ends the job as `vfs.unavailable.in_doubt` and runs nothing.
 - **A kept answer that may have expired.** The same holds when the key can be sent and the answer was first claimed longer ago than the shortest time any mount it reaches keeps an answer, less one hour: the kept answer is looked for, and where any mount has none the job ends in doubt and runs nothing. The time is counted from the first claim of the answer and not from the last lease, since a kept answer is not renewed. A storage says how long by a trait, `replay_hours`, a whole number as text. One that does not say is taken to keep none for a second claim. Answers are kept 24 hours by default and a job 7 days (READ, `src/vfs/storage/backends/database/backend.py:285`). A `copy` with `replace=True` sent again with no kept answer wrote over what was written between (EXECUTED, [the copy probe](probes/part_5_a_copy_sent_twice.py), [output](probes/part_5_a_copy_sent_twice_output.md)).
@@ -263,7 +271,7 @@ Part 5:
 
 Part 6:
 
-- A job that a session's own policy judged is resumed only through a handle that carries policies of the same names. `fs.resume` refuses it and leaves it waiting.
+- A job that a session's own policy judged, or that a script, a search or a running thing of it may meet, is resumed only through a handle that carries policies of the same names, and may carry more. `fs.resume` refuses it and leaves it waiting, but takes a `Cancel` for it.
 - A resumed call runs through the session's guard, in the turn it stopped in. The insert of a session's job resolves the session and the turn in the same transaction.
 - `Rewind.jobs` counts the jobs cancelled. A job being carried on when its turn is removed is left to finish.
 
@@ -279,9 +287,11 @@ Part 8:
 - A stopped command has status 126, and a cancelled line 130. The stop is an outcome with one fatal entry and holds no output.
 - `exec` of a stored script is a job of the kind `line`. It keeps the script's text as it was at the stop, and the `exec` step itself is judged again at the resume.
 - A resume makes one walk of the line for each answer. A line claimed a second time is not walked again, by part 5's rule.
+- It makes the first journal, and adds `journal_bytes` to a host's budgets, 16 MiB by default.
 
 Part 9:
 
+- `decisions.guarded(fs)` is also true for a file system that holds a tool or a connected server of the revision of 2026-07-28, since either may ask; without it a line that calls one has no journal and cannot be stopped. The part that lands second of 7 and 9 makes this change.
 - `approval=True` asks once, before the body, with the tool's name, the caller and the bound arguments as the preview, clipped to the preview's bounds. It is asked after the policies allow.
 - A connected call answers a fact from `refusal()` once its server has given its result, since a write of the blocks it returned comes after a call that cannot be taken back.
 - `version=` is a string of at most 64 characters, and `None` unless given.
@@ -303,19 +313,19 @@ The multiplier is the stop. No measurement exists for how many calls a host's po
 | A call no policy applies to | 150,000 a day × 0 statements | nothing is added |
 | A call that is judged and not stopped | one context variable read | no statement |
 | Stops | 150,000 × 1% | 1,500 a day; ceiling 37,500, about 5 a second at peak |
-| Statements of a stop, one file | 2 reads as the caller, 1 read of the join's index, then the row and the subjects in one commit | 1,500 × 5 = 7,500 a day; ceiling 187,500 |
-| Statements of a resume | find, claim, finish on the store, beside the call's own | 1,500 × 3 = 4,500 a day |
+| Statements of a stop, one file | at most 6 statements of the preview's reads on Postgres, 1 read of the join's index, then the row and the subjects in one commit | 1,500 × 9 = 13,500 a day; ceiling 337,500 |
+| Statements of a resume | find 1, claim 2, finish 2 on the store, beside the call's own | 1,500 × 5 = 7,500 a day; ceiling 187,500 |
 | Rows standing | 1,500 × 7 days | 10,500; ceiling 262,500 |
 | A person's list | a seek on the subject, 100 rows a page | in proportion to what it returns |
 | A stopped write of 10,000 files | 40 MB at the median of 4 KB, in 1 MiB pages of 16 a commit | 40 pages in 3 commits; no bound is declared |
 | The same at the mean of 0.5 MB | 5 GB | about 320 commits of 16 MiB, each released at once; the call itself already holds the bodies in memory |
-| A line that asks | one hash and about 180 bytes a request, only where a policy is installed | no statement until it stops |
+| A line that asks | one hash and about 180 bytes a request, only where a policy is installed | no statement until it stops, but for 2 to 6 before the line's own `rm`, `mv` or program where a file it read has no id yet |
 | A line's replay | the machine's work up to the stop, and one read of old bodies for each file it had opened | bounded by the line's own budgets, once an answer |
 | The nightly batch, the index passes, the rebuild | the batch runs as the system authority and is never stopped | nothing is added |
 
 - **A read never waits.** A stop, a claim and a finish each write one job's rows and hold them for a commit. No read verb reads or writes these tables.
 - **On SQLite** a stop waits behind the root file's one writer, as every change does. While a batch holds it, a stop is refused as unavailable and can be made again.
-- **`cancel_session_jobs`** is one update over one session's waiting jobs, which an index finds.
+- **`cancel_session_jobs`** is two updates of fixed binds for each chunk of sessions, over their waiting jobs, which an index finds, and over the subjects of those jobs.
 - **Destroying** lapsed jobs and orphaned pages is one more destroyer in the pass that runs already, in bounded slices by the index on each time. It reads pages' keys and never their bodies.
 - **Tests count** statements, calls and pages, never time.
 
@@ -356,7 +366,7 @@ The multiplier is the stop. No measurement exists for how many calls a host's po
 8. **A room's request over MCP, which names several people, is not asked through the client.** The other side records the answer as all of them together. Taken because no one of them can be named as the one who answered.
 9. **Clients of MCP revisions before 2026-07-28 are not asked.** The other side holds the call open and sends them a question, which the first ruling of 2026-11-22 forbids. Taken because the ruling stands and a wider set of clients can be added later.
 10. **A line past 16 MiB of journal goes on and can no longer be stopped.** The other side ends it. Taken because a line that never asks should not be ended by a record kept for one that does.
-11. **A job a session's own policy judged is resumed only through its session.** The other side lets `fs.resume` answer it without that policy. Taken because a policy the answer was given under must be asked again, and a looser rule can be added later.
+11. **A job a session's own policy judged, or may judge, is resumed only through its session.** The other side lets `fs.resume` answer it without that policy. Taken because a policy the answer was given under must be asked again, and a looser rule can be added later.
 12. **`approval=True` is an option of `@tool` and not of `add_mcp`.** The other side gives a connected server the same. Taken because a policy on `exec` beneath `/mcp` does it today.
 13. **A line, a tool or a program whose resume died is ended in doubt, and never run again.** The other side runs it again. Taken because its first run may have changed a file or called a service, and a way to run it again can be added later.
 
@@ -364,9 +374,9 @@ The multiplier is the stop. No measurement exists for how many calls a host's po
 
 - Ten verbs were not run by the probe: `accept_body`, `add_member`, `destroy`, `grants`, `mkedge`, `remove_member`, `restore`, `rmedge`, `set_posture` and `traverse`. Part 4 runs them before it relies on `_admit` for them.
 - The admission and copy probes ran on SQLite in memory. Only the join's index was run on Postgres, on version 16, and with one connection: two calls racing at the insert are for part 3 to run.
-- Whether the SDK's sealing middleware works on the low-level server `serve` builds was read and not run. Part 10 runs it first.
+- The SDK's sealing middleware was run on the server `serve` builds, over HTTP, by part 10's probe; over stdio it was not run.
 - Which MCP clients answer the form of 2026-07-28 was studied on 2026-12-05 and not again.
-- Whether `read_versions` answers a body whose file was moved since is for part 7 to run.
+- What `read_versions` answers for a file moved since is settled by part 7: it answers a body whose file was moved or deleted since when asked by the entry's id, and not when asked by path (EXECUTED on both engines, part 7).
 - The order in which nested lines make requests was read in the host and not run.
 - The share of calls that a host's policies stop is an assumption.
 
