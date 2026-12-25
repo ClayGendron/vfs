@@ -178,6 +178,8 @@ Dated 2026-12-25, the last round. A fresh reader read the amended text whole fro
 
 Not reached: the look before a connected call is sent, and the `let_through` made there, were read and not run, as the text says of itself.
 
+Disposition of round 2, on 2026-12-25: M4 is taken in decisions 6 and 12 and Tests, as written, with two additions: the same rule holds for the telling before a call of a connected server, and decision 5 says that what a policy writes for itself is written again. L4 is taken in decision 12 and Tests, as written. L5 is taken in decision 6, Cost, Tests and Scope, as written but for one phrase: the entries of new tools are stored by the next call that can see `/bin`, since a search of every path does so without naming it (READ, `src/vfs/base.py:5189-5190`). L6 is taken in decision 16 and Tests, as written. The facts were run by a new probe, [told](../probes/part-4/what_a_policys_own_call_and_an_input_question_reach.py) ([output](../probes/part-4/what_a_policys_own_call_and_an_input_question_reach_output.md)). The note for part 5 is handed on; no third round is held.
+
 ## Verdict
 
 Not yet: H1, M1, M2 and M3. The signal, the order of deny, stop and allow, the stand-ins and the bounds of the preview are sound; a stopped thing must also hold back what was already waiting beneath it. On the draft whose SHA-256 begins `983b21b22921`.

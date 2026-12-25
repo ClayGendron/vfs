@@ -9,7 +9,7 @@ from pathlib import Path
 import vfs
 from vfs import Edge, Entry
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 MODELS = {"Entry": Entry, "Edge": Edge}
 FENCE = re.compile(r"^```python\n(.*?)^```", re.MULTILINE | re.DOTALL)
 

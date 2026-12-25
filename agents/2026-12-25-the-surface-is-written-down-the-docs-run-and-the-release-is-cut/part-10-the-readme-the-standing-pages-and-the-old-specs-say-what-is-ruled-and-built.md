@@ -138,7 +138,7 @@ The heading is "Over MCP, both ways". Its text is:
 
 The other direction works too. `add_mcp` connects an MCP server, and its tools appear as files under `/mcp/<server>/tools`: an agent lists them, reads a manual, and runs one with `exec`.
 
-Both need the `mcp` extra. [Expose VFS over MCP](…/documentation/how-to/expose-over-mcp.md) and [Connect an MCP Server](…/documentation/how-to/connect-an-mcp-server.md) show each step."
+Both need the `mcp` extra. [Expose VFS over MCP](https://github.com/ClayGendron/vfs/blob/main/documentation/how-to/expose-over-mcp.md) and [Connect an MCP Server](https://github.com/ClayGendron/vfs/blob/main/documentation/how-to/connect-an-mcp-server.md) show each step."
 
 Each link's text is the title of the page as it stands on the day. There is no fence: a server cannot be started in a block that a test runs to its end.
 
@@ -158,9 +158,9 @@ Part 11's section "Supported engines" then stands between this paragraph and "Kn
 
 "Status" is replaced by "Releases and security":
 
-"The [releases](https://github.com/ClayGendron/vfs/releases) say what changed. [What a Release May Change](…/documentation/reference/versioning.md) says what may be relied on: "The promise covers every line of Public Surface, and begins with 0.1.0. Anything that is not on that page may change in any release."
+"The [releases](https://github.com/ClayGendron/vfs/releases) say what changed. [What a Release May Change](https://github.com/ClayGendron/vfs/blob/main/documentation/reference/versioning.md) says what may be relied on: "The promise covers every line of Public Surface, and begins with 0.1.0. Anything that is not on that page may change in any release."
 
-[SECURITY.md](…/SECURITY.md) says how to report a hole in private. [THREAT_MODEL.md](…/THREAT_MODEL.md) says what vfs defends against and what it does not. [Logging](…/documentation/reference/logging.md) lists what each logger writes and at which level.
+[SECURITY.md](https://github.com/ClayGendron/vfs/blob/main/SECURITY.md) says how to report a hole in private. [THREAT_MODEL.md](https://github.com/ClayGendron/vfs/blob/main/THREAT_MODEL.md) says what vfs defends against and what it does not. [Logging](https://github.com/ClayGendron/vfs/blob/main/documentation/reference/logging.md) lists what each logger writes and at which level.
 
 The tests run on SQLite and on every PostgreSQL version vfs supports, and a change that leaves a counted line of the Python package untested does not pass."
 
@@ -183,7 +183,7 @@ Its headings stay, "Quality checks" among them, since `scripts/ci.sh:20` cites i
 - **Prerequisites** gains three lines: "**[Rust](https://rustup.rs)**, stable: part of vfs is a Rust extension, and it is built on your machine"; "**A C compiler**, such as `gcc`, `clang` or the Visual Studio build tools: the extension compiles C code"; and "**Docker**, only to run the tests on PostgreSQL".
 - **Setup** becomes, after the clone: `rustup target add wasm32-unknown-unknown`, then `uv sync --all-extras --group dev`. Then: "The extras carry the database drivers, and a plain `uv sync` removes them. After a change to a file under `crates/`, run `uv sync --all-extras --group dev --reinstall-package vfs-py`: `uv` keeps the built extension and does not notice the edit."
 - **Making changes** becomes: "1. Create a branch from `dev`. 2. Write the test first and see it fail, then make the change. 3. Run the quality checks. 4. Open a pull request against `dev`." Then: "It is reviewed, squashed to one commit and merged by a maintainer. A release moves `dev` to `main`."
-- **Quality checks**: the sentence at line 79 becomes "`scripts/ci.sh` runs the whole gate on Python 3.13: lint, format, types, the tests under 100% coverage, the examples and the size of the wheel. `scripts/ci.sh 3.14` runs the leg of another version. A pull request that touches the code or the tests runs all of them, so on a small machine it is enough to run the three checks above and the tests of what you changed. A change to `documentation/`, `docs-app/` or a docstring also needs `scripts/docs.sh check`, which needs [bun](https://bun.sh)."
+- **Quality checks**: the sentence at line 79 becomes "`scripts/ci.sh` runs the whole gate on Python 3.13: lint, format, types, the tests under 100% coverage, the examples and the size of the wheel. `scripts/ci.sh 3.14` runs the leg of another version. A pull request that touches the code or the tests runs all of them, so on a small machine it is enough to run the three checks above and the tests of what you changed. A change to `documentation/`, `docs-app/` or a docstring also needs `scripts/docs.sh check`, which needs [bun](https://bun.sh). A change of a page also needs `scripts/docs.sh pages`, which does not."
 - **Writing tests**: line 94 names `InMemoryStorage` in place of `DatabaseStorage` over `:memory:`. Line 95 becomes "Assert on the answer's own fields (`success`, `rows`, `errors`)", with the same link to `testing.md`.
 - **Project structure** becomes a list of the packages alone: `src/vfs/` (the file system, its verbs and its two faces), `src/vfs/storage/` (the storage protocols and the database storage), `src/vfs/shell/`, `src/vfs/programs/`, `src/vfs/mcp/` and `src/vfs/mcp_servers/`, `src/vfs/results/`, `crates/` (the engine and the shell's machine), `tests/`, `documentation/`, `docs-app/`. A list of files goes stale with each new one, and this one names 6 of the 52 modules directly under `src/vfs/`.
 - **The design record** line becomes "How we work says how work is done. AGENTS.md holds the rules every change keeps. Specs are under `agents/`." The first two names are links, to `documentation/maintainers/how-we-work.md` and `AGENTS.md`.
@@ -282,10 +282,10 @@ A file that cannot be settled by these gets no sentence and is listed as not set
 |---|---|
 | Built | "Built on <day>, by pull request <number>. What follows was written before that and is not changed." |
 | Built in part | "Built in part on <day>, by pull request <number>: <what is>. Not built: <what is not>." |
-| Built as another page | "Built on <day>, by pull request <number>, as [<the successor>](…), which holds where the two differ." |
-| Built in part as another page | "Built in part on <day>, by pull request <number>, as [<the successor>](…), which holds where the two differ. Not built: <what is not, with a link to where it stands>." |
+| Built as another page | "Built on <day>, by pull request <number>, as `[<the successor>](…)`, which holds where the two differ." |
+| Built in part as another page | "Built in part on <day>, by pull request <number>, as `[<the successor>](…)`, which holds where the two differ. Not built: <what is not, with a link to where it stands>." |
 | Replaced or given up | "Closed on <day> without being built: <why, or what replaced it, with a link>." |
-| Built before 2026-12-05 | "Built before 2026-12-08, as [the inventory of that day](…) records." |
+| Built before 2026-12-05 | "Built before 2026-12-08, as `[the inventory of that day](…)` records." |
 
 Where several pages or pull requests built it, each is named, with its day. A part whose head says it was withdrawn is closed already: it gets no sentence, and it does not make its plan "in part". Four rows of the first sort are known to need the form "built in part as another page":
 
@@ -298,7 +298,7 @@ Where several pages or pull requests built it, each is named, with its day. A pa
 
 The day is the day the pull request merged. In the pull request that does the building, which has not merged yet, it is the day the sentence is written.
 
-The last form exists because the history of a shallow clone begins on 2026-12-05 (EXECUTED), and a number that cannot be read is not guessed. A spec that the inventory calls built in part, and that no later pull request finished, takes it as "Built in part before 2026-12-08, as [the inventory of that day](…) records: <what is>. Not built: <what is not>." Where the full history is at hand and names the pull request, the first form is used.
+The last form exists because the history of a shallow clone begins on 2026-12-05 (EXECUTED), and a number that cannot be read is not guessed. A spec that the inventory calls built in part, and that no later pull request finished, takes it as "Built in part before 2026-12-08, as `[the inventory of that day](…)` records: <what is>. Not built: <what is not>." Where the full history is at hand and names the pull request, the first form is used.
 
 Nothing else on the page changes, so the old text may say "nothing is built" one paragraph below. The sentence is dated and stands first, and the old one is the record of its own day. The plan asks for this: "no other line changes".
 
@@ -331,7 +331,7 @@ Of the 181 left, most are open work and stay as they are. The build looks first 
 
 ### 20. Fourteen specs also say what in them no longer holds
 
-The eleven specs that the 2026-12-11 spec lists under "The stale lines" get, after the state sentence and in the same paragraph: "vfs serves no MCP resource, sends no resource link and has no `vfs://` address: these were built and removed within pull request 130. [The list of stale lines](…) names each place where this page says otherwise."
+The eleven specs that the 2026-12-11 spec lists under "The stale lines" get, after the state sentence and in the same paragraph: "vfs serves no MCP resource, sends no resource link and has no `vfs://` address: these were built and removed within pull request 130. `[The list of stale lines](…)` names each place where this page says otherwise."
 
 The three it lists under "the old meaning of `step.paths`" get: "Where this page says `step.paths` for every path a step acts on, the code says `step.reach`; `paths` is the caller's own argument." One of the three, [a job is interrupted and resumed](../2026-11-22-a-job-is-interrupted-and-resumed/spec.md), is not built, and gets "Checked on <day>." and then this sentence, with no state. So does any of the fourteen whose head is left alone because it already says truly what is built.
 

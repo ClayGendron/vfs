@@ -9,5 +9,6 @@ used: used=True mounted=False: storage gone, host alive; before a collection the
     the second still writes: True
 mounted: used=True mounted=True: storage alive, host alive; before a collection the second writes: True, and lists ['/a.txt', '/b.txt']; after a collection: storage gone, host gone
     the second still writes: True
-collected_first: host alive after one collection; the second writes: False, and lists []
+dropped_in_a_pass: a pass runs: True; host alive after one collection; the second's write: Unavailable: First touch failed: database schema is locked: main, and it lists []
+dropped_after_the_pass: a pass runs: False; host gone after one collection; the second's write: served, and it lists ['/b.txt']
 ```

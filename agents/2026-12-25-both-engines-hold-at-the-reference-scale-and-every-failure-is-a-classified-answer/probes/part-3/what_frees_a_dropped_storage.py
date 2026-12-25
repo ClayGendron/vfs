@@ -55,18 +55,25 @@ async def dropped(name: str, *, used: bool, mounted: bool) -> None:
     await second.close()
 
 
-async def collected_first(name: str) -> None:
-    """The order decision 14 has: the refused claim collects, and the second storage opens at once."""
+async def collected_first(name: str, *, settled: bool) -> None:
+    """The order decision 14 has: one collection, and the second storage opens at once.
+
+    With *settled* the statistics pass that the write started has ended before the drop; without it, it still runs.
+    """
     storage = DatabaseStorage(url=url(name))
     fs = AsyncVirtualFileSystem(storage=storage)
     assert (await fs.write(**file("/a.txt"), **ME)).success
+    if settled:
+        await storage._host.settle_statistics()
     host = weakref.ref(storage._host)
+    running = storage._host._analysis is not None and not storage._host._analysis.done()
     del fs, storage
     gc.collect()
-    print(f"{name}: host {state(host)} after one collection", end="")
+    print(f"{name}: a pass runs: {running}; host {state(host)} after one collection", end="")
     second = DatabaseStorage(url=url(name))
     answer = await second.write(**file("/b.txt"))
-    print(f"; the second writes: {answer.success}, and lists {[str(e.path) for e in (await second.ls(path='/')).rows]}")
+    said = "served" if answer.success else answer.errors[0].message
+    print(f"; the second's write: {said}, and it lists {[str(e.path) for e in (await second.ls(path='/')).rows]}")
     await second.close()
 
 
@@ -75,7 +82,8 @@ async def main() -> None:
     await dropped("never_used", used=False, mounted=False)
     await dropped("used", used=True, mounted=False)
     await dropped("mounted", used=True, mounted=True)
-    await collected_first("collected_first")
+    await collected_first("dropped_in_a_pass", settled=False)
+    await collected_first("dropped_after_the_pass", settled=True)
 
 
 if __name__ == "__main__":

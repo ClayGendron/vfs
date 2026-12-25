@@ -9,7 +9,7 @@ from pathlib import Path
 
 import vfs
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 INVENTORY = REPO / "agents/2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/data/inventory.json"
 UNBUILT = re.compile(r"nothing (?:in it )?is built|is not built|not yet built", re.IGNORECASE)
 

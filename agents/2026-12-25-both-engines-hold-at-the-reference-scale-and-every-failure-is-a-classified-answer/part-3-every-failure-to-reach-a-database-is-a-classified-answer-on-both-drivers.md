@@ -1,6 +1,6 @@
 # Every failure to reach a database is a classified answer on both drivers
 
-A draft, written on 2026-12-25 against `dev` at `0b0dbfda`. It is not reviewed, and nothing is built. It is part 3 of [the plan for both engines at the reference scale](plan.md), which serves spec 9 of [the ten](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md) and criterion 2 of story D7 in [the roadmap](../../context/standards/roadmap.md). It converts eight sources: [a refused connect](../2026-12-04-a-connect-the-driver-refuses-is-answered-as-vfs-and-never-escapes-raw/spec.md), [a connection lost under psycopg](../2026-12-04-a-connection-lost-under-psycopg-is-called-lost-as-under-asyncpg/spec.md), [the code of a doubt](../2026-12-04-a-commit-in-doubt-carries-the-drivers-error-code/spec.md), [a database in `SQL_ASCII`](../2026-12-04-a-postgres-database-in-sql-ascii-is-refused-at-first-touch/spec.md), [shared memory](../2026-12-04-two-storages-on-one-shared-memory-sqlite-database-lock-each-other-out/spec.md), [an attached schema](../2026-12-04-a-sqlite-mount-in-an-attached-schema-gets-its-own-settings/spec.md), [a write beside a batch](../2026-11-21-a-write-beside-a-batch-on-sqlite-is-refused-after-twenty-seconds/spec.md) and [the seam's text](../2026-12-04-the-seam-docstring-states-its-fault-model-and-the-two-halves-of-the-gate/spec.md). It rests on part 2, which gives it three error kinds, and on part 5, which guards the kernel store's commit. It is built after both, in one pull request.
+Written on 2026-12-25 against `dev` at `0b0dbfda`, reviewed once on 2026-12-25 and amended: every finding of [the review](reviews/part-3-spec-review.md) is answered in the text. Nothing is built. It is part 3 of [the plan for both engines at the reference scale](plan.md), which serves spec 9 of [the ten](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md) and criterion 2 of story D7 in [the roadmap](../../context/standards/roadmap.md). It converts eight sources: [a refused connect](../2026-12-04-a-connect-the-driver-refuses-is-answered-as-vfs-and-never-escapes-raw/spec.md), [a connection lost under psycopg](../2026-12-04-a-connection-lost-under-psycopg-is-called-lost-as-under-asyncpg/spec.md), [the code of a doubt](../2026-12-04-a-commit-in-doubt-carries-the-drivers-error-code/spec.md), [a database in `SQL_ASCII`](../2026-12-04-a-postgres-database-in-sql-ascii-is-refused-at-first-touch/spec.md), [shared memory](../2026-12-04-two-storages-on-one-shared-memory-sqlite-database-lock-each-other-out/spec.md), [an attached schema](../2026-12-04-a-sqlite-mount-in-an-attached-schema-gets-its-own-settings/spec.md), [a write beside a batch](../2026-11-21-a-write-beside-a-batch-on-sqlite-is-refused-after-twenty-seconds/spec.md) and [the seam's text](../2026-12-04-the-seam-docstring-states-its-fault-model-and-the-two-halves-of-the-gate/spec.md). It rests on part 2, which gives it three error kinds, and on part 5, which guards the kernel store's commit. It is built after both, in one pull request.
 
 ## The outcome wanted
 
@@ -12,7 +12,7 @@ A caller of any verb gets an answer whatever refuses or drops the connection. No
 - A write that waited for SQLite's one writer and never got it is answered `vfs.unavailable.busy`. The caller sends it again and need not read anything first.
 - A database that vfs cannot serve correctly is refused at first touch, before it holds a file: a Postgres database in `SQL_ASCII`, and a second storage on one shared-memory SQLite database.
 - A SQLite mount in an attached schema gets the page size, the cache and the journal mode that a mount in the main file gets.
-- A text argument that cannot be written as UTF-8 is refused `vfs.invalid` by every verb.
+- A text argument that cannot be written as UTF-8 is refused `vfs.invalid` by every verb. The object in `arguments` of `exec` is no text, and the storage that binds it judges it.
 
 It is seen by one table of failures run on both Postgres drivers, by counts of attempts, and by one test over every text argument of every verb.
 
@@ -30,7 +30,8 @@ It is seen by one table of failures run on both Postgres drivers, by counts of a
 
 ## Terms
 
-- **A refused connect** is a failure to open a connection: the server refused, the server was not there, or the driver refused an argument.
+- **A refused connect** is a failure to open a connection: the server refused, the server was not there, the driver refused an argument, or the application's own code that runs inside the connect failed.
+- **The application's code inside a connect** is a password function in `connect_args`, a `do_connect` hook, a connect listener, an `async_creator`, or the creator of a pool the application made.
 - **SQLSTATE** is the five-character code Postgres gives an error. Its first two characters are its class.
 - **A lost connection** is one that was open and is gone.
 - **A redrive** is one more run of a whole attempt, after a lost connection. **A try** is one of the four that the retry gives to a conflict.
@@ -57,6 +58,8 @@ Each claim was checked at `0b0dbfda`. The probes are under `probes/part-3/`, eac
 | The connection cut while it is being set up | raises `InterfaceError` | `vfs.unavailable.backend` |
 | The role's login withdrawn from a mount that serves | the first call `vfs.unavailable.backend`, the second raises | `vfs.unavailable`, retryable |
 
+**A setting the server refuses, and a failure of the application's own code, raise too.** EXECUTED, [the probe of the code inside a connect](probes/part-3/what_the_code_inside_a_connect_raises_output.md). Under asyncpg an unknown name in `server_settings` leaves the connect with code `42704`, and a wrong value with `22023`. Under psycopg neither has a code. A password function whose token service answers an error page raises `json.JSONDecodeError`, a `ValueError`. One that gets a null raises a `TypeError`. A `do_connect` hook that fails raises the same on both drivers, and the docstring of `DatabaseStorage.engine` offers that hook to an application.
+
 The reason is in SQLAlchemy. It wraps a failed connect only when the exception belongs to the driver's own DBAPI classes, and asyncpg's exceptions do not (READ, SQLAlchemy 2.0.52). One case is caught by hand: a refused `CONNECT` privilege, through `is_unwrapped_privilege_refusal` (`schemas.py:124`, `engine.py:351`, `store.py:966`).
 
 **A lost connection is one refused call.** EXECUTED, the same probe. A cut inside a statement, inside the `COPY` of a bulk insert, or while the connection lay idle is `vfs.unavailable.backend`, retryable, after one attempt, on both drivers. With five idle connections cut at once, the first call is refused and the next two are served ([the restart probe](probes/part-3/what_a_restart_and_a_long_schema_name_answer_output.md)).
@@ -69,13 +72,15 @@ The reason is in SQLAlchemy. It wraps a failed connect only when the exception b
 
 **Two storages on one shared-memory database lock each other out.** EXECUTED, the same probe. Of four concurrent writes on each, the first storage served four and the second refused four. The error is SQLite's code 6, a locked table, which no wait clears. A database opened through SQLite's `memdb` file system served all eight.
 
+**A storage dropped with no close lives on.** EXECUTED, [the probe of a dropped storage](probes/part-3/what_frees_a_dropped_storage_output.md), with automatic garbage collection off. Its host stays after the last outside reference goes, and leaves when Python collects garbage. A host whose statistics pass still runs stays even then, because the pass holds it. A second storage on the name is locked out at that moment today, too.
+
 **An attached schema gets some of the settings.** EXECUTED, the same probe. The attached file has a page size of 4,096 and a cache of 2,000 KiB, where the main file has 16,384 and 262,144 KiB. Its journal mode, `synchronous` and mapped size are right already. `PRAGMA journal_mode = WAL` with no schema changes every attached database, the application's own included.
 
 **A schema nobody attached** is `vfs.unavailable`, retryable (EXECUTED). **A schema name of 64 characters on Postgres** is the same (EXECUTED), from SQLAlchemy's `IdentifierError`.
 
 **A `SQL_ASCII` database is served, and damages answers.** EXECUTED, [the encoding probe](probes/part-3/what_a_database_of_another_encoding_answers_output.md). A write of 50 `é` is served, and `read` with `range=(1, 3)` then answers `vfs.unavailable`, retryable, SQLSTATE `22021`. `SHOW server_encoding` answers `SQL_ASCII` there and `UTF8` on the usual database. The code compares with `UTF-8` (`engine.py:653`), which is how SQLite spells it.
 
-**Five text arguments are not refused for a surrogate.** EXECUTED, [the surrogate probe](probes/part-3/what_a_surrogate_in_each_text_argument_answers_output.md), over the text arguments of the verbs. `ext` of `glob`, `grep` and `search`, and `query` of `search`, raise `UnicodeEncodeError`. `ext_not` of `search` is `vfs.unavailable`. `ext_not` of `glob` and `grep`, and `columns`, are served. Every other argument of a verb is `vfs.invalid`.
+**Seven text arguments are not refused for a surrogate.** EXECUTED, [the surrogate probe](probes/part-3/what_a_surrogate_in_each_text_argument_answers_output.md), over the text arguments of the verbs. `ext` of `glob`, `grep` and `search`, and `query` of `search`, raise `UnicodeEncodeError`. `ext_not` of `search` is `vfs.unavailable`. `ext_not` of `glob` and `grep`, and `columns`, are served. `args` and `env` of `exec` reach the mounted storage as given. Every other text argument of a verb that was run is `vfs.invalid`. The object in `arguments` of `exec` reaches the storage too, and a tool refuses it when it reads it (READ, `src/vfs/tool_input.py:154`, `:195`).
 
 ## The problem
 
@@ -114,17 +119,27 @@ SQLite is left out, because `aiosqlite` raises SQLite's own classes and SQLAlche
 | class `28` | `deployment` | false | `could not connect: the database refused this role's login; check the user, the password and the server's access rules` |
 | `3D000` | `deployment` | false | `could not connect: the database this URL names does not exist` |
 | `42501` | `deployment` | false | `could not connect: this role may not connect to the database; grant it CONNECT` |
+| any other of class `22`, `42` or `0A` | `deployment` | false | `could not connect: the server refused a setting of the connection: ` and the driver's text |
 | `53300` | `backend_unavailable` | true | `could not connect: the server has no connection left for this role` |
-| none, and `orig` is a `ValueError`, a `TypeError` or the DBAPI's `ProgrammingError` | `deployment` | false | `could not connect: the driver refused an argument: ` and the driver's text |
+| none, and `orig` is an `ssl.SSLCertVerificationError` | `deployment` | false | `could not connect: a certificate was not accepted: ` and the driver's text |
+| none, and `orig` is a `ValueError`, a `TypeError` or the DBAPI's `ProgrammingError` that the driver or SQLAlchemy raised | `deployment` | false | `could not connect: the driver refused an argument: ` and the driver's text |
 | any other, or none | `backend_unavailable` | true | `could not connect: ` and the driver's text |
 
-The context is the caller's, such as `First touch`. `data` is `engine_error_data(profile, exc)` in every row, so it holds the code or is absent. For a code vfs knows, its own words are used, because the driver's text names the role or the database. This is the rule that `first_touch_refusal` states for itself (`schemas.py:150`).
+The rows are asked from the top. The context is the caller's, such as `First touch`. `data` is `engine_error_data(profile, exc)` in every row, so it holds the code or is absent. For a refused role or database vfs's own words are used, because the driver's text names the role or the database. This is the rule that `first_touch_refusal` states for itself (`schemas.py:150`). For a refused setting the driver's text is kept, because it names the setting to change.
 
 `could not connect` with no code covers a server that is not there, which a retry can clear. An uncoded `InterfaceError` is there too.
 
-An argument the driver refuses is `deployment`, because no wait changes an argument. The class is read and not the text. `TypeError` is among them so that a misspelt argument answers alike on both drivers. The cause stays on the exception, which SQLAlchemy's logging and a debugger still show. The DBAPI's class is read as `dialect.loaded_dbapi.ProgrammingError`.
+A setting that the server refuses and an argument that the driver refuses are `deployment`, because no wait changes either. Class `0A` is there for a server that cannot serve the client's encoding, as with a database in `MULE_INTERNAL`. The class of the exception is read, and never its text. `TypeError` is among them so that a misspelt argument answers alike on both drivers. The DBAPI's class is read as `dialect.loaded_dbapi.ProgrammingError`.
 
-**psycopg gives no code for a refused connect.** A wrong password there is `backend_unavailable`, retryable. The driver's text would tell the two apart, and it is translated by the server's language setting, so it is not read. The reference page says so.
+**Who raised it is read from the traceback.** The class alone does not say that the driver refused an argument, because the application's code inside a connect raises the same classes when its token service is out. `raised_by_the_driver(dialect, exc) -> bool` in `drivers.py` answers. It follows `exc.__traceback__` to its last frame and reads that frame's module name, `__name__`. It answers true where the first part of the name is `sqlalchemy` or equals `dialect.driver`, and false for an exception with no traceback. EXECUTED, [the same probe](probes/part-3/what_the_code_inside_a_connect_raises_output.md): a misspelt argument was raised in `sqlalchemy` or `psycopg`, and a refused value in `asyncpg`. Each failure of a password function, a `do_connect` hook, a connect listener and an `async_creator` was raised in `json` or in the application's module. Each of those is `backend_unavailable`, retryable, and the next call may succeed.
+
+Decided 2026-12-25: the traceback and not a look at the engine arguments, because a `do_connect` hook and a connect listener are put on the engine and stand in no argument.
+
+A doubtful case falls to retryable. A flag wrongly true costs one more call, and a flag wrongly false ends the work. One such case is an argument of a wrong type that Python's own library refuses: `timeout="soon"` raises its `TypeError` in `asyncio`. It is retryable, and the text names the type.
+
+A certificate has a row of its own, because its class is a `ValueError` raised in `ssl`, and a person must act before it is accepted. The cause stays on the exception, which SQLAlchemy's logging and a debugger still show.
+
+**psycopg gives no code for a refused connect.** A wrong password there is `backend_unavailable`, retryable, and so is a setting given through `options`. The driver's text would tell the two apart, and it is translated by the server's language setting, so it is not read. The reference page says so.
 
 ### 3. The special case for a refused `CONNECT` goes away
 
@@ -161,6 +176,8 @@ Decided 2026-12-25 in the plan: a privilege is the role's to fix and never a bug
 
 The five codes are the ones with which Postgres ends a session: an administrator's end, a crash of another backend, the idle limit, the idle limit inside a transaction, and the limit on a transaction. After each the connection is gone, so the code is as sure as the flag. `57P03`, a server that is starting, belongs to a refused connect and is not in the set.
 
+**Every reader of the flag asks this function.** `_probe_vector_function` (`engine.py:633`) and `probe_durability` (`durability.py:61`) read `exc.connection_invalidated` alone today. Both ask `is_disconnect` in its place, so that a loss known only by its code goes to the retry and is not answered as a missing extension. `probe_durability` takes the dialect as its third argument, before the schema.
+
 The guard of the commit asks the same function (`commits.py:77`), and its answer does not change. It already puts every failure of a commit in doubt, except a retryable code on a living connection, and none of these codes is retryable.
 
 ### 8. A call whose connection was lost before its commit runs once more, whole
@@ -173,7 +190,7 @@ The guard of the commit asks the same function (`commits.py:77`), and its answer
 
 The redrive is not one of the four tries and does not wait. A wait serves two rivals that collided, and here there is no rival. A call can therefore run five times at most. A second loss is answered `vfs.unavailable.backend`, retryable, as today. Losses are counted for each call, not for each try.
 
-**Why it is safe.** An attempt opens its own session, and its commit is its last act. The guard turns a loss at that commit into `CommitInDoubt`, which `with_retry` does not catch. So a loss that `with_retry` sees came before the commit was sent, and the server rolled the attempt back. A verb that commits in several transactions runs each one through `with_retry` alone, so only the lost one runs again. The commits of first touch and of the schema step have no guard, and stay bare: a second run finds what the first made, which first touch already does for two processes that race.
+**Why it is safe.** An attempt opens its own session, and its commit is its last act. The guard turns a loss at that commit into `CommitInDoubt`, which `with_retry` does not catch. So a loss that `with_retry` sees came before the commit was sent, and the first attempt can never land. The server rolls it back when it sees that the connection is gone. Until then the second run waits for any row the first had locked, as a call sent again by the caller would. A verb that commits in several transactions runs each one through `with_retry` alone, so only the lost one runs again. The commits of first touch and of the schema step have no guard, and stay bare: a second run finds what the first made, which first touch already does for two processes that race.
 
 **What the redrive draws.** SQLAlchemy marks the whole pool stale when it sees a loss. EXECUTED under the prototype: with five idle connections cut at once, the next call was served on both drivers.
 
@@ -217,12 +234,22 @@ No other encoding of Postgres is refused. The server converts from the client's 
 
 ### 14. A second storage on one shared-memory database is refused while the first is open
 
-`drivers.py` gets a register: a `weakref.WeakValueDictionary` from the database's name to the host that uses it, with a `threading.Lock`. It has two functions.
+`drivers.py` gets a register: a `weakref.WeakValueDictionary` from the database's name to the host that uses it, with a `threading.Lock`. Three functions stand beside it.
 
 - `shared_memory_name(url) -> str | None` answers `url.database` where the pool is one connection, `uri` is on and the query holds `cache=shared`. It answers `None` otherwise.
-- `claim_shared_memory(name, holder) -> bool` answers true where the name is free or already the holder's, and records the holder. `release_shared_memory(name, holder)` frees a name that the holder has.
+- `claim_shared_memory(name, holder) -> EngineHost | None` records the holder and answers `None` where the name is free or already the holder's. Otherwise it answers the host that has the name.
+- `release_shared_memory(name, holder)` frees a name that the holder has.
 
-`EngineHost._first_touch` claims before its first statement. A refusal is `deployment`, with the detail `another storage of this process has the shared-memory database {name} open, and two would lock each other out; give both mounts one storage, or name a second database` and `data={"database": name}`. `close` releases after the engine is disposed. A failed first touch keeps the claim until `close`, so that its next try is judged alike. The map is weak, so a storage dropped with no close frees the name. `start` followed by a verb claims again.
+`EngineHost._first_touch` claims before its first statement. A refusal is `deployment`, with the detail `another storage of this process has the shared-memory database {name} open, and two would lock each other out; give both mounts one storage, or name a second database` and `data={"database": name}`. A failed first touch keeps the claim until `close`, so that its next try is judged alike. `start` followed by a verb claims again.
+
+**The release is part of the dispose.** `EngineHost.close` hands `dispose_once_empty` one function that disposes the engine and then releases the name. A close that was cut short leaves both to the last session in hand (READ, `engine.py:538`, `closing.py:83`), so the name is never free while a connection is open. A dispose that was itself cancelled releases nothing, and the next `close` finishes both.
+
+**A storage dropped with no close.** The map is weak. A host stands in a reference cycle with its engine's listeners, and a storage in a file system stands in one with that, so a dropped host leaves the map only when Python collects garbage. `EngineHost` therefore does this when its claim is answered with another host:
+
+1. It asks that host's new property `in_use`: whether a session is in hand (a new property `SessionGate.in_hand`) or the statistics pass runs. If so, the claim is refused.
+2. Otherwise it drops its own reference to that host, calls `gc.collect()` once, outside the register's lock, and claims again. A name still taken is refused.
+
+Each host collects once in its life, so a mount that was configured wrongly does not pay for a whole collection at every call. A name whose holder is dropped after that one collection is free when Python's own collection runs. EXECUTED, [the probe of a dropped storage](probes/part-3/what_frees_a_dropped_storage_output.md): one collection freed the host of a dropped file system whose pass had ended, and the second storage was served. While the pass still ran the host stayed. That call is refused, as it is locked out today, and a call after the pass has ended is judged afresh. The dropped database's files are not promised to the second storage: SQLite keeps them only as long as a connection to them.
 
 The claim is made at first touch and not in the constructor, because a constructor does no refusal of a live state elsewhere, and a storage that is never used holds nothing.
 
@@ -244,6 +271,8 @@ EXECUTED under a patch of the same shape: the attached file has pages of 16,384 
 
 **A file that exists keeps its page size.** SQLite fixes it with the first table. Such a mount works as before.
 
+**A setting the application made for its attached database.** One made in a connect listener is overwritten at the first checkout. A mount in a schema whose listener sets `PRAGMA tenant.synchronous = NORMAL` declares `relaxed` today, and declares `full` after this part. One made in a checkout listener stands, because that runs after vfs's own, as `test_a_mount_in_an_attached_schema_reads_its_own_databases_setting` does. This changes what such an application has today.
+
 **Another attached database is left alone.** The journal mode is no longer sent without a name, so an application's own attached file keeps its own. This changes what such an application sees today, and it is the lesser surprise.
 
 ### 16. A schema that cannot exist is `deployment`
@@ -255,9 +284,9 @@ EXECUTED under a patch of the same shape: the attached file has pages of 16,384 
 
 ### 17. Every text argument refuses an unpaired surrogate as `invalid`
 
-`src/vfs/params.py` gets a value rule, `Encodable(param)`, beside `Words` and `Environment`. It refuses a text, or a sequence with an item, that cannot be written as UTF-8, with `{op} {param} must be text that UTF-8 can hold, got a lone surrogate`. `VALUE_RULES` holds it for `ext` and `ext_not` of `glob`, `grep` and `search`, for `query` of `search`, and for `columns` of each verb that takes it.
+`src/vfs/params.py` gets a value rule, `Encodable(param)`, beside `Words` and `Environment`. It refuses a text, a set or sequence with an item, or a mapping with a name or a value, that cannot be written as UTF-8, with `{op} {param} must be text that UTF-8 can hold, got a lone surrogate`. `VALUE_RULES` holds it for `ext` and `ext_not` of `glob`, `grep` and `search`, for `query` of `search`, for `columns` of each verb that takes it, and for `args` and `env` of `exec`, after the two rules that stand there.
 
-The rule is named for these and not put in the check of every string, because every other argument is refused already with words of its own, which tests hold. A body is not encoded a second time.
+The rule is named for these and not put in the check of every string, because every other text argument that was run is refused already with words of its own, which tests hold. `arguments` of `exec` gets no rule: it is an object of any depth, the kernel hands it on as given, and a tool judges it whole. EXECUTED with a stand-in rule at the gate, over the nodes of `test_words.py`, `test_tools.py` and `test_call.py` that hand such a word or environment to a program, a tool or an MCP server, and over `test_call_log_text.py`: the exit status stays 2, the kind stays `invalid`, and one node changes, by its words. A body is not encoded a second time.
 
 ### The seam's text
 
@@ -299,7 +328,7 @@ Each section stands once. A kind is named by its member of `ErrorKind`.
 
 ### 19. `classify_failure` asks in one order
 
-The order after this part: a closed storage; a refused connect (decision 2); a doubt (10); a held writer (11); any other stale snapshot; a lost connection (7); a value too large; a refused privilege (6); a statement defect; and `vfs.unavailable`, retryable, for the rest. The docstring lists it. A lost connection stands before the privilege, since a code on a dead connection says how it died.
+The order after this part: a closed storage; a refused connect (decision 2, its rows from the top); a doubt (10); a held writer (11); any other stale snapshot; a lost connection (7); a value too large; a refused privilege (6); a statement defect; and `vfs.unavailable`, retryable, for the rest. The docstring lists it. A lost connection stands before the privilege, since a code on a dead connection says how it died.
 
 ## Cost
 
@@ -311,7 +340,9 @@ The order after this part: a closed storage; a refused connect (decision 2); a d
 | `PRAGMA database_list` | per storage and per connection, only for a named schema on SQLite | 1 each | Once for each, by `record.info` |
 | The attached schema's settings | per connection, the same mounts | 3 statements | Once for each connection |
 | The register of shared memory | per storage | 1 entry | Weak; gone with the storage |
-| The rule for surrogates | per verb call | One test of each `ext`, `columns` item and `query` | The length of the argument |
+| A garbage collection | per storage whose name is taken | 1 at most, on the event loop | Once in a host's life, and none where the holder is in use |
+| The walk of a traceback | per uncoded refusal of a connect | One step for each frame | The depth of one connect |
+| The rule for surrogates | per verb call | One test of each `ext`, `columns` and `args` item, each entry of `env`, and `query` | The length of the argument |
 
 No statement is added to a verb that succeeds. No lock on a database is added, and no read waits for anything new. The lock of the register is held for one look at a dictionary.
 
@@ -320,6 +351,7 @@ During an outage each call tries to open a connection once at most, because a re
 ## Left as it is
 
 - **A write of a character that a `LATIN1` database lacks** is `vfs.unavailable`, retryable, SQLSTATE `22P05` (EXECUTED). The flag is wrong there. The plan refuses `SQL_ASCII` alone, and this case damages no stored file.
+- **An argument of a wrong type that Python's library refuses inside a connect** is `backend_unavailable`, retryable, by decision 2.
 - **Any other uncoded engine failure** stays `vfs.unavailable`, retryable.
 - **An in-memory SQLite database whose one connection is lost.** The call after the loss answers `no such table`, and the one after that finds an empty mount (EXECUTED for the first; the second is READ from `_rearm`). Its data is gone either way.
 - **A shared cache over a file on disk.** It is not in memory, so no register covers it. SQLite's own documentation advises against it.
@@ -334,12 +366,14 @@ Each is written first and seen failing. Every engine test runs under `VFS_TEST_P
 
 **`tests/storage/database/test_connects.py`, new.**
 
-- `test_a_refused_connect_is_classified_and_never_raised`, both drivers. A table: a wrong password, a missing database, a role with no login, a role refused `CONNECT`, a dead port, an unknown host, an argument the driver does not know, a value it refuses. Each row holds the kind, the flag and the code for each driver. The same rows run through a verb and through `install_extensions`.
+- `test_a_refused_connect_is_classified_and_never_raised`, both drivers. A table: a wrong password, a missing database, a role with no login, a role refused `CONNECT`, a dead port, an unknown host, an argument the driver does not know, a value it refuses, a setting with an unknown name and a setting with a wrong value. The settings are given in `server_settings` under asyncpg, and are `deployment` with `42704` and `22023`. They are given through `options` under psycopg, have no code, and are `backend_unavailable`. Each row holds the kind, the flag and the code for each driver. The same rows run through a verb and through `install_extensions`.
 - `test_a_pool_the_application_made_answers_the_same`, both drivers: the password row, with `engine_arguments={"pool": ...}`.
 - `test_a_connection_cut_while_it_is_set_up_is_answered`, both drivers.
 - `test_a_login_withdrawn_from_a_serving_mount_is_deployment`, asyncpg: the call after the idle cut is `deployment` with `28000`.
-- `test_a_full_server_is_retryable_and_tried_once`: a stand-in driver error with `53300`; one attempt is counted.
-- `test_every_code_of_a_refused_connect_has_its_row`: decision 2's table over stand-in errors, with no server.
+- `test_a_full_server_is_retryable_and_tried_once`, both drivers: a role made with `CONNECTION LIMIT 0`, as `test_engine.py:1194` makes it, through a verb and through the kernel store. asyncpg holds `53300`; psycopg holds no code. One attempt is counted.
+- `test_a_failure_of_the_applications_code_in_a_connect_is_retryable`. Under asyncpg a password function raises `json.JSONDecodeError`, and one raises a `TypeError`. Under both drivers a `do_connect` hook, a connect listener and an `async_creator` raise a `TypeError`. Each answer is `backend_unavailable`, retryable, and the call after the code recovers is served.
+- `test_a_certificate_that_is_not_accepted_is_deployment`: a stand-in `ssl.SSLCertVerificationError`, with no server.
+- `test_every_code_of_a_refused_connect_has_its_row`: decision 2's table over stand-in errors, with no server, `42501` beside another code of class `42`.
 - `test_the_pools_timeout_is_not_a_refused_connect`: a pool of one, held, with `pool_timeout` at its least; the answer is `vfs.unavailable`.
 - `test_a_cancelled_connect_stays_a_cancellation`.
 - `test_no_detail_of_a_coded_refusal_names_the_role`: the leak test. The detail of the password and database rows holds neither the role nor the database.
@@ -359,45 +393,52 @@ These stand today and move:
 - `TestAGuardedCommit::test_a_connection_lost_inside_the_statement_is_backend_unavailable` counts one session. It now loses the connection twice and counts two. It was run under the prototype and fails as it stands (EXECUTED).
 - `test_a_backend_ended_inside_a_statement_is_backend_unavailable` ends one backend while a second connection holds the row, and awaits the write before it releases the row. Under this part the second run waits for that row, so the test never ends (EXECUTED: it was stopped at its deadline under the prototype, and passes on the tree). It releases the holder once the backend has ended, expects the write served on two sessions, and is renamed `test_a_backend_ended_inside_a_statement_is_run_once_more`.
 
-**`tests/storage/database/test_dialects.py`.** `is_disconnect` over the codes of decision 7, a bare `ConnectionResetError`, and a plain `OSError`, which stays none (`:394`).
+**`tests/storage/database/test_dialects.py`.** `is_disconnect` over the codes of decision 7, a bare `ConnectionResetError`, and a plain `OSError`, which stays none (`:394` stands).
+
+**`tests/storage/database/test_durability.py`.** `test_a_loss_known_by_its_code_is_raised_to_the_retry`: a stand-in error with `57P01` and no flag leaves `probe_durability`. The helper at `:60` passes the dialect. `test_engine.py` holds the same for `_probe_vector_function`.
 
 **`tests/storage/database/test_engine.py`.**
 
 - `test_a_verbs_privilege_refusal_is_still_internal` becomes `test_a_verbs_privilege_refusal_is_deployment`, on the Postgres leg.
 - `test_a_connect_failure_other_than_a_refused_privilege_is_raised_as_before` (`:1194`) and `test_an_unwrapped_driver_error_at_first_touch_is_answered_only_for_a_refused_privilege` go. `test_connects.py` holds what replaces them. The refused-`CONNECT` test beside them loses `data["schema"]`.
-- `TestBusyWriter::test_a_write_behind_a_held_lock_gives_up_after_four_tries_and_changes_nothing` expects `database_busy`.
+- `TestBusyWriter::test_a_write_behind_a_held_lock_gives_up_after_four_tries_and_changes_nothing` expects `database_busy`, and the docstring of the class says so.
 - `test_a_database_in_sql_ascii_is_refused_and_one_in_latin1_is_served`, Postgres: it makes the two databases from `template0` and drops them. The refusal holds `found` and `expected`, and no table was made.
 - `test_the_encoding_is_asked_once_a_storage`, Postgres: one `SHOW server_encoding` over three calls.
 - `test_a_schema_nobody_attached_is_deployment` on SQLite, `test_a_schema_name_too_long_is_deployment` on Postgres.
 - `test_a_second_storage_on_one_shared_memory_database_is_refused_until_the_first_closes`: refused, then served after the close. Beside it: one storage that closes and starts again is served, two names are served, and `memdb` is served.
+- `test_a_close_cut_short_frees_the_name_with_its_last_session`: refused while the session is in hand, served after it ends.
+- `test_a_storage_dropped_with_no_close_frees_its_name`, with automatic collection off: one row for a bare storage and one for a storage in a file system, each written to, its statistics pass settled, then dropped; the second storage is served.
+- `test_a_refused_storage_collects_garbage_once`: `gc.collect` is counted over three refused calls, one; and none while the holder has a session in hand.
 - `test_an_attached_schema_gets_the_files_settings`: the five values equal those of `main`; a third attached file keeps its journal mode; the settings are counted once for each connection.
 
 **Others.**
 
 - `tests/storage/database/test_failures.py`: `test_a_write_that_outlives_its_retries_on_busy_carries_sqlite_busy` and `test_a_read_and_first_touch_that_outlive_their_retries_carry_the_field` expect the new kind. `test_the_other_classified_sites_carry_the_field` gains the doubt with a coded cause.
-- `tests/storage/database/test_core.py`: `SETTINGS_PER_CONNECTION` adds `len(SQLITE.database_settings)`, and `TestFileSettings` reads the formatted statements. `STAMP` in `tests/support/cancelled_callers.py` and `tests/test_command_line.py:29` format the file settings with `main`.
+- `tests/storage/database/test_core.py`: `SETTINGS_PER_CONNECTION` adds `len(SQLITE.database_settings)`, the helper `_settings` counts the formatted `database_settings` too, and `TestFileSettings` reads the formatted statements. `STAMP` in `tests/support/cancelled_callers.py` adds `database_settings`, formatted with `main`, after the session settings. `tests/test_command_line.py:29` formats the file setting with `main`.
 - `tests/storage/database/test_schemas.py:206-211` goes with its function.
 - `tests/storage/database/test_replays.py::test_a_second_send_waits_its_bound_then_answers_conflict`: the SQLite leg expects `database_busy`, Postgres stays `conflict`, and the name ends in `then_is_refused_retryably`.
-- `tests/kernel_store/test_store.py`: a wrong password raises `KernelStoreUnavailable` whose error is `deployment`; a held writer's error is `database_busy` (`:741`, `:1159`); a connection cut before the commit is two attempts and one row; one cut at the commit is one attempt. `test_an_unwrapped_driver_error_at_the_stores_first_touch…` goes.
+- `tests/kernel_store/test_store.py`: a wrong password raises `KernelStoreUnavailable` whose error is `deployment`; the held writer's error at `:741` is `database_busy`, and the warning at `:1159` keeps the kind `unavailable` with the new words; a connection cut before the commit is two attempts and one row; one cut at the commit is one attempt. `test_a_lost_connection_in_a_store_try_is_backend_unavailable` counts two tries. `test_a_store_whose_role_is_refused_connect_raises_its_one_exception` expects `deployment` and loses `data["schema"]`. `test_an_unwrapped_driver_error_at_the_stores_first_touch…` goes.
+- `tests/kernel_store/test_behind.py`: `test_drain_raises_when_its_flush_fails` and `test_a_drain_behind_a_failed_flush_raises` expect `database_busy`.
+- `tests/programs/test_words.py::test_a_refusal_says_what_it_refused` expects decision 17's words for a word with a surrogate.
 - `tests/storage/test_protocol.py::test_the_seam_docstring_states_the_three_contracts_once` and `::test_the_fault_model_names_only_what_the_tree_declares`. The second holds each double-backquoted name of the section to a member of `ErrorKind`, a key of `TRAIT_KEYS`, or a text that begins `data[`.
-- `tests/base/test_unencodable_text.py::test_every_text_argument_refuses_a_lone_surrogate`, on SQLite. It is driven by `PARAMS`, so a new argument of kind `str`, `str_seq`, `str_set` or `str_map` joins by itself; one with no lawful call to put it in fails the test until a call is written. Every answer is `invalid`, and none is raised.
+- `tests/base/test_unencodable_text.py::test_every_text_argument_refuses_a_lone_surrogate`, on SQLite. It is driven by `PARAMS`, so a new argument of kind `str`, `str_seq`, `str_set` or `str_map` joins by itself; one with no lawful call to put it in fails the test until a call is written. `exec` runs against a recording storage, which is not called. Every answer is `invalid`, and none is raised.
 
 Two tests build a storage on `file::memory:?cache=shared` (`tests/storage/test_memory.py:60`, `tests/storage/database/test_statistics.py:491`). Each must close it, or the register refuses the next one in the same process while the first is alive.
 
 ## Scope
 
-**In.** Under `src/vfs/storage/backends/database/`: `core.py` (`__init__`, `with_retry`, `classify_failure`, `apply_file_settings`, the two SQLite listeners), `dialects.py` (`is_disconnect` and the profile's fields), `drivers.py` (`ConnectRefused`, the wrapper, the register), `engine.py` (`ensure_ready`, `install_extensions`, `_first_touch`, `_probe_text_encoding`, the release in `close`), `schemas.py` (`first_touch_refusal`, and the function that goes), and one docstring paragraph in `backend.py`. Then `src/vfs/kernel_store/store.py` (`_first_touch`, `_unavailable`, `_classify`), `src/vfs/storage/protocol.py` (the docstring), `src/vfs/params.py` (one rule), the tests above and the pages below. `failures.py` needs no edit: it reads `orig`, which `ConnectRefused` has.
+**In.** Under `src/vfs/storage/backends/database/`: `core.py` (`__init__`, `with_retry`, `classify_failure`, `apply_file_settings`, the two SQLite listeners), `dialects.py` (`is_disconnect` and the profile's fields), `drivers.py` (`ConnectRefused`, the wrapper, `raised_by_the_driver`, the register), `closing.py` (`SessionGate.in_hand`), `durability.py` (`probe_durability`), `engine.py` (`ensure_ready`, `install_extensions`, `_first_touch`, `_probe_text_encoding`, `_probe_vector_function`, `in_use`, the claim, the release in `close`), `schemas.py` (`first_touch_refusal`, and the function that goes), and one docstring paragraph in `backend.py`. Then `src/vfs/kernel_store/store.py` (`_first_touch`, `_unavailable`, `_classify`), `src/vfs/storage/protocol.py` (the docstring), `src/vfs/params.py` (one rule), the tests above and the pages below. `failures.py` needs no edit: it reads `orig`, which `ConnectRefused` has.
 
 **Out.** The three kinds and the words of an error line are part 2's. The commit guard of the kernel store is part 5's. The pages on running each engine are part 9's. No table changes, and `SCHEMA_FORMAT_VERSION` stays.
 
 ## What the docs must say
 
-- `documentation/reference/python-api/results.md`, "What an Error Says": a short table of what a failure to reach a database answers, with the kind, the flag and what to do. It says that under psycopg a refused login has no code and is `vfs.unavailable.backend`.
+- `documentation/reference/python-api/results.md`, "What an Error Says": a short table of what a failure to reach a database answers, with the kind, the flag and what to do. It says that under psycopg a refused login has no code and is `vfs.unavailable.backend`. It says that a failing password function or `do_connect` hook is `vfs.unavailable.backend` and may be retried.
 - `documentation/reference/python-api/storage.md:36`: a second send on SQLite answers `vfs.unavailable.busy`, and on Postgres a `conflict`. Both are retryable.
-- `documentation/how-to/take-vfs-to-production.md`: a call whose connection was cut before its commit is run once more by vfs; a doubt is not; a `SQL_ASCII` database is refused.
+- `documentation/how-to/take-vfs-to-production.md`: a call whose connection was cut before its commit is run once more by vfs; a doubt is not; a `SQL_ASCII` database is refused. An application that attaches a SQLite schema makes a setting of its own for it in a checkout listener.
 - `documentation/maintainers/kernel-store.md:44` and `:58`: a refused connect, and `vfs.unavailable.busy` for a held writer.
 - `documentation/maintainers/cancellation.md:88`: the six settings sent at open, and the three more for an attached schema.
-- The docstring of `DatabaseStorage` (`backend.py:250`): the held writer's kind, and the kind of a second send. The docstrings of `with_retry`, `classify_failure` and `is_disconnect`.
+- The docstring of `DatabaseStorage` (`backend.py:250`): the held writer's kind, and the kind of a second send. The docstrings of `with_retry`, `classify_failure`, `is_disconnect`, `probe_durability` and `EngineHost.close`, which releases the name.
 
 ## Earlier decisions this reverses
 
@@ -405,27 +446,32 @@ Two tests build a storage on `file::memory:?cache=shared` (`tests/storage/test_m
 - **A held writer is a `conflict`.** The docstring of `DatabaseStorage` teaches it. Decision 11.
 - **A privilege refused inside a verb is `vfs.internal`.** `test_a_verbs_privilege_refusal_is_still_internal` holds it. Decision 6.
 - **A connect that fails for a cause other than a privilege is raised.** `test_engine.py:1194` holds it. Decision 1.
+- **A setting an application makes for its attached database in a connect listener stands.** It is overwritten at the first checkout, and one made in a checkout listener stands. Decision 15.
 - **The plan's `do_connect` listener.** Decision 1 takes a wrapper of `raw_connection` in its place, and gives the reason.
 
 ## Not checked
 
-- No test was run on a built part 3. The prototype patches the classes at run time, and it passes a `TypeError` on, where decision 2 answers it. It has no register, no new kinds, no `refused_encodings` and no rule for text.
-- Three nodes of the suite were run under the prototype: the two that move, and `test_a_connection_ended_before_the_commit_is_in_doubt_and_the_mount_still_serves`, which passes. The other tests named as moving were read.
+- No test was run on a built part 3. The prototype patches the classes at run time, and it passes a `TypeError` on, where decision 2 answers it. It has no register, no new kinds, no `refused_encodings`, no rule for text, no reading of the traceback and no row for a refused setting. The two last were run by a probe of their own at `raw_connection`.
+- Three nodes of the suite were run under the prototype for this text: the two of `test_commits.py` that move, and `test_a_connection_ended_before_the_commit_is_in_doubt_and_the_mount_still_serves`, which passes. For [the review](reviews/part-3-spec-review.md) the two nodes of `test_behind.py` and the two of `test_store.py` that count a try or read `data["schema"]` were run under it, and each fails as it stands. The other tests named as moving were read.
+- The setting that an application makes for its attached database in a connect listener was run for the review, and no output of that run is saved.
+- The register, `in_use` and the one collection of decision 14 were not built. The probe ran the collection and the second storage by hand.
 - The kernel store was not run with a cut connection. Part 5 holds its guard.
-- `53300`, `57P02`, `57P05`, `25P03` and `25P04` were not produced on a server. The codes are Postgres's documented ones.
+- `57P02`, `57P05`, `25P03` and `25P04` were not produced on a server. The codes are Postgres's documented ones.
+- `raised_by_the_driver` was run on Python 3.13 with the two drivers' installed wheels. A driver the generic floor serves, whose package has another name than `dialect.driver`, falls to retryable.
 - Only Postgres 16.16 was run. SQLAlchemy 2.0.52, asyncpg 0.32.0, psycopg 3.3.9 and SQLite 3.55.0 were the versions.
 - An application's own `handle_error` listener was not run. Under psycopg SQLAlchemy calls it for a refused connect today; it is not called for a `ConnectRefused` (INFERRED).
-- The surrogate probe did not reach `exec`, the tool verbs or a batch's second forms. The test driven by `PARAMS` does.
+- The surrogate probe did not reach a batch's second forms. The test driven by `PARAMS` does.
 
 ## Choices to confirm
 
 1. **Is a call whose connection was lost before its commit run once more by vfs?** Options: once, or never. Taken: once, as the plan does. The constant can be set to 0 with no other change.
 2. **Is a held SQLite writer `vfs.unavailable.busy` or `vfs.conflict`?** Taken: `busy`, as the plan does. A kind that changes after the release breaks a caller who matches it, so this is ruled before it.
 3. **Is a `SQL_ASCII` database refused, or documented?** Taken: refused. A refusal can be lifted later, and an accepted store cannot be refused later without stranding it.
-4. **Is an argument that the driver refuses `deployment`, a `TypeError` included?** Options: `deployment`, or `backend_unavailable` as every uncoded failure, or raised as a mistake of the host's code. Taken: `deployment`, because no retry changes it and both drivers then answer alike. The cost is that a mistake in the host's own connect listener reads as a deployment fault, with the exception as its cause.
+4. **Is an argument that the driver refuses `deployment`, a `TypeError` included?** Options: `deployment`, or `backend_unavailable` as every uncoded failure, or raised as a mistake of the host's code. Taken: `deployment`, because no retry changes it and both drivers then answer alike. An uncoded failure that the application's own code raised inside the connect is retryable, by decision 2. The cost is that a lasting mistake in that code is told to retry, with its own text in the detail.
 5. **Does the refused connect hide the driver's text for a known code?** Options: vfs's words, or the driver's text beside them. Taken: vfs's words, because the text names the role and an agent may read it. The code stays in `data`.
 6. **Is a second storage on one `memdb` database refused too?** Taken: no, because both were served. Only the shared cache locks a second connection out.
 7. **Is the journal mode of another attached database left alone?** Options: left alone, or changed to WAL as today. Taken: left alone. An application that relied on it sets the mode itself.
+8. **Does a storage look for a dropped one by collecting garbage?** Options: once in a storage's life, at every refused call, or never, which leaves the name taken until Python collects by itself. Taken: once. It serves a program that drops a storage and makes it again, and a mount configured wrongly does not pay at every call.
 
 ## One line
 

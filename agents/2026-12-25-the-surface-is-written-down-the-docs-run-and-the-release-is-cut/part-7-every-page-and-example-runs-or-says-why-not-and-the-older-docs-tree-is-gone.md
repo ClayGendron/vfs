@@ -72,7 +72,7 @@ Each page is one test, in a directory of its own, under the world of decision 6.
 
 ### 2. The runner shows a cell as a notebook does, and compares it with what the page states
 
-`run_python_fences(page, given)` keeps its name, its arguments and its answer, a list of faults in words. Its inside becomes `run_cells(cells, given)`, which the notebook test of decision 8 uses as well. A `Cell` is a `NamedTuple` of `source`, `place` (the heading, or the cell's number) and `stated` (a `str`, or `None`).
+`run_python_fences(page, given)` keeps its name, its arguments and its answer, a list of faults in words. Its inside becomes `run_cells(cells, given)`, which the notebook test of decision 8 uses as well. The whole body of `run_cells` runs inside `library_levels_kept()` of `tests/support/pages.py`, which part 9 adds and which puts back the levels of the root logger and of the nine loggers in `LIBRARY_LOGGERS`, because the block of `reference/logging.md` sets them for the whole process; if this part lands first, part 9 adds the helper around that body. A `Cell` is a `NamedTuple` of `source`, `place` (the heading, or the cell's number) and `stated` (a `str`, or `None`).
 
 For each cell:
 
@@ -152,7 +152,7 @@ Each of the 28 cells of the list above wraps its last call in `print(...)`, and 
 - **"The Shell Carries On" in the session guide** gains one sentence before its block, because the name of the saved file is new on every run.
 - **The first tutorial says one thing more, after Step 2's output**: the first call in a notebook shows one `RuntimeWarning`, which says that the plain file system holds up the notebook's own loop while a call runs, and that it is safe to ignore. A notebook's loop is always running, and the plain face warns once in that case (READ, `tests/test_sync.py`, `test_a_sync_verb_on_a_foreign_running_loop_warns_once_and_serves`). No page says so today, and `docs/reference/sync.md`, which does, is removed.
 
-Reason for `print` over a hook: a hook such as `_repr_pretty_` changes what every notebook shows for every answer, and hides the fields a person may want to see. It can be added in a patch release and cannot well be taken back. The plan speaks of two places where the first tutorial states the output of an assignment. No cell of it does; the three places are the bare answers above.
+Reason for `print` over a hook: a hook such as `_repr_pretty_` changes what every notebook shows for every answer, and hides the fields a person may want to see. It can be added in a patch release and cannot well be taken back. The plan spoke of two places where the first tutorial states the output of an assignment, and has said what this decision says since 2026-12-25. No cell of it does; the three places are the bare answers above.
 
 ### 8. One notebook is kept, it uses public names, and a test runs it
 
@@ -198,7 +198,7 @@ The content of the jobs page and of the interrupt guide is not written here. [Th
 
 ### 10. A page change starts one small workflow, and the same command runs on a laptop
 
-A new file, `.github/workflows/pages.yml`, holds one job, `pages`. It starts on a push to `main` or `dev` and on a pull request, when one of these changes: `documentation/**`, `examples/**`, `README.md`, `conftest.py`, `scripts/docs.sh`, `scripts/docs_export.py`, `uv.lock`, or itself. `test_docs_export.py` tests the script, and a new release of a dependency can change what a page prints; `test.yml` starts on neither (READ). Its concurrency and its `contents: read` permission are those of `lint.yml`. Its steps are those of the test job on Python 3.13: check out, `uv`, the `wasm32-unknown-unknown` target, `uv sync --all-extras --group dev --group docs`, `uv run wasiverse download js`, and `scripts/docs.sh pages`.
+A new file, `.github/workflows/pages.yml`, holds one job, `pages`. It starts on a push to `main` or `dev` and on a pull request, when one of these changes: `documentation/**`, `examples/**`, `README.md`, `conftest.py`, `scripts/docs.sh`, `scripts/docs_export.py`, `uv.lock`, or itself. `test_docs_export.py` tests the script, and a new release of a dependency can change what a page prints; `test.yml` starts on neither (READ). The job also starts on a change to `SECURITY.md` or `THREAT_MODEL.md`, because `tests/documentation/test_security_pages.py`, which part 9 writes, reads both and no workflow starts on them today. Part 6 adds `scripts/public_surface.py` to these paths, and to the set the test of this job pins. Its concurrency and its `contents: read` permission are those of `lint.yml`. Its steps are those of the test job on Python 3.13: check out, `uv`, the `wasm32-unknown-unknown` target, `uv sync --all-extras --group dev --group docs`, `uv run wasiverse download js`, and `scripts/docs.sh pages`.
 
 `scripts/docs.sh` gains the subcommand `pages`, which needs no `bun`:
 
@@ -273,7 +273,7 @@ Every moved text is trued as it moves. It loses its opening comment, which the s
 - **`identity-is-a-value.md`**: the section "Why `sub` and not `name`" agrees with [part 3](part-3-a-principal-has-an-optional-display-name-and-a-reply-prints-it.md), which lands first and adds an optional display name beside `sub`.
 - **`get-started.md`** says after its install lines: wheels are built for Linux with glibc on x86-64 and ARM, macOS on both, and Windows on x64, from Python 3.11; Alpine and other images built on musl cannot install vfs, so use a glibc image such as `python:3.13-slim`; elsewhere pip builds from source, which needs a C compiler and the network. It says nothing of a pin, a pre-release or a yanked release.
 - **`take-vfs-to-production.md`** Step 5 begins with `CREATE EXTENSION IF NOT EXISTS vector;`, who may run it (a superuser, or the provider's role, `rds_superuser` or `cloudsqlsuperuser`), and `fs.install_extensions("/")` for a role that may.
-- **`load-a-folder-of-files.md`** gains one cell: a generator of `Entry` values, each with an `owner_id`, written as the system. The owner each entry names is the owner that is stored (EXECUTED). It says that no other caller's `owner_id` is honoured.
+- **`load-a-folder-of-files.md`** gains one cell: a generator of `Entry` values, each with an `owner_id`, written as the system. The owner each entry names is the owner that is stored (EXECUTED). It says that no other caller's `owner_id` is honoured. The sentence that part 2 writes in the older page to confirm the owner, with `rows[0].owner_id`, is the one the move carries.
 - **`virtual-file-system.md`** "Threads and Loops" says: each file system has a thread of its own, `close()` ends it, a call on a closed one is refused, a call from its own thread is refused, and a call on a thread whose loop is running is served and warns once. It says too that, on Postgres through asyncpg, a storage belongs to the loop that first used it, so a program that uses both faces gives each a storage of its own. One storage written through the asynchronous face and then read through the plain one raises `RuntimeError` there, and a storage of its own is served (EXECUTED, the older-pages probe).
 - **`access-levels.md`** says under "How a Caller's Level Is Decided": a directory where a named caller holds nothing is still listed, by path and kind alone, when something beneath it is visible to that caller, and a write into it is refused. With `/` at `none` and `read` granted at `/eng/specs`, `ls /` shows `/eng` so, and a write of `/eng/new.md` answers `vfs.permission_denied` (EXECUTED, the older-pages probe). The published pages say it only of mounts and of a connected server.
 - **`walk-the-edges-around-a-file.md`** makes its own `fs`, imports `ErrorKind` from `vfs`, and is wrapped to 64 characters.
@@ -391,7 +391,7 @@ The build runs the files above, `tests/lint`, `scripts/docs.sh pages` and `scrip
 
 ## Earlier decisions this reverses
 
-- The plan's sentence that the docs step of `scripts/ci.sh` and of `test.yml` runs the page tests. The suite of the same leg has just run them, so the step runs `README.md` alone.
+- The plan's first sentence on the docs step of `scripts/ci.sh` and of `test.yml`, that it runs the page tests. The suite of the same leg has just run them, so the step runs `README.md` alone, and the plan has said so since 2026-12-25.
 - X6's fourth criterion, a notebook run by `nbclient`. The repository's runner does it.
 - X5's criterion on a test that every extra is on the install page, dropped on 2026-11-20 and still in the roadmap's text. It is not built here.
 - X5's and X6's places under `docs/`. Every page they name is under `documentation/`.

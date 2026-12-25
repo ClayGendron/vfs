@@ -1,6 +1,6 @@
 # A folder is read by its path range and a listed file by its path
 
-Written on 2026-12-25 against `dev` at `0b0dbfda`, reviewed once on 2026-12-25 and amended: every finding of [the review](reviews/part-6-spec-review.md) is answered in the text. Nothing is built. It is part 6 of [the plan](plan.md), which is spec 9 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md). It serves the finding verbs of [the roadmap](../../context/standards/roadmap.md); its sources serve no numbered story. The sources are [the directory range](../2026-12-01-a-directory-scope-is-bounded-by-its-path-range/spec.md), [the file root](../2026-12-06-a-root-that-is-a-file-is-read-by-membership/spec.md), [the literal prefix](../2026-12-04-a-globs-literal-prefix-is-read-by-its-range/spec.md) and [rows in hand](../2026-11-21-search-and-grep-agree-over-rows-in-hand/spec.md), of which only the cost is taken here and the ranking is part 7's. It rests on nothing that is not on `dev`, and part 7 rests on it.
+Written on 2026-12-25 against `dev` at `0b0dbfda`, reviewed twice on 2026-12-25; every finding of [the review](reviews/part-6-spec-review.md) is answered in the text. Nothing is built. It is part 6 of [the plan](plan.md), which is spec 9 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md). It serves the finding verbs of [the roadmap](../../context/standards/roadmap.md); its sources serve no numbered story. The sources are [the directory range](../2026-12-01-a-directory-scope-is-bounded-by-its-path-range/spec.md), [the file root](../2026-12-06-a-root-that-is-a-file-is-read-by-membership/spec.md), [the literal prefix](../2026-12-04-a-globs-literal-prefix-is-read-by-its-range/spec.md) and [rows in hand](../2026-11-21-search-and-grep-agree-over-rows-in-hand/spec.md), of which only the cost is taken here and the ranking is part 7's. It rests on nothing that is not on `dev`, and part 7 rests on it.
 
 EXECUTED marks a fact run by a probe of this part, on SQLite and on Postgres 16.16 with pgvector 0.8.0. READ marks a fact read at the place named, at `0b0dbfda`; a bare file name is under `src/vfs/storage/backends/database/`. INFERRED marks a conclusion from the two. A "step" is one instruction of SQLite's virtual machine, counted in hundreds. The probes are:
 
@@ -13,6 +13,8 @@ EXECUTED marks a fact run by a probe of this part, on SQLite and on Postgres 16.
 - [what_a_literal_head_admits](probes/part-6/what_a_literal_head_admits.py) and its [output](probes/part-6/what_a_literal_head_admits_output.md): "the head probe".
 - [what_a_segment_filter_probes_beside_a_page_of_ids](probes/part-6/round-1/what_a_segment_filter_probes_beside_a_page_of_ids.py) and its [output](probes/part-6/round-1/what_a_segment_filter_probes_beside_a_page_of_ids_output.md): "the segment probe", 8,000 ids beside a posting of 121,001.
 - [what_dev_does_where_the_review_looked](probes/part-6/round-1/what_dev_does_where_the_review_looked.py) and its [output](probes/part-6/round-1/what_dev_does_where_the_review_looked_output.md): "the dev probe".
+- [what_a_page_of_one_folders_names_reads](probes/part-6/round-2/what_a_page_of_one_folders_names_reads.py) and its [output](probes/part-6/round-2/what_a_page_of_one_folders_names_reads_output.md): "the page probe", at 14,563, 99,403 and 402,403 rows on Postgres.
+- [what_many_folders_beside_a_floating_glob_ask](probes/part-6/round-2/what_many_folders_beside_a_floating_glob_ask.py) and its [output](probes/part-6/round-2/what_many_folders_beside_a_floating_glob_ask_output.md): "the many-folders probe".
 
 ## The outcome wanted
 
@@ -21,7 +23,7 @@ A `glob`, `grep` or `search` that names a folder, a list of files or a glob with
 - `grep("refund", paths=["/top"])` reads the 20 files of `/top`. It no longer reads the candidates of the whole store, and no longer reports a cut when the folder is far under every budget.
 - `search("refund", paths=["/app/[slug]"])` reads five files, whatever else `/app` holds.
 - A list of 16,000 files is found by one statement on each table that is read, up to 32,668 paths.
-- `glob("/src/comp*")` reads the names that begin with `comp`, on both engines, the first time and the hundredth time a connection sends it.
+- `glob("/src/comp*")` reads the names that begin with `comp`, on both engines, the first time and the hundredth time a connection sends it. A page of it reads no more than the paths that begin with `/src/comp`.
 - A caller refused a file sends the same statements as at a path that holds nothing, so the count of statements does not tell the two apart. This holds for `grep`, for `search`, and for a `glob` with no page, no `max_count` and no row ceiling.
 
 It is seen by counting statements and rows visited while the store outside the scope grows and the scope does not.
@@ -160,7 +162,7 @@ Decided 2026-12-25: `predicates` has two spellings, because the same range is an
 
 **Sought.** The scan of `glob`, the scan of pending rows, and `grep`'s scan of the bodies that no index takes are driven by the bound.
 
-- Each pattern arm, save the two kinds of decision 12, carries its span inside the arm, beside its `LIKE`, never beside the `OR`, because a term beside the fan demotes its plan (READ, `reads.py:960`).
+- Each pattern arm carries its span, save a floating arm, which has none, and save an arm that finds its one folder by the lookup of decision 12. The span is inside the arm, beside its `LIKE`, never beside the `OR`, because a term beside the fan demotes its plan (READ, `reads.py:960`).
 - Folders are the clauses of `scope_fan`, as today, over the roots that decision 6 left.
 - Keys, those inside a span among them, go into the one fan as equalities while everything fits one statement, which is today's shape. Past that they leave it and are sent as `path IN (...)`, in chunks of the membership room left beside the rights, the page key and the kinds. Keys at or beneath `/.vfs` form their own list, since only they lift the rule that hides it.
 - A page of `glob` leaves out, before it binds, the keys at or before the page's key.
@@ -168,9 +170,16 @@ Decided 2026-12-25: `predicates` has two spellings, because the same range is an
 
 **Tested.** A fetch by ids carries the merged spans, the loose keys and the joins as a filter only. Its ranges are written on `path || ''`, so that no engine can choose the path index for them. Written plainly, SQLite drove one page of ids from the folder's range, at 10,219 hundred steps against 5,703, and a folder of 5,000,000 would be walked once for every page (EXECUTED, the large probe).
 
-A join arm is spelled there as one `EXISTS` on the segment table for each of its terms, at most four. Each `EXISTS` ends in `LIMIT 1 OFFSET 0`, which keeps Postgres from turning it into a join, so it stays one probe of the `(segment, entry_id)` key for each id under both plans. Without that ending Postgres read the whole posting: 121,000 rows a term for a page of 8,000 ids, for one arm, for two arms in an `OR`, and for two arms beside a span, with the values and with a generic plan. With it, each term was at most one index-only probe an id in all six cases (EXECUTED, the segment probe). At that size the probes touch more pages than the scans, 91,330 against 22,415 for two arms. The shape is taken because its cost stays with the page while the other grows with the posting. The two figures are written as literals, `limit(literal_column("1")).offset(literal_column("0"))`, so a term binds one value; SQLite takes the same text and seeks the same key (EXECUTED, the segment probe).
+A join is spelled there as its spans and, beside them, one `EXISTS` on the segment table for each of its terms, by four rules.
 
-The whole filter rides where it has at most 200 terms and its binds fit half the membership budget. A span is one term, each `EXISTS` is one, and the list of loose keys is one. Wider, it is declined, and the gates drop the rows, which is the rule the pushdown already follows (READ, `scope.py:233`). Decision 9 says what `grep` does then.
+- **A term of the arm's head is not among them**, because the arm's span proves it already. Each join therefore keeps two lists: all its terms, which `ids` joins, and the terms after its head, which this filter uses.
+- **At most four terms an arm are used**: those with the fewest postings first where `ids` has counted them, and the first by their text otherwise. A term left out only widens the filter.
+- **Arms with the same terms are written once**, as the merged spans of all of them in one `OR`, and beside it one `EXISTS` for each term. The spans are written first. Where one of those arms has no head, the group has no span. So 60 folders beside `**/src/**` are 60 spans and one `EXISTS`.
+- **There are never more than 200 `EXISTS`.** Where the groups would need more, each keeps the first `200 // groups` of its terms, and groups that are then alike are written once. That is at least one term each, since a bounded scope has at most 200 joins.
+
+Each `EXISTS` ends in `LIMIT 1 OFFSET 0`, which keeps Postgres from turning it into a join, so it stays one probe of the `(segment, entry_id)` key for each id under both plans. Without that ending Postgres read the whole posting: 121,000 rows a term for a page of 8,000 ids, for one arm, for two arms in an `OR`, and for two arms beside a span, with the values and with a generic plan. With it, each term was at most one index-only probe an id in all six cases (EXECUTED, the segment probe). At that size the probes touch more pages than the scans, 91,330 against 22,415 for two arms. The shape is taken because its cost stays with the page while the other grows with the posting. The two figures are written as literals, `limit(literal_column("1")).offset(literal_column("0"))`, so a term binds one value; SQLite takes the same text and seeks the same key (EXECUTED, the segment probe).
+
+The whole filter rides where it has at most 200 spans, those beside the joins among them, and its binds fit half the membership budget. Wider, it is declined, and the gates drop the rows, which is the rule the pushdown already follows (READ, `scope.py:233`). Decision 9 says what `grep` does then. The number of `EXISTS` never declines it, because that would lose files `dev` finds. `grep` in 60 folders with `**/src/**` has three terms an arm, 180 in all. With the list held, as on `dev`, it answered all 60 files; with no list and no walk it answered none, and a record of the cut (EXECUTED, the many-folders probe). Written by the rules above, the filter admitted the same 60 files on both engines. On Postgres it was 300 probes for 464 ids under both plans, where a term for each arm took 884 (EXECUTED, the same probe). The `OR` of groups and the `OR` of spans inside one are at most 200 deep each, inside SQLite's depth of 1,000.
 
 The rarity hint on pending rows stays as it is. With it and without it SQLite read 300 listed paths by the path index (EXECUTED, the shape probe).
 
@@ -194,7 +203,7 @@ Past it, the kernel is asked for the pattern's candidates with no list, `SCOPE_I
 - The first statement of the walk is sent whenever the call's own wall still stands, even where the ids took the whole share.
 - The pending rows are read as they are after a cut at the candidate budget: a walk stopped at its share does not stop them. The wall's cause is therefore kept beside `truncations` and joined to it, once, after the scan of pending rows, because the test before that scan skips it for any other cause than the budget (READ, `grep.py:372`).
 
-**Two scopes are not walked.** A bound of keys alone, with no span and no join, is never walked. Its ids are in hand in `keys`, and `grep` hands them to the kernel from there whatever their number, since they grow with the caller's own list. Where the filter of decision 7 is declined, the scope is not walked either, because every candidate of the store would come to Python: `grep` reads the first 25,000 candidates and reports the cut, as today.
+**Two scopes are not walked.** A bound of keys alone, with no span and no join, is never walked. Its ids are in hand in `keys`, and `grep` hands them to the kernel from there whatever their number, since they grow with the caller's own list. Where the filter of decision 7 is declined, the scope is not walked either, because every candidate of the store would come to Python: `grep` reads the first 25,000 candidates and reports the cut, as today. Nothing `dev` finds is lost by that: a filter is declined for more than 200 spans or for a long list of files, each of which is more than 200 arms, and `dev` holds no list past 200 arms (READ, `pathterms.py:222`).
 
 One page of ids is what Python holds. For this the kernel function `candidate_ids` gains a last argument, `after: int | None = None`, which leaves out the ids up to and including it. The count it returns is then the count after it. Its callers that pass three arguments do not change. The seam's protocol number is raised by one on both sides. The first kernel call is made where it is today, and each later one goes through the call's executor, so a long walk does not hold the event loop.
 
@@ -216,8 +225,10 @@ Decided 2026-12-25: `search` calls `ids(SCOPE_ID_BUDGET)`. An answer takes the e
 
 Decided 2026-12-25: two more arms gain a range, because a generic plan reads the whole table for each.
 
-- An arm for the children of one folder, such as `/src/comp*`, gains the lookup of its folder and carries `name >= 'comp' AND name < 'comq'`. Today an arm whose last segment opens with a literal has no such lookup: `_direct_child_parent` leaves it to the path's range (READ, `reads.py:1098`). It gains the lookup and the name's range together, and that condition goes from the function. A pattern that is literal to its end is refused there in its place, since it is a key and is sought by its path. The refusals for a class, for `**`, for the trash and for a folded call stay, and such an arm carries the span of its head instead, but for a folded one, which stays as it is. The index of live children is keyed by the parent and the name, so the read is exactly the names. The child probe reads 11 rows on both engines, under both plans, in place of the 45,013 that a generic plan read with the lookup and no range (EXECUTED). It carries no path span, which would offer the planner a second and wider way in: `/src/compiled/` and all beneath it is inside `/src/comp`.
-- A floating arm, such as `comp*`, carries the same two bounds on `name`. On Postgres they are written with the operators `~>=~` and `~<~`, because the live-name index is built with `varchar_pattern_ops` (READ, `src/vfs/models/rows.py:602`), and a plain `>=` cannot seek it: a generic plan read 42,203 rows with the plain range and 10 with these (EXECUTED, the shape probe). SQLite takes the plain ones.
+- In a statement with no limit, an arm for the children of one folder, such as `/src/comp*`, gains the lookup of its folder and carries `name >= 'comp' AND name < 'comq'`. Today an arm whose last segment opens with a literal has no such lookup: `_direct_child_parent` leaves it to the path's range (READ, `reads.py:1098`). It gains the lookup and the name's range together, and there that condition no longer applies. A pattern that is literal to its end is refused there in its place, since it is a key and is sought by its path. The refusals for a class, for `**`, for the trash and for a folded call stay, and such an arm carries the span of its head instead, but for a folded one, which stays as it is. The index of live children is keyed by the parent and the name, so the read is exactly the names. The child probe reads 11 rows on both engines, under both plans, in place of the 45,013 that a generic plan read with the lookup and no range (EXECUTED). It carries no path span, which would offer the planner a second and wider way in: `/src/compiled/` and all beneath it is inside `/src/comp`.
+- **In a statement that stops at a limit in path order, the same arm carries the span of its head in place of the lookup and the name's range**, as the other arms do. Such a statement is a `glob` with a page, a `max_count` or a row ceiling, and every scan of `grep` and `search` (READ, `reads.py:624`, `scope.py:391`). The index of live children is not in path order for the planner, so the name's range read and sorted all 4,000 matching names for a page of 10 on Postgres, under both plans and at every size, where `dev` with the values in hand visited 11 rows. With the span the page visited 11 rows under both plans at 402,403 rows. In the smaller stores a plan could still read the span whole and sort it, 4,000 rows at 99,403, because it prices the span as a share of a small table. That is never more than the span, where the `LIKE` alone under a generic plan walks the store from its first path (EXECUTED, the page probe). Such a statement passes over what lies beneath a matching folder, as it does today.
+- `pattern_arm` and `_direct_child_parent` take a keyword, `in_order: bool = False`, which says that the statement stops at a limit in path order. `glob_rows` passes its `streaming`, the rebuild of the arms at a page's key passes `True`, and `entries_for_scan` passes `True`. Where it is true, `_direct_child_parent` answers `None` for a last segment that opens with a literal, as today. An arm whose last segment opens with a wildcard, such as `/src/*.py`, keeps its lookup alone, with no span, in every statement, as today.
+- A floating arm, such as `comp*`, carries the same two bounds on `name`. On Postgres they are written with the operators `~>=~` and `~<~`, because the live-name index is built with `varchar_pattern_ops` (READ, `src/vfs/models/rows.py:602`), and a plain `>=` cannot seek it: a generic plan read 42,203 rows with the plain range and 10 with these (EXECUTED, the shape probe). SQLite takes the plain ones. The bounds ride in every statement, limited or not. A page then may read every matching name and sort them, which SQLite does today: 643 hundred steps for a page of 10 at 4,000 names and 83 at 500. Without them Postgres walks the store in path order until the page is full: 6,574 rows for that page, and the whole store where the name is rare (EXECUTED, the page probe).
 
 The choice of operator is a new field of `DialectProfile`, `name_index_operators: bool = False`, true for Postgres, since SQLAlchemy takes no position on the operators an index was built for. One helper beside `leaf_name_fact`, `name_range`, spells it. Where `bytewise_keys` is false, `name_range` answers no term and the `LIKE` stands alone. A floating arm stays unbounded in the sense of decision 2: `grep` and `search` under `globs=("comp*",)` do as today.
 
@@ -244,7 +255,7 @@ Multipliers are the plan's: 150,000 verb calls a day, 50,000 of them `glob` and 
 | the ids of a segment join | 1 count and 1 statement an arm | the same, limited | 200 joins; the rarest term's postings are visited |
 | ids held in Python | the scope: 10,000,000 at worst, about 360 MB | at most 100,001 for `grep`, about 3.6 MB; 5,001 for `search`; for `grep` over listed files alone, the caller's own list | the two ceilings |
 | rows visited for a head on Postgres, generic plan | 10,000,000 | the rows of the span | |
-| `/src/comp*` in a folder of 1,000,000 | the store, or the folder | the names that match | |
+| `/src/comp*` in a folder of 1,000,000 | the store, or the folder | the names that match; for a page, the paths of the span up to the page's end, and at most the whole span | |
 
 **The walk of `grep` past its ceiling.** A page is 100,000 ids, so 4 statements of at most 32,668 values each, or 7 where the filter beside them fills its half of the budget, and one call of the kernel. For a partial caller whose rights take half of what is left (READ, `grep.py:730`), a page is up to 13 statements. A scope just past 100,000 of 10,000,000, with a pattern found in every file, needs about 2,500,000 candidates to find 25,000 of its own: 25 pages and 100 statements. A scope of 1,000,000 needs 250,000: 3 pages and 12 statements, where today it brings one list of 1,000,000 ids across the wire. A pattern found in few files ends the walk with its candidates. The worst case is a pattern in every file and a scope whose files all have late ids, 100 pages and 400 statements, or 1,300 for that partial caller. The walk's share of the wall, 5 seconds, ends it with a record. It is the dearest answer of this part. Where the share passes before the first file of the scope is met, the answer holds the pending rows alone, beside the record.
 
@@ -252,7 +263,7 @@ Multipliers are the plan's: 150,000 verb calls a day, 50,000 of them `glob` and 
 
 **The overshoot.** A folder that holds most of the store finds its 25,000 files in its first statement. It fetches at most one statement of 32,668 rows, where today fetches 25,000.
 
-**The segment filter in the walk.** Each `EXISTS` is one index probe an id. A scope of one term over a page of 100,000 ids is 100,000 probes, and two terms are 200,000. It does not grow with the posting.
+**The segment filter in the walk.** Each `EXISTS` is one index probe an id. A scope of one term over a page of 100,000 ids is 100,000 probes however many folders share the term, and two terms are 200,000. It does not grow with the posting. The most is 200 floating arms with a different term each: 200 probes an id, about 6,500,000 in one statement and 20,000,000 a page. The walk's share is read before each statement, so it ends such a call within one statement of its share. `dev` sends 200 joins there and holds their whole union.
 
 **The one read with no limit that binds.** A join visits the postings of its rarest term. For `**/src/**` in an estate where one folder in a hundred is under an `src`, that is about 100,000 postings a call, as today, and now no more than the ceiling is brought to Python.
 
@@ -265,6 +276,7 @@ Multipliers are the plan's: 150,000 verb calls a day, 50,000 of them `glob` and 
 - **What an absent path costs beside a hidden folder.** The hidden-file probe shows two statements fewer, for all three verbs, at a path absent from an open folder than at one absent from a hidden folder. They are sent before this part's code, by the checks on the root itself, and an open folder is not a secret.
 - **The time a hidden file takes.** One row is read and dropped. The claim is about statements.
 - **`PRAGMA case_sensitive_like`** (READ, `dialects.py:491`). It stays, because the `LIKE` is still the exact filter beside each range and must read case as the matcher does.
+- **A late page on SQLite.** Its plan takes one low bound of the path and may take the head's and not the page's key, so a page near the end of 4,000 names reads those before it: 276 hundred steps on `dev` where the first page takes 3 (EXECUTED, the page probe). The span beside the `LIKE` leaves that growth as it is.
 - **A paged `glob` over hidden files.** It fills its page as today, by decision 6's account.
 - **Exclusions.** `globs_not` never narrows a fetch, because a bound wider than an exclusion would drop rows that belong in the answer.
 - **The gates.** They are compiled from the whole scope as the caller gave it, before decision 6 removes any root.
@@ -283,6 +295,8 @@ Each is written first and fails before the code, except where it says "holds". A
 - `test_ids_answers_none_past_its_ceiling_and_stops_there`: a folder of 40 under a ceiling of 10 answers `None`, and the rows fetched are 11.
 - `test_ids_visits_the_scope_and_not_the_store`: the steps for one folder are equal at 200 and at 2,000 files outside it.
 - `test_two_hundred_folders_seek_their_ranges`: the SQLite plan of one statement names a search for each branch and no scan.
+- `test_folders_that_share_a_term_send_one_probe_for_it`: 60 folders and `**/src/**` give a tested filter of 60 spans and one `EXISTS`, and `**/lib/**/src/**` beside `/a/**/src/**/lib/**` one group with no span.
+- `test_a_filter_of_many_terms_keeps_fewer_an_arm`: 60 arms of four terms each after the head, no two alike, give at most 200 `EXISTS` and at least one an arm, and every path the arms match passes the filter.
 - `test_count_agrees_with_ids_across_overlapping_joins`, and `test_ids_after_count_sends_nothing`.
 - `test_two_hundred_and_one_literals_are_one_statement`: they are found, and nothing is void.
 - `test_a_path_deleted_many_times_answers_one_row`, on the deleted side.
@@ -300,6 +314,8 @@ Each is written first and fails before the code, except where it says "holds". A
 - `tests/storage/database/test_grep.py::test_a_dense_walk_stops_within_one_statement_of_its_budget`: the membership budget cut to a tenth of the page; the statements sent are those the budget needs, and one page is not finished.
 - `tests/storage/database/test_grep.py::test_listed_files_past_the_ceiling_are_met_by_their_own_ids`: five listed files under a ceiling of 3, beside many matching files. The kernel is given the five ids once, and no other candidate is fetched.
 - `tests/storage/database/test_grep.py::test_a_scope_too_wide_for_its_filter_is_not_walked`: 201 folders under a ceiling of 3. The kernel is asked once with no list, and the candidates past the budget are reported. It holds today, when such a scope is unbounded.
+- `tests/storage/database/test_grep.py::test_many_folders_beside_a_floating_glob_are_walked`: 60 folders and `**/name/**` under a ceiling of 3, beside more matching files with lower ids than the budget holds. Every file of the scope is answered with no record. It holds today, and guards decision 7.
+- `tests/storage/database/test_reads.py::test_a_page_of_one_folders_names_costs_the_page`: the steps of a first page of 10 of `/src/comp*` are equal at 500 and at 4,000 matching names. It holds today, and guards decision 12.
 - `tests/storage/database/test_reads.py::test_a_glob_of_many_literal_paths_sends_one_statement`: 1,000 paths, whose rows equal those of single calls. `test_a_glob_beneath_many_files_sends_the_key_read_alone`: 1,000 roots that are files.
 - `tests/storage/database/test_reads.py::test_a_page_of_listed_files_binds_only_the_keys_after_it`.
 - `tests/storage/database/test_reads.py::test_a_scope_of_absent_paths_reads_nothing_and_answers_nothing`: past one statement, no statement follows the key read, and no row outside the scope appears.
@@ -317,7 +333,7 @@ Each is written first and fails before the code, except where it says "holds". A
 
 **Postgres plans**, `tests/storage/database/test_subtree_range.py`, class `TestPostgresPlan`, marked `postgres` and `slow`, run where `VFS_TEST_POSTGRES_URL` is set. Each statement is recorded from the public call, prepared, executed six times and explained on the seventh, and again with a generic plan forced. What is asserted is the index condition and the rows visited.
 
-- `test_a_literal_head_seeks_its_range_on_the_sixth_execution_and_after`, for `/src/comp*/**`, `/src/comp*` and `comp*`. The second names the parent and the name in its index condition.
+- `test_a_literal_head_seeks_its_range_on_the_sixth_execution_and_after`, for `/src/comp*/**`, `/src/comp*` and `comp*`. The second is explained twice: with no page, where its index condition names the parent and the name, and with a limit of 10, where it names both ends of the path's range and visits no more rows than the span holds. It does not assert that the page stops at 11 rows, because a generic plan over the class's store of 10,000 may read the span whole.
 - `test_the_ids_of_folders_stop_at_the_ceiling_under_a_generic_plan`.
 - `test_a_key_read_seeks_each_path`: 50 paths in the store of 10,000 that the class already builds.
 - `test_a_page_of_ids_is_never_driven_by_the_folder`: no index condition names the path.
@@ -356,7 +372,7 @@ Each is written first and fails before the code, except where it says "holds". A
 ## What the docs must say
 
 - The module docstring of `pathterms.py` is rewritten: keys, spans and joins, what each visits, the ceiling on ids, and the join's one unbounded visit. The paragraph on the list's memory goes, and so does the one that says a top-level literal is unbounded on purpose.
-- The docstrings of `grep_rows`, `glob_rows`, `search_rows`, `entries_for_scan`, `pattern_arm` and `candidate_ids` describe the new inputs. `glob_rows` keeps its sentence that a pattern with no literal beginning has no path range.
+- The docstrings of `grep_rows`, `glob_rows`, `search_rows`, `entries_for_scan`, `pattern_arm`, `_direct_child_parent` and `candidate_ids` describe the new inputs. `glob_rows` keeps its sentence that a pattern with no literal beginning has no path range.
 - No page under `documentation/` names the allow-list, and no public name, argument or error changes. No page changes.
 
 ## Earlier decisions this reverses
@@ -364,7 +380,7 @@ Each is written first and fails before the code, except where it says "holds". A
 - **A top-level literal leaves the channel void on purpose**, because bounding it would hold a wide scope's ids in memory (module docstring of `pathterms.py`, from [a scoped grep finds its root by path](../2026-11-21-a-scoped-grep-finds-its-root-by-path/spec.md)). The ceiling on ids removes the reason.
 - **The lookup by path carries no side and no rights**, because the later fetch keeps the side (`pathterms.py:316`). It now carries both, since the rows it returns decide which statements follow.
 - **A literal path counts as an arm** toward the cap of 200 (`pathterms.py:222`).
-- **An arm whose last segment opens with a literal has no lookup of its folder**, because a folder may hold thousands of children (docstring of `_direct_child_parent`, `reads.py:1098`). The range of the name beside the lookup removes the reason.
+- **An arm whose last segment opens with a literal has no lookup of its folder**, because a folder may hold thousands of children (docstring of `_direct_child_parent`, `reads.py:1098`). The range of the name beside the lookup removes the reason in a statement with no limit. In one that stops at a limit the decision stands.
 - **The candidate budget of `grep` counts what the index nominates.** Past the ceiling it counts what the scope admits and the caller may read.
 
 ## Not checked
@@ -375,6 +391,8 @@ Each is written first and fails before the code, except where it says "holds". A
 - `chunk_ids_for` on Postgres, under either plan.
 - Postgres 15, 17, 18 and 19. The pull request's CI runs them.
 - The fenced segment filter past 8,000 ids and a posting of 121,001, and beside the vector leg of `search`. That each term stays one probe an id there is INFERRED from the fence.
+- The size at which a generic plan on Postgres stops a page of `/src/comp*` at its limit. It lies between 99,403 and 402,403 rows for the store of the page probe.
+- The time of a tested filter of 200 `EXISTS` over a statement of 32,668 ids. Its probes are counted by arithmetic and were not run.
 - That nothing live stands beneath a path that is not a live folder was not proven from the code. A test of the contract pins it.
 
 ## Choices to confirm
@@ -386,6 +404,7 @@ Each is written first and fails before the code, except where it says "holds". A
 - **Rights in the key read, or structure alone as the plan's seam has it.** Taken: rights are judged on listed files, because that is what makes a hidden file and an absent one send the same statements. The count of folders stays structural, and no caller is told either.
 - **A hidden folder goes on costing its range.** The other side answers from the caller's grants whether anything readable lies beneath, before the range is read. Not taken: it is a second resolution of rights, and the caller is answered `not_found` either way.
 - **The range of a name for `comp*` and `/src/comp*`, which no source asks for.** Taken: a generic plan reads the table for each, as it does for a path, and the prefix spec's reason holds for both. It adds one field to the dialect profile.
+- **A page of a floating name such as `comp*`: the range of the name, or the `LIKE` alone as today.** Taken: the range, because it bounds a page by the names that match and the `LIKE` alone on Postgres bounds it by nothing. A name that a great many files share, such as `index*`, may then cost a page all of those names, where a walk in path order could have met ten of them early. SQLite reads it that way today.
 
 ## One line
 

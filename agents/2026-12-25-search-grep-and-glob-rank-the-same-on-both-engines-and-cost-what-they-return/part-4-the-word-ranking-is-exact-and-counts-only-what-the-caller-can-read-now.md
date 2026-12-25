@@ -1,12 +1,12 @@
 # The word ranking is exact and counts only what the caller can read now
 
-A draft, written on 2026-12-25 against `dev` at `0b0dbfda`, [reviewed once on 2026-12-25](reviews/part-4-spec-review.md) and amended. Nothing is built. It is part 4 of [the plan](plan.md) for the first half of spec 9 of the [ten specs of 0.1.0](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md), and it serves story E5 of [the roadmap](../../context/standards/roadmap.md). It is converted from three drafts: [the second round fetches every block its top can need](../2026-12-23-the-second-round-of-a-ranked-search-fetches-every-block-its-top-can-need/spec.md), [the scorer visits each block once](../2026-12-23-the-scorer-visits-each-block-once/spec.md) and [a partial caller's search counts only the text an entry holds now](../2026-12-23-a-partial-callers-search-counts-only-the-text-an-entry-holds-now/spec.md), and from E5 itself. It rests on code that is on `dev` and waits on no other part.
+A draft, written on 2026-12-25 against `dev` at `0b0dbfda`, and reviewed twice on 2026-12-25; every finding of [the review](reviews/part-4-spec-review.md) is answered in the text. Nothing is built. It is part 4 of [the plan](plan.md) for the first half of spec 9 of the [ten specs of 0.1.0](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md), and it serves story E5 of [the roadmap](../../context/standards/roadmap.md). It is converted from three drafts: [the second round fetches every block its top can need](../2026-12-23-the-second-round-of-a-ranked-search-fetches-every-block-its-top-can-need/spec.md), [the scorer visits each block once](../2026-12-23-the-scorer-visits-each-block-once/spec.md) and [a partial caller's search counts only the text an entry holds now](../2026-12-23-a-partial-callers-search-counts-only-the-text-an-entry-holds-now/spec.md), and from E5 itself. It rests on code that is on `dev` and waits on no other part.
 
 ## The outcome wanted
 
 - **A caller who searches common words** gets the ten best files by words, and not ten that a skipped block let through. Today three common words can answer a wrong first file.
 - **A caller who may read part of a mount** is ranked by the words its files hold at the time of the call. A rewritten or deleted text changes no count and no score. Neither does a file the caller may not read, under any fusion.
-- **Every other caller of the process** goes on being served while a search of common words is scored, and that search ends at its wall.
+- **Every other caller of the process** goes on being served while the kernel scores a search of common words. The second round of a search stops reading at its wall, so it passes the wall by at most one statement and one scoring.
 - **A caller who searches a folder just after many files in it were rewritten** still finds the file that holds the word. Today old text can fill the window and the answer is empty.
 - **A host that reads `traits()`** learns that new words are found at once and new vectors at the next index pass.
 
@@ -210,7 +210,9 @@ An answer without the wall's record is the true top. With it the answer is the b
 
 With this in place the case above sent one statement of round two and not three, answered five files with one record, and scored on the pool alone (EXECUTED, [output](probes/part-4/after-review/what_a_wall_inside_round_two_keeps_output.md)). The wall is passed by at most one statement and one scoring.
 
-The pool is threads, and the kernel releases the interpreter's lock, so nothing is copied to a worker. The sorting in `_tail_wanted` is Python and holds the lock in turns, which bounds a stall at the interpreter's switch interval (READ, `offload.py:38-42`).
+The pool is threads, and the kernel releases the interpreter's lock, so nothing is copied to a worker. The building of the round-one map, its sort and the scorer's answer list are single calls that hold the lock to their end, so each stalls the loop for its own length and not for the switch interval. They are linear, or nearly so, in round one's chunks, which are at most 1,024 for each word in each live segment: 294,912 for three words over 96 segments. The known direction is to answer theta and the sorted chunks from the kernel in one call, which holds no lock while it sorts.
+
+The kernel also reads what it is handed under the lock, before it lets go: one record for each block, 234,375 for the three common words of the cost below, and the packed ids of `candidates` where the search has them (READ, `python.rs:793-808`, `src/vfs/models/lexical.py:328-329`). That too is linear in what is handed over, and the decoding and the summing hold no lock. While a worker ran a Python loop over 294,912 chunks and then over four times as many, the turns the event loop got grew from 5,301 to 24,543. Over `dict`, `sorted` and the reading of the blocks they did not grow with the length, and the least of nine runs was near none (EXECUTED, [output](probes/part-4/after-review/what_a_worker_holds_while_it_sorts_output.md)). All of this runs on the loop today, with the scoring beside it, so the hop makes no stall longer.
 
 ## Cost
 
@@ -230,7 +232,7 @@ At 100,000,000 chunks a word in one chunk of a hundred has 1,000,000 postings, o
 
 **Three common words at once.** Three words in one chunk of ten each are about 234,000 blocks and 135 MB held at once, fetched in 22 statements. The scorer keeps one map entry for each chunk that holds any of them, about 27,000,000. At 17 bytes a place that map is about 570 MB, and the list it is sorted into is about 430 MB more. This is INFERRED arithmetic. The shipped rule fetches between three tenths and all of the same blocks, so today's search holds most of this too. The wall bounds the time of the fetch and not the memory, and no ceiling is declared. The known direction is to score one range of chunk ids at a time and keep the best k between ranges, which needs no stored row to change. It is not built here, because it is a new loop over fetches and this part changes a rule.
 
-At 15,000 searches a day the total rides on how many hold only common words, which is not measured. If one search in a hundred is of this kind, that is 150 × 234,000 = 35,000,000 block rows a day. At the peak of 20 calls a second, searches are at most two a second, so two such searches at once hold twice the memory above. Under decision 16 neither holds the event loop.
+At 15,000 searches a day the total rides on how many hold only common words, which is not measured. If one search in a hundred is of this kind, that is 150 × 234,000 = 35,000,000 block rows a day. At the peak of 20 calls a second, searches are at most two a second, so two such searches at once hold twice the memory above. Under decision 16 neither holds the event loop while it decodes and sums. Each still holds it for the short single calls that the decision names.
 
 The statements stay bounded. Each carries `membership_budget // 3` blocks, 10,889 at a budget of 32,668. The source says that their number does not grow with the corpus. That is wrong: a word in one chunk of ten needs 8 statements where a rarer one needs 1. The known direction for common words is a bound on ranges of ids, or postings ordered by weight, and each changes stored rows. No cap is declared.
 
@@ -244,6 +246,7 @@ No lock is added, and no read waits on a writer.
 - **The wide search of a whole caller.** Superseded chunks can still hold places in its window of 1,000 before their entries are dropped. Part 7 deepens a window that runs short.
 - **The wall in a partial caller's reads.** The statements of `visible_lexicon` read no deadline, today or after. This part adds none to them. Its set operations on chunk ids (`candidate_ids`) stay on the event loop too; only the scoring moves off it.
 - **The memory of a search of common words.** The cost above states it and names the direction.
+- **The single calls that keep the interpreter's lock on a worker.** Decision 16 names them, their size and the direction. A kernel call that answers theta and the sorted chunks is a second new shape of the seam, and no answer depends on it.
 - **`publish_delta`.** It goes on keeping a deleted entry's doc rows until the rebuild. Decision 9 makes them harmless to a partial caller.
 
 ## Tests
@@ -310,7 +313,7 @@ In, as one pull request:
 - `src/vfs/models/lexical.py`: `select_blocks` and its docstring.
 - `src/vfs/storage/backends/database/lexical.py`: `chunk_ranking`, `chunk_ids_for`, `visible_lexicon`, `_visible_corpus`, `_visible_chunks`, and the new `_tail_wanted`, `_text_is_current` and `_docs_of_visible`.
 - `src/vfs/storage/backends/database/search.py`: the two scoring calls in `search_rows`.
-- `src/vfs/offload.py`: its docstring alone.
+- `src/vfs/offload.py`: its docstring alone. Part 8 adds a line to the same list of stages, and the second to land merges the first.
 - `src/vfs/storage/protocol.py` and `src/vfs/storage/backends/database/drivers.py`: the trait.
 - `tests/support/oracles/lexical.py` and the test files above.
 
@@ -328,7 +331,7 @@ Out:
 
 - `select_blocks`, in Python and in Rust: every other overflowing term of the same segment is counted, and no order of terms.
 - `chunk_ranking`: a slot's bound is lifted by the other slots of its segment. The sentence on loosening goes. It says what the flag means, and that a ranking whose flag is true is the true top.
-- The module docstring of `offload.py`: the scoring of a search joins the list of stages that hop.
+- The module docstring of `offload.py`: the scoring of a search joins the list of stages that hop. The paragraph on the interpreter's lock (`offload.py:38-42`) gains one sentence: a single call into C, such as a sort or the making of a dict, keeps the lock to its end, so a hop does not shorten the stall it makes.
 - `visible_lexicon`: the counts are over entries whose present text the live set holds. The sentence on the rescaled bound is replaced: every block of a word is bounded by `idf * (k1 + 1)`, which no weight reaches and which nothing hidden moves.
 - `chunk_ids_for`: the entries whose present text the live set holds.
 - `SupportsTraits`: a paragraph that defines both staleness keys, in the words of decision 15. It is a published docstring, so `scripts/docs.sh check` runs. No page under `documentation/` names either key today (EXECUTED, a search).
@@ -348,6 +351,7 @@ Out:
 - Whether the slack changes the 8 lost ties of the scorer was reasoned and not run, since that cut is in Rust.
 - No leak through the rank-only fusion was reproduced on a mount. It was shown at the kernel and the fusion, and the bounds were shown to move on a mount.
 - The memory of a search of common words is arithmetic. No search of that size was run.
+- How long the single calls of decision 16 hold the lock was not measured. The probe shows that they hold it to their end, and their sizes are counted. The making of the scorer's answer list was read and not run alone.
 - In the leak test, the hidden half was run absent and present. Rewritten and deleted, it is INFERRED to answer alike.
 - Postgres 16 alone was run. Its plans were read at up to 6,060 files, where it mostly scans the doc table whole, with or without this change. Which index it takes for the entries at 10,000,000 files is not known. The fence settles the order and not the access path.
 

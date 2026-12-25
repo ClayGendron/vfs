@@ -140,6 +140,8 @@ Dated 2026-12-25, the last round. A fresh reader that did not write the spec rea
 
 Not reached: nothing was run at the reference scale or on another major version of Postgres than 16.
 
+Disposition of round 2, on 2026-12-25: **L4** is taken in decision 16 with the fix text as written. The claim was checked first by a new probe, [what a worker holds while it sorts](../probes/part-4/after-review/what_a_worker_holds_while_it_sorts_output.md): the turns of the event loop grow with the length of a Python loop on the worker and not with that of `dict` or `sorted`. One thing is added to the fix text, found while it was checked: the kernel reads its blocks and the packed `candidates` under the lock too, so decision 16 states that and its size. The third outcome, the cost, "Left as it is", "What the docs must say" and "Not checked" follow. Both notes are taken: the third outcome gives the exact form of the wall, and Scope says that the second of parts 4 and 8 to land merges the list in `offload.py`. M1 to M4 and L1 to L3 stand closed; no third round is held.
+
 ## Verdict
 
 Not yet: M1, M2, M3 and M4. On the draft `8dcee4176461` over `0b0dbfda`.

@@ -1,4 +1,4 @@
-Captured at `0b0dbfda` on 2026-12-25 by `timeout 90 uv run python agents/2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/probes/part_1_which_heads_say_unbuilt.py`.
+Captured at `0b0dbfda` on 2026-12-25 by `timeout 90 uv run python agents/2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/probes/part-1/part_1_which_heads_say_unbuilt.py`.
 
 - files opened, tonight's directories left out: {'part': 52, 'plan': 5, 'spec': 328}
 - files whose first six lines say unbuilt: 235

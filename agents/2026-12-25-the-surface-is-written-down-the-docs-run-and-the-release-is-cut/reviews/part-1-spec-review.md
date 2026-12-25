@@ -138,7 +138,7 @@ In choices 7 and 8 the sentence "The build of this change waits for the ruling" 
 
 ## Disposition
 
-2026-12-25, after round 1. Every finding was checked against the tree at `0b0dbfda` and every one is taken. Two probes were added: [who passes an entry a key it lacks](../probes/part_1_who_passes_an_entry_a_key_it_lacks_output.md) and [which heads say unbuilt](../probes/part_1_which_heads_say_unbuilt_output.md).
+2026-12-25, after round 1. Every finding was checked against the tree at `0b0dbfda` and every one is taken. Two probes were added: [who passes an entry a key it lacks](../probes/part-1/part_1_who_passes_an_entry_a_key_it_lacks_output.md) and [which heads say unbuilt](../probes/part-1/part_1_which_heads_say_unbuilt_output.md).
 
 **H1**: taken in "What counts as the surface", "What the tree holds on dev" and new choice 14: the ten tables and the value of the format number are in the surface. Two departures from the fix text. The generated page lists the column names and not the tables alone, because the page test compares a page with its table and would pass a column renamed in both. One sentence says that a printed query that joins another table, such as `vfs_entries`, is an example of its release, because four published pages print such queries.
 

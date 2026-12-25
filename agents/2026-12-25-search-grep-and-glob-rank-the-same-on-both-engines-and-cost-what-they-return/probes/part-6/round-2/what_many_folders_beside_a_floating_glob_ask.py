@@ -3,9 +3,9 @@
 100 matching files stand before the 60 packages and one in each, with the candidate budget set to 80. `dev` holds
 the list; the list is then declined, as a filter too wide to ride would leave it. After that the filter of the
 60 arms is written two ways beside every id of the store: an `EXISTS` for each term of each arm, and the spans in
-one `OR` beside one `EXISTS`. SQLite answers
-rows and hundreds of steps; Postgres 16, in a schema of its own, the rows and loops of each scan of the segment
-table, on the seventh execution and with a generic plan forced. Counts, never a clock.
+one `OR` beside one `EXISTS`. SQLite answers rows and hundreds of steps; Postgres 16, in a schema of its own, the
+rows and loops of each scan of the segment table, on the seventh execution and with a generic plan forced. Counts,
+never a clock.
 """
 
 from __future__ import annotations

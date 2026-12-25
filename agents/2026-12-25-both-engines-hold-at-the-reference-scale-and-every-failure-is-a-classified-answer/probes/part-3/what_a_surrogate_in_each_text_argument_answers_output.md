@@ -22,10 +22,9 @@ RAISED vfs.exceptions.ValidationError: 'Invalid: owner is an owner id as a listi
 RAISED vfs.exceptions.ValidationError: 'Invalid: principal is not a lawful principal id'
     session principal
 answered vfs.invalid 
-    read path, stat path, ls path, tree path, versions path, delete path, restore path, destroy path, mkdir path, grants path, accept_body path, write path, write content, write request_key, write if_vids key, write if_vids value, edit old, edit new, chmod path, move src, move dest, copy src, copy dest, restore to, ls after, tree after, glob pattern, glob paths, glob globs_not, glob after, grep pattern, grep globs, grep globs_not, traverse edge_types_not, versions after, search globs, grant principal, grant level, revoke principal, set_posture posture, add_member group, add_member member, remove_member member, mkedge source, mkedge edge_type, rmedge edge_type, traverse method, traverse edge_types, cli line, cli cwd
+    read path, stat path, ls path, tree path, versions path, delete path, restore path, destroy path, mkdir path, grants path, accept_body path, write path, write content, write request_key, write if_vids key, write if_vids value, edit old, edit new, chmod path, move src, move dest, copy src, copy dest, restore to, ls after, tree after, glob pattern, glob paths, glob globs_not, glob after, grep pattern, grep globs, grep globs_not, traverse edge_types_not, versions after, search globs, grant principal, grant level, revoke principal, set_posture posture, add_member group, add_member member, remove_member member, mkedge source, mkedge edge_type, rmedge edge_type, traverse method, traverse edge_types, cli line, cli cwd, exec path, exec cwd
 answered vfs.unavailable 
     search ext_not
 served
-    read columns, glob ext_not, grep ext_not
+    read columns, glob ext_not, grep ext_not, exec args, exec arguments, exec env name, exec env value
 ```
-

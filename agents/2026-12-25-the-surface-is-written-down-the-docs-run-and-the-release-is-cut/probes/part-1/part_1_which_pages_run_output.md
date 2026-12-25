@@ -1,4 +1,4 @@
-Captured at `0b0dbfda` on 2026-12-25 by `timeout 400 uv run python agents/2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/probes/part_1_which_pages_run.py`. A page that needs a name the reader brings, or is a signature or a sketch, counts as a fault here; a width fault on README.md is a rule of the site's pages alone.
+Captured at `0b0dbfda` on 2026-12-25 by `timeout 400 uv run python agents/2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/probes/part-1/part_1_which_pages_run.py`. A page that needs a name the reader brings, or is a signature or a sketch, counts as a fault here; a width fault on README.md is a rule of the site's pages alone.
 
 - README.md: 5 fences, 5 faults, held by no test
     - One namespace, mounted from your stack: python line of 68 characters exceeds 64

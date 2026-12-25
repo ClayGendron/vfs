@@ -151,6 +151,8 @@ And in place of "The whole filter rides where it has at most 200 terms and its b
 
 No other new finding. Both hold a guarantee of `dev` that the text gives up without saying so, and each has a small repair that leaves the design as it is.
 
+Disposition of round 2, on 2026-12-25: **M5** taken in decisions 7 and 12, Cost, Tests, "Left as it is", the reversed decisions and Choices to confirm: a statement that stops at a limit carries the span of the head, by a keyword `in_order`. It departs from the fix text in one claim: a page stops at 11 rows under both plans at 402,403 rows, and at 99,403 and below a generic plan read the whole span and sorted it ([the page probe](../probes/part-6/round-2/what_a_page_of_one_folders_names_reads_output.md)), so the Postgres test pins the range and not the 11 rows; the same probe settled that a floating name keeps its range in a page. **M6** taken in decisions 7 and 9, Cost and Tests: a head's terms are left out and arms with the same terms are written once ([the many-folders probe](../probes/part-6/round-2/what_many_folders_beside_a_floating_glob_ask_output.md)). It departs from the fix text by never declining for the number of `EXISTS`: past 200 each arm keeps fewer terms, which only widens the filter, so no scope that `dev` holds a list for goes unwalked, and the sentence on joins of more than 200 `EXISTS` is not needed; no third round is held.
+
 ## Verdict
 
 Not yet: H1, H2 and H3 stand, with M1 to M4. On the uncommitted draft over `0b0dbfda`, SHA-256 beginning `6db5151c686d`. The cut, the value and the key ranges are sound, and each finding carries the text that closes it.

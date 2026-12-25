@@ -28,6 +28,7 @@ documentation/reference/public-surface.md: 1 line removed, 1 line added
 - **[Part 4](part-4-every-op-sits-in-one-group-and-a-storage-implements-small-families.md)**, specified and not built. Its decision 1 puts `OpGroup`, `OP_GROUPS` and `SURFACE_ORDER` outside `vfs.__all__`, so they are not listed. Its decision 8 replaces `SupportsRead` and `SupportsMutation` with seven new families, which `vfs.storage.__all__` lists. Its decision 9 makes `stat`, `ls` and `read` the minimum. The generator reads what is there and names none of them.
 - **Part 7**, by the plan's seam: it owns `tests/documentation/`, the page marker, `navigation.json`'s sections and the workflow job that runs page tests. This part adds one test file, two lines of navigation and one watched path.
 - **[Part 11](part-11-a-wheel-is-proven-on-postgres-before-it-is-published-and-again-from-the-index.md)**, specified and not built, lands after this part. Its decision 17 gives the change log a group `### Breaking`, whose bullets hold the old spelling, what to write instead and which audience meets it. Its decision 26, step 2, reads `git diff <last tag> -- documentation/reference/public-surface.md` before a release commit (READ).
+- **[Part 8](part-8-the-missing-pages-exist-and-every-exported-name-has-a-docstring.md)**, specified and not built. It leaves `reference/python-api/index.md` linking 142 of the 179 names `vfs` exports, because the generated surface page is the list of every name.
 - **`scripts/docs_export.py`, built.** It reads the package's source with Griffe, a library that parses Python and never imports it. It already draws the signatures of the reference pages, and it refuses a public signature that names a type no exported name reaches (`_check_signatures`, READ).
 - **[The other half of spec 9](../2026-12-25-both-engines-hold-at-the-reference-scale-and-every-failure-is-a-classified-answer/plan.md)**, specified and not built. Its part 4, decision 22, writes `documentation/reference/stored-format.md`, "the page `versioning.md` links to".
 
@@ -66,7 +67,7 @@ The plan fixes both names. The page is committed, unlike the docs export, becaus
 
 ### 2. Eight modules are listed, each by its own `__all__`
 
-They are `vfs`, `vfs.embedding`, `vfs.mcp`, `vfs.permissions`, `vfs.ranking`, `vfs.rendering`, `vfs.rerank` and `vfs.storage`, in that order: `vfs` first and the rest by name. The plan names five. The other three are modules that `vfs.__all__` itself exports, so their names are already public by the plan's own first clause. Leaving them out would freeze the word `ranking` and nothing in it.
+They are `vfs`, `vfs.embedding`, `vfs.mcp`, `vfs.permissions`, `vfs.ranking`, `vfs.rendering`, `vfs.rerank` and `vfs.storage`, in that order: `vfs` first and the rest by name. The plan named five when this part was written, and has named all eight since 2026-12-25. The other three are modules that `vfs.__all__` itself exports, so their names are already public by the plan's own first clause. Leaving them out would freeze the word `ranking` and nothing in it.
 
 The heading of `vfs.ranking` is followed by one sentence: "Import it with `from vfs import ranking`." The module's own path is `vfs.storage.ranking`, so `import vfs.ranking` fails.
 

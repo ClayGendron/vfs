@@ -7,7 +7,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 AGENTS = REPO / "agents"
 INVENTORY = AGENTS / "2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/data/inventory.json"
 UNBUILT = re.compile(r"nothing (?:in it |of this unit |here )?is built|is not built|not yet built|unbuilt", re.IGNORECASE)

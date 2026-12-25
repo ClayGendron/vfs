@@ -1,14 +1,22 @@
 """What every text argument of every verb answers when it holds an unpaired surrogate, on SQLite in a file.
 
+``exec`` runs against the recording storage of the tests, mounted at ``/run``: "served" there means that the storage
+was handed the text.
+
     timeout 200 uv run python what_a_surrogate_in_each_text_argument_answers.py
 """
 
 from __future__ import annotations
 
 import asyncio
+import sys
 import tempfile
 from collections import defaultdict
+from pathlib import Path as FsPath
 
+sys.path.insert(0, str(FsPath(__file__).resolve().parents[4]))
+
+from tests.support.base_doubles import RunnerStorage
 from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.models import Entry
@@ -76,6 +84,12 @@ def calls(fs: AsyncVirtualFileSystem) -> dict:
         "session principal": lambda: fs.session(principal=BAD),
         "sessions owner": lambda: fs.sessions(owner=BAD, **ME),
         "sessions after": lambda: fs.sessions(after=BAD, **ME),
+        "exec path": lambda: fs.exec(f"/run/{BAD}", **ME),
+        "exec args": lambda: fs.exec("/run/tool", [BAD], **ME),
+        "exec arguments": lambda: fs.exec("/run/tool", arguments={"a": BAD}, **ME),
+        "exec cwd": lambda: fs.exec("/run/tool", cwd=P, **ME),
+        "exec env name": lambda: fs.exec("/run/tool", env={BAD: "1"}, **ME),
+        "exec env value": lambda: fs.exec("/run/tool", env={"A": BAD}, **ME),
         "remove_mount path": lambda: fs.remove_mount(P, **ME),
         "update_mount path": lambda: fs.update_mount(P, **ME),
         "install_extensions path": lambda: fs.install_extensions(P, **ME),
@@ -87,15 +101,18 @@ async def main() -> None:
     with tempfile.TemporaryDirectory() as folder:
         fs = AsyncVirtualFileSystem(storage=SQLiteStorage(path=f"{folder}/a.db"))
         await fs.write(entries=[Entry(path="/a.txt", content="hello"), Entry(path="/b.txt", content="b")])
+        tools = AsyncVirtualFileSystem()
+        await tools.add_mount(RunnerStorage(), "/run", **ME)
         for name in calls(fs):
             try:
-                answer = await calls(fs)[name]()
+                answer = await calls(tools if name.startswith("exec ") else fs)[name]()
                 errors = getattr(answer, "errors", None)
                 outcome = "served" if not errors else f"answered {errors[0].kind} {(errors[0].data or {}).get('vfs.engine_error', '')}"
             except Exception as exc:
                 outcome = f"RAISED {type(exc).__module__}.{type(exc).__name__}: {str(exc)[:80]!a}"
             outcomes[outcome].append(name)
         await fs.close()
+        await tools.close()
     for outcome, names in sorted(outcomes.items()):
         print(f"{outcome}\n    {', '.join(names)}")
 

@@ -97,7 +97,18 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-Awaits the answers.
+2026-12-25, after round 1.
+
+- **M1**: taken in decision 2, "What the code does today" and Tests: a row makes any other code of class `22`, `42` or `0A` `deployment`, with the text given, and the table of refused connects has a row for an unknown name and one for a wrong value. Both codes were run again and saved in [the probe of the code inside a connect](../probes/part-3/what_the_code_inside_a_connect_raises_output.md).
+- **M2**: taken in decision 2, Terms, Tests, the docs and choice 4: a failure of the application's code inside a connect is retryable, and a certificate has a row of its own. It departs from the fix text in how the two are told apart. The text reads the engine arguments, and a `do_connect` hook, which the docstring of `DatabaseStorage.engine` offers, stands in no argument and raises the same classes (EXECUTED, the same probe). The decision reads the frame that raised the exception instead. The test covers the hook, the connect listener and `async_creator` beside the password function.
+- **M3**: taken in decision 14, Cost, Tests and choice 8: the false sentence is gone, and a claim that finds the name taken collects garbage and looks again. Two departures, both from [the probe of a dropped storage](../probes/part-3/what_frees_a_dropped_storage_output.md). The collection runs once in a host's life, so a mount configured wrongly does not pay at every call. It is not run while the holder has a session in hand or a statistics pass running, because a collection frees nothing then.
+- **M4**: taken in decision 17, "What the code does today", Cost and Tests: the rule covers `args` and `env` of `exec`, and the reason is corrected. The surrogate probe now runs `exec`, and `args` is served there as `env` is. `arguments` is named as an object that the storage judges. One test of the program runner changes by its words and is named.
+- **L1**: taken in Tests as written.
+- **L2**: taken in Tests and "Not checked" as written.
+- **L3**: taken in decision 14 as written, with a test. A dispose that was itself cancelled releases nothing, and the next close finishes both.
+- **L4**: taken in decision 7, Tests and Scope as written.
+- **L5**: taken in decision 15, the docs and "Earlier decisions this reverses" as written.
+- **L6**: taken in decision 8 as written.
 
 ## Verdict
 

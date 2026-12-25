@@ -1,4 +1,4 @@
-Captured at `0b0dbfda` on 2026-12-25 by `timeout 60 uv run python agents/2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/probes/part_1_what_the_documents_and_docstrings_lack.py`. The first count reads each object's own `__doc__`, so a method that repeats another's contract with no text of its own is counted.
+Captured at `0b0dbfda` on 2026-12-25 by `timeout 60 uv run python agents/2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/probes/part-1/part_1_what_the_documents_and_docstrings_lack.py`. The first count reads each object's own `__doc__`, so a method that repeats another's contract with no text of its own is counted.
 
 - exported classes, functions and own methods: 584; with no docstring of their own: 175
     - VirtualFileSystem: 36

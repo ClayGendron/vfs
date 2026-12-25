@@ -135,7 +135,22 @@ Test, in `tests/base/test_approved_exec.py`: `test_an_answer_for_a_script_is_not
 
 ## Disposition
 
-Awaits the answers.
+2026-12-25, after round 1. Two probes were added: [about](../probes/part-5/which_calls_a_resume_is_about.py) and [at work](../probes/part-5/a_first_run_still_at_work.py), the second on Postgres 16.
+
+- **H1**: taken at the head of decision 8, in decisions 5 and 6 and in Terms: `Run.call_id` marks the lone call, and `_admit` works out once whether a step is one the run is about and hands that on to the recall and the stop. A policy's calls, those inside `within` and those made beneath the lone call are admitted as outside a `Run`. The mark was run with the log on and off (EXECUTED, about). Three tests, one more than asked, for a re-ranker.
+- **H2**: taken in decisions 8, 10, 11 and 12, with two departures from the fix text. The part with no kept answer is answered as in doubt and not as a conflict that says it was not made, because by M1 the first run may still hold it open. And every second claim of a change that a policy stops now ends in doubt, because the time of the first claim is lost at any stop and not only where a batch is kept in part. The example of an append does not arise, since an append takes one file (READ, `src/vfs/params.py:328`); the fault holds for the other batches, and was run for a write over two mounts (EXECUTED, about). Choices 7 and 8 are new.
+- **H3**: taken in decision 8, step 3, and its test. The probe found more: with one mount's database away, the other mount's part was still shown to the policy and written. So one lookup that fails in passing holds back the whole lone call.
+- **M1**: taken in decision 11, decision 9's table, Left as it is and Not checked, with its test on Postgres (EXECUTED, at work). One departure: on a second claim one failure that may pass is enough to store nothing, though another part has another end.
+- **M2**: taken in decision 3's fourth row and the text beneath it, and in both tests. The fifth row is narrowed to an authority that names no person, or it would have answered the mixed one first. Decision 17 gives an empty page to a `user` who acts for somebody else, to agree with decision 3.
+- **M3**: taken in decision 8, "A step inside a stand-in has no place", in decision 15 and in `tests/base/test_approved_exec.py`.
+- **L1**: taken in decision 9 as `may_pass`, with a test (EXECUTED, about).
+- **L2**: taken in decision 9's table.
+- **L3**: taken in decision 6 as `looked` and `recalled`, and in decision 7. `recalled` holds the ids of the questions and not a yes or no, because step 10 of decision 8 asks about one question; `question` was added beside it.
+- **L4**: taken in decision 5, step 2, and in two tests.
+- **L5**: taken in decision 3's second row and its test.
+- **L6**: taken as step 13 of decision 8.
+- **L7**: taken in decision 9 and in the docs.
+- Beside the findings, a note of [part 4's review](part-4-spec-review.md) is taken in decisions 6, 8 and 14: the seen vids go to the step at the place the saved part names, which is not always the place the job waits at.
 
 ## Verdict
 
