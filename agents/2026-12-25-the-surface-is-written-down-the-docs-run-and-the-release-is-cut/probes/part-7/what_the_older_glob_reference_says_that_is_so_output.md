@@ -1,0 +1,26 @@
+Captured at `0b0dbfda` on 2026-12-25 by `timeout 120 uv run python agents/2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/probes/part-7/what_the_older_glob_reference_says_that_is_so.py`.
+
+- FALSE: `/v[^0-9]` on `/vX`: the page says True, glob answers False []
+- FALSE: `/v[^0-9]` on `/v3`: the page says False, glob answers True []
+- matches the page states: 42; that do not hold: 2
+- `a**b`: success=False vfs.invalid
+- `***`: success=False vfs.invalid
+- `**a`: success=False vfs.invalid
+- `a**`: success=False vfs.invalid
+- `/data/`: success=False vfs.invalid
+- `//x`: success=False vfs.invalid
+- `x//y`: success=False vfs.invalid
+- `/`: success=False vfs.invalid
+- ``: success=False vfs.invalid
+- `{a,b`: success=False vfs.invalid
+- `a}b`: success=False vfs.invalid
+- `x{}y`: success=False vfs.invalid
+- `{a,{b,c}}`: success=False vfs.invalid
+- `x/{a,}`: success=False vfs.invalid
+- 64 arms: success=True; 65 arms: success=False
+- `*.PY` with case_mode='insensitive': ['/a.py']
+- bare `**` holds the root itself: False
+- {'ext': ('py', '.TXT')}: ['/a.py', '/b.txt']
+- {'ext': ('',)}: ['/noext']
+- {'ext_not': ('.TXT',)}: ['/a.py', '/c.rs', '/noext']
+- {'ext_not': ('',)}: ['/a.py', '/b.txt', '/c.rs']

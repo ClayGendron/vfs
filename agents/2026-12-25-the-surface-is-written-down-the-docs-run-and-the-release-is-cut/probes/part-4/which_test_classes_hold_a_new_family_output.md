@@ -1,0 +1,30 @@
+# Which test classes hold a whole new family and not all ten writing methods
+
+- tests/base/test_gates.py:760 _CountedRestores(InMemoryStorage): SupportsTrash
+- tests/base/test_listing_cursor.py:43 Spied(InMemoryStorage): SupportsTree
+- tests/base/test_listing_cursor.py:592 _FailSecondTree(InMemoryStorage): SupportsTree
+- tests/base/test_listing_cursor.py:620 _WallCutTree(InMemoryStorage): SupportsTree
+- tests/base/test_listing_cursor.py:638 _StuckTree(InMemoryStorage): SupportsTree
+- tests/base/test_mount_listing.py:960 Answered(BindableStorage): SupportsTree
+- tests/base/test_mount_listing.py:1087 Unreachable(BindableStorage): SupportsTree
+- tests/base/test_mount_listing.py:1267 Held(BindableStorage): SupportsTree
+- tests/base/test_mount_listing.py:1548 Loop(BindableStorage): SupportsTree
+- tests/base/test_mount_listing.py:1721 TreeAnswers(BindableStorage): SupportsTree
+- tests/base/test_mounts.py:49 GhostStorage(BindableStorage): SupportsTree
+- tests/base/test_open_mounts.py:22 _GrantlessStorage(): SupportsTree
+- tests/base/test_policies.py:876 RevokedAfterProof(RecorderStorage): SupportsEdit
+- tests/base/test_salvage_read.py:27 _LegacyReadStorage(): SupportsTree
+- tests/base/test_tools.py:6272 _NoGrantRoot(): SupportsTree
+- tests/base/test_tools.py:6388 _StatOnlyRoot(): SupportsTree
+- tests/mcp/test_serve.py:71 _StubStorage(): SupportsTree
+- tests/mcp/test_serve.py:3533 _NoGrantRoot(): SupportsTree
+- tests/mcp_servers/test_directory.py:675 _DelegatingStorage(): SupportsTree
+- tests/storage/test_protocol.py:66 ReadOnly(): SupportsTree
+- tests/support/base_doubles.py:276 ReadFamilyStorage(): SupportsTree
+- tests/support/caller_files.py:48 Recorded(): SupportsFileWrite, SupportsCopy
+- tests/test_bin_words.py:94 _GrantsWithoutRungs(): SupportsTree
+- tests/test_call_log.py:112 _RaisingStorage(): SupportsTree
+- tests/test_call_log.py:140 _ExecCallingOtherFS(): SupportsTree
+- tests/test_call_log.py:169 _BadKindStorage(): SupportsTree
+- tests/test_call_log_text.py:172 _ExecDoubleStorage(): SupportsTree
+- tests/test_cli.py:36 _NoRebuildStorage(): SupportsTree

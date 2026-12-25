@@ -1,0 +1,21 @@
+# What a digest of the tables sees
+
+- mount, sqlite://: 71 statements, 13169 characters
+- mount, postgresql://: 74 statements, 13819 characters
+- mount, a native vector column, sqlite://: 71 statements, 13169 characters
+- mount, a native vector column, postgresql://: 75 statements, 13929 characters
+- kernel, sqlite://: 23 statements, 5087 characters
+- kernel, postgresql://: 23 statements, 5696 characters
+- Postgres statements that hold CREATE TYPE: 1
+- Postgres statements that hold SET STORAGE: 2
+- Postgres statements that hold USING hnsw: 1
+- Postgres statements that hold VECTOR(: 1
+- driver modules imported: []
+- the mount's digest at 0b0dbfda: 05e169209ecc6c84
+- the kernel's digest at 0b0dbfda: 129e741dce8342c3
+- without the native family it is: baa547e1592aedf4
+- twelve families, statements in the order create_all sends them: 12 digests
+- the same twelve, statements sorted: 1 digest
+- one column more moves it: True
+- one index more moves it: True
+- the same tables again give the same digest: True

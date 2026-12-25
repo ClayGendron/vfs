@@ -1,0 +1,22 @@
+Captured 2026-12-25 on `0b0dbfda` by `uv run python -u probes/part-3/what_a_factory_that_fails_at_import_says.py`.
+
+- acme_good: opened
+- acme_key: 1 line: "vfs: embedder module 'acme_key' raised KeyError when imported"
+- acme_syntax: 1 line: "vfs: embedder module 'acme_syntax' raised SyntaxError when imported"
+- acme_value: 1 line: "vfs: embedder module 'acme_value' raised ValueError when imported"
+- acme_two_lines: 1 line: "vfs: embedder module 'acme_two_lines' could not be imported"
+- acme_needs: 1 line: "vfs: embedder module 'acme_needs' could not be imported: the import of 'acme_not_installed' failed"
+- acme_name: 1 line: "vfs: embedder module 'acme_name' could not be imported: the import of 'json' failed"
+- acme_lazy: 1 line: "vfs: embedder module 'acme_lazy' raised KeyError when imported"
+- acme_none: 1 line: "vfs: module 'acme_none' has no callable 'make'"
+- acme_raises: 1 line: "vfs: embedder factory 'acme_raises.make' raised RuntimeError"
+- acme_extra: 1 line: "vfs: embedder factory 'acme_extra.make' could not import what it needs: the import of 'acme_not_installed' failed"
+- acme_async: 1 line: "vfs: embedder factory 'acme_async.make' returned coroutine: wrap it in LangChainEmbeddingProvider"
+- acme_bare: 1 line: "vfs: embedder factory 'acme_bare.make' returned object: wrap it in LangChainEmbeddingProvider"
+- acme_nowhere: 1 line: "vfs: embedder module 'acme_nowhere' was not found: install it or put its folder on PYTHONPATH"
+- acme_good.below: 1 line: "vfs: embedder module 'acme_good.below' was not found: install it or put its folder on PYTHONPATH"
+- the string 'langchain': 1 line: "vfs: invalid embedder factory '': expected 'langchain:<module>.<factory>'"
+- the string 'langchain:make': 1 line: "vfs: invalid embedder factory 'make': expected 'langchain:<module>.<factory>'"
+- the string 'langchain:a..b': 1 line: "vfs: invalid embedder factory 'a..b': expected 'langchain:<module>.<factory>'"
+- the string 'langchain:a.b-c': 1 line: "vfs: invalid embedder factory 'a.b-c': expected 'langchain:<module>.<factory>'"
+- the string 'langchain:class.make': 1 line: "vfs: embedder module 'class' was not found: install it or put its folder on PYTHONPATH"

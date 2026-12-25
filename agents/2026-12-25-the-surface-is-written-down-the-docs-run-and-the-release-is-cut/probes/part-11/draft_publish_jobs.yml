@@ -1,0 +1,120 @@
+# The jobs publish.yml gains between `sdist` and `publish`, and the steps `publish` ends with.
+# Every job opens with the three steps each job of that file has today: checkout, setup-uv with
+# enable-cache false, and the tag check on a release. They are written once here, under `postgres`.
+jobs:
+  postgres:
+    name: wheel on postgres ${{ matrix.version }}
+    needs: [wheels, sdist]
+    runs-on: ubuntu-24.04
+    # A backstop for a hang: the slowest leg from a checkout has taken 28 minutes.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { version: "15", service: postgres15, port: "15415" }
+          - { version: "16", service: postgres16, port: "15416" }
+          - { version: "17", service: postgres17, port: "15417" }
+          - { version: "18", service: postgres18, port: "15418" }
+          - { version: "19", service: postgres, port: "15419" }
+    env:
+      VFS_TEST_POSTGRES_URL: postgresql+asyncpg://vfs:vfs@localhost:${{ matrix.port }}/vfs
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v8.3.2
+        with:
+          python-version: "3.13"
+          enable-cache: false
+
+      - name: The tag names the project version
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: uv run --no-project python scripts/check_release_tag.py "$TAG"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-linux-x86_64
+          path: dist/
+
+      - name: Start Postgres ${{ matrix.version }}
+        run: docker compose -f docker/compose.test.yml up -d --wait --wait-timeout 300 ${{ matrix.service }}
+
+      - name: The storage tests, from the wheel
+        run: scripts/prove_wheel.sh dist/*.whl 3.13 -m postgres -n 0
+
+      - name: Upload the stacks of a hung test
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-hangs-wheel-postgres${{ matrix.version }}
+          path: test-hangs/
+          if-no-files-found: ignore
+
+  sqlite:
+    name: wheel on sqlite
+    needs: [wheels, sdist]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-linux-x86_64
+          path: dist/
+
+      - name: The storage tests, from the wheel, on the oldest Python
+        run: scripts/prove_wheel.sh dist/*.whl 3.11 tests/storage
+
+  platforms:
+    name: short set, ${{ matrix.platform.name }}
+    needs: [wheels, sdist]
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - { name: linux-aarch64, runner: ubuntu-24.04-arm }
+          - { name: macos-aarch64, runner: macos-15 }
+          - { name: macos-x86_64, runner: macos-15-intel }
+          - { name: windows-x64, runner: windows-latest }
+          - { name: sdist, runner: ubuntu-24.04 }
+    env:
+      PYTHONUTF8: "1"
+      UV_PYTHON_PREFERENCE: only-managed
+      # Only what the short set needs: some of the rest has no wheel for macOS on Intel.
+      PROVE_SHORT: "1"
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-${{ matrix.platform.name }}
+          path: dist/
+
+      - name: The shell module's target, which the source archive's build compiles for
+        if: matrix.platform.name == 'sdist'
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: The short set, from the file
+        shell: bash
+        run: scripts/prove_wheel.sh dist/* 3.13 tests/storage/test_short_set.py -n 0 --timeout-method=thread
+
+  publish:
+    needs: [wheels, sdist, postgres, sqlite, platforms]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: The files are the whole release
+        run: uv run --no-project python scripts/check_release_files.py dist
+
+      - name: Rehearse the upload
+        if: github.event_name != 'release'
+        run: uv publish --dry-run --trusted-publishing always
+
+      - name: Publish to PyPI
+        if: github.event_name == 'release'
+        run: uv publish --trusted-publishing always

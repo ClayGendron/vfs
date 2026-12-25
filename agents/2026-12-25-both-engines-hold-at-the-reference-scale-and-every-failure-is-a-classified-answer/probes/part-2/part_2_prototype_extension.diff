@@ -1,0 +1,448 @@
+--- src/vfs/mcp_servers/batch.py
++++ src/vfs/mcp_servers/batch.py
+@@ -177,7 +177,7 @@
+             opened = await servers.open(name, deadline)
+         if isinstance(opened, PoolRefusal):
+             for target, _seam in named[name]:
+-                refusals[target] = classified(opened.kind, target, detail=opened.detail)
++                refusals[target] = classified(opened.kind, target, detail=opened.detail, retryable=opened.retryable)
+     return refusals
+ 
+ 
+@@ -334,7 +334,7 @@
+                 return [], [classified(ErrorKind.timeout, leaf.face, detail="the resource read timed out")], []
+             fetched = await owner.read_resource(leaf.entry.uri, deadline)
+             if fetched.error_kind is not None:
+-                return [], [classified(fetched.error_kind, leaf.face, detail=fetched.detail)], []
++                return [], [classified(fetched.error_kind, leaf.face, detail=fetched.detail, retryable=fetched.retryable)], []
+             return [resource_body_row(leaf.face, fetched, columns=columns, byte_range=byte_range)], [], []
+         return [leaf_row(leaf, rung, op="read", columns=columns, byte_range=byte_range)], [], [(owner, snap)]
+     return [leaf_row(leaf, rung, op=op, columns=columns)], [], [(owner, snap)]
+--- src/vfs/mcp_servers/call.py
++++ src/vfs/mcp_servers/call.py
+@@ -203,7 +203,7 @@
+         open_deadline = effective_mcp_deadline(runtime.default_deadline_ms)
+         opened = await servers.open(parsed.server, open_deadline)
+         if isinstance(opened, PoolRefusal):
+-            return _streams_of(_fixed_refusal(opened.kind, full, exit_code=opened.exit_code, detail=opened.detail))
++            return _streams_of(_fixed_refusal(opened.kind, full, exit_code=opened.exit_code, detail=opened.detail, retryable=opened.retryable))
+         owner, snap = opened, opened.snapshot
+ 
+     if snap is None or parsed.deeper:
+@@ -296,7 +296,7 @@
+         active_call = current_call()
+         if active_call is None or active_call.kernel is not runtime.kernel:
+             return _streams_of(
+-                _fixed_refusal(ErrorKind.unavailable, leaf.face, exit_code=126, detail="the call was not sent")
++                _fixed_refusal(ErrorKind.unavailable, leaf.face, exit_code=126, detail="the call was not sent: no call of this file system is in progress", retryable=False)
+             )
+         call_id = active_call.call_id
+         session = current_session(runtime.kernel)
+@@ -307,7 +307,7 @@
+ 
+         call_deadline = open_deadline or effective_mcp_deadline(runtime.default_deadline_ms)
+         if isinstance(owner, CallerOwner) and (asked := await owner.ask(call_deadline)) is not None:
+-            return _streams_of(_fixed_refusal(asked.kind, leaf.face, exit_code=asked.exit_code, detail=asked.detail))
++            return _streams_of(_fixed_refusal(asked.kind, leaf.face, exit_code=asked.exit_code, detail=asked.detail, retryable=asked.retryable))
+         freshness = await owner.ensure_fresh_snapshot(call_deadline)
+         if freshness == "disconnected":
+             return _streams_of(
+@@ -353,7 +353,7 @@
+ 
+         # Call place is released and the call deadline has ended; render, save blocks, and settle.
+         if outcome.error_kind is not None:
+-            errors: list[ResultError] = [classified(outcome.error_kind, leaf.face, detail=outcome.detail)]
++            errors: list[ResultError] = [classified(outcome.error_kind, leaf.face, detail=outcome.detail, retryable=outcome.retryable)]
+             if outcome.settled:
+                 warn = await settle_claim(
+                     runtime.store,
+@@ -386,7 +386,7 @@
+                 if isinstance(failed_text, ReplyRefusal):
+                     return await _settle_reply_refusal(runtime.store, call_id, leaf.face, failed_text)
+                 stream_text = failed_text
+-                warnings.append(write_outcome.failures[0].model_copy(update={"severity": Severity.warning}))
++                warnings.append(write_outcome.failures[0].model_copy(update={"severity": Severity.warning, "retryable": False}))
+         else:
+             rendered = render_reply_stream(parsed_reply, saved_paths=None)
+             if isinstance(rendered, ReplyRefusal):
+@@ -409,12 +409,15 @@
+ # ---------------------------------------------------------------------------
+ 
+ 
++_STORE_REFUSALS = frozenset({ErrorKind.schema_mismatch, ErrorKind.deployment, ErrorKind.corrupt})
++
++
+ def _streams_of(run: Run) -> ExecStreams:
+     return ExecStreams(writes_from_run(run), run)
+ 
+ 
+-def _fixed_refusal(kind: ErrorKind, path: Path, *, exit_code: int, detail: str) -> Run:
+-    return Run(ops=("exec",), errors=[classified(kind, path, detail=detail)], stdout="", stderr="", exit_code=exit_code)
++def _fixed_refusal(kind: ErrorKind, path: Path, *, exit_code: int, detail: str, retryable: bool | None = None) -> Run:
++    return Run(ops=("exec",), errors=[classified(kind, path, detail=detail, retryable=retryable)], stdout="", stderr="", exit_code=exit_code)
+ 
+ 
+ async def _run_claim_commit(
+@@ -445,11 +448,11 @@
+     except ClaimConflictError as exc:
+         return CallOutcome.unsent(ErrorKind.conflict, 126, str(exc))
+     except KernelStoreUnavailable as exc:
+-        if exc.error.kind is ErrorKind.schema_mismatch:
+-            return CallOutcome.unsent(ErrorKind.schema_mismatch, 126, exc.error.message)
++        if exc.error.kind in _STORE_REFUSALS:
++            return CallOutcome.unsent(exc.error.kind, 126, exc.error.message)
+         if exc.error.kind is ErrorKind.in_doubt:
+             return CallOutcome.unsent(ErrorKind.unavailable, 126, "the call was not sent")
+-        return CallOutcome.unsent(ErrorKind.unavailable, 126, exc.error.message or "the call was not sent")
++        return CallOutcome.unsent(ErrorKind.unavailable, 126, exc.error.message or "the call was not sent", exc.error.retryable)
+     except TimeoutError:
+         return CallOutcome.unsent(ErrorKind.timeout, 124, "the call was not sent")
+     except asyncio.CancelledError:
+@@ -490,7 +493,7 @@
+     face: Path,
+     refusal: ReplyRefusal,
+ ) -> ExecStreams:
+-    errors: list[ResultError] = [classified(refusal.error_kind, face, detail=refusal.detail)]
++    errors: list[ResultError] = [classified(refusal.error_kind, face, detail=refusal.detail, retryable=refusal.retryable)]
+     warn = await settle_claim(store, call_id=call_id, exit_code=refusal.exit_code, error_kind=str(refusal.error_kind))
+     if warn is not None:
+         errors.append(warn)
+--- src/vfs/mcp_servers/directory.py
++++ src/vfs/mcp_servers/directory.py
+@@ -526,7 +526,7 @@
+         if owner is None and isinstance(servers, CallerServers) and servers.acts_as_caller(parsed.server):
+             opened = await open_for_read(servers, mount, parsed, path, who, default_deadline_ms)
+             if isinstance(opened, PoolRefusal):
+-                return refused(op, classified(opened.kind, path, detail=opened.detail), answer=answer)
++                return refused(op, classified(opened.kind, path, detail=opened.detail, retryable=opened.retryable), answer=answer)
+             owner = opened
+         snap = owner.snapshot if owner is not None else None
+ 
+@@ -1035,7 +1035,7 @@
+             deadline = effective_mcp_deadline(default_deadline_ms)
+             fetched = await owner.read_resource(leaf.entry.uri, deadline)
+             if fetched.error_kind is not None:
+-                return refused("read", classified(fetched.error_kind, leaf.face, detail=fetched.detail), answer=answer)
++                return refused("read", classified(fetched.error_kind, leaf.face, detail=fetched.detail, retryable=fetched.retryable), answer=answer)
+             row = resource_body_row(leaf.face, fetched, columns=columns, byte_range=byte_range)
+             return as_answer(Rows[EntryRow](ops=("read",), rows=(row,)), answer)
+         row = leaf_row(leaf, rung, op="read", columns=columns, byte_range=byte_range)
+--- src/vfs/mcp_servers/fanout.py
++++ src/vfs/mcp_servers/fanout.py
+@@ -848,5 +848,5 @@
+         else:
+             opened = await servers.open(server, deadline)
+         if isinstance(opened, PoolRefusal):
+-            refusals |= {root: classified(opened.kind, root, detail=opened.detail) for root in listed}
++            refusals |= {root: classified(opened.kind, root, detail=opened.detail, retryable=opened.retryable) for root in listed}
+     return [refusals[root] for root in roots if root in refusals], [root for root in roots if root not in refusals]
+--- src/vfs/mcp_servers/owner.py
++++ src/vfs/mcp_servers/owner.py
+@@ -121,11 +121,12 @@
+     claim_committed: bool = True
+     # Set where the server answered 401 to this call's own credential on a connection that acts as its caller.
+     credential_refused: bool = False
++    retryable: bool | None = None
+ 
+     @classmethod
+-    def unsent(cls, kind: ErrorKind, exit_code: int, detail: str) -> CallOutcome:
++    def unsent(cls, kind: ErrorKind, exit_code: int, detail: str, retryable: bool | None = None) -> CallOutcome:
+         """Build a refusal answered before the call claim was committed: nothing was sent and nothing is settled."""
+-        return cls(error_kind=kind, exit_code=exit_code, detail=detail, settled=False, claim_committed=False)
++        return cls(error_kind=kind, exit_code=exit_code, detail=detail, settled=False, claim_committed=False, retryable=retryable)
+ 
+ 
+ @runtime_checkable
+@@ -400,7 +401,7 @@
+         if self._stopped:
+             return ResourceReadResult(error_kind=ErrorKind.backend_unavailable, detail="the server is disconnected")
+         if self._forwards_inbound():
+-            return ResourceReadResult(error_kind=ErrorKind.unavailable, detail=INBOUND_TOKEN_DETAIL)
++            return ResourceReadResult(error_kind=ErrorKind.unavailable, detail=INBOUND_TOKEN_DETAIL, retryable=False)
+         if deadline.expired() or not await self._room_for(credential, deadline):
+             return ResourceReadResult(error_kind=ErrorKind.timeout, detail="the resource read timed out")
+         try:
+@@ -458,7 +459,7 @@
+         if self._stopped:
+             return CallOutcome.unsent(ErrorKind.backend_unavailable, 126, "the server is disconnected")
+         if self._forwards_inbound():
+-            return CallOutcome.unsent(ErrorKind.unavailable, 126, INBOUND_TOKEN_DETAIL)
++            return CallOutcome.unsent(ErrorKind.unavailable, 126, INBOUND_TOKEN_DETAIL, False)
+         if deadline.expired() or not await self._room_for(credential, deadline):
+             return CallOutcome.unsent(ErrorKind.timeout, 124, "the call timed out; the call was not sent")
+         try:
+@@ -530,7 +531,7 @@
+                     if cmd.entered
+                     else "the call timed out; the call was not sent"
+                 )
+-                return _committed_unsent(ErrorKind.timeout, 124, detail)
++                return _committed_unsent(ErrorKind.timeout, 124, detail, False if cmd.entered else None)
+             except asyncio.CancelledError:
+                 cmd.caller_cancelled = True
+                 cmd.cancel()
+@@ -938,7 +939,7 @@
+             result = decode_resource_reply(sdk, raw, self._resource_bytes)
+             # A refused body answers fixed words and nothing of the reply, so it is searched nowhere.
+             if result.error_kind is None and await self._echoes_in_read(raw, result):
+-                result = ResourceReadResult(error_kind=ErrorKind.backend_unavailable, detail=ECHO_READ_DETAIL)
++                result = ResourceReadResult(error_kind=ErrorKind.backend_unavailable, detail=ECHO_READ_DETAIL, retryable=False)
+         except asyncio.CancelledError:
+             if not cmd.reply.done():
+                 cmd.reply.set_result(
+@@ -955,7 +956,7 @@
+                 )
+                 self._end_refused(generation)
+             elif refused is not None:
+-                result = ResourceReadResult(error_kind=refused.error_kind, detail=refused.detail)
++                result = ResourceReadResult(error_kind=refused.error_kind, detail=refused.detail, retryable=refused.retryable)
+                 if refused.breaks_connection:
+                     self._request_break(generation)
+             elif isinstance(exc, sdk.InputRequiredRoundsExceededError):
+@@ -1036,6 +1037,7 @@
+                     exit_code=1,
+                     detail=IN_DOUBT_DETAIL if refused is None else refused.detail,
+                     settled=refused is not None,
++                    retryable=None if refused is None else refused.retryable,
+                     claim_committed=True,
+                 )
+             return
+@@ -1060,6 +1062,7 @@
+                 exit_code=classified_err.exit_code,
+                 detail=classified_err.detail,
+                 settled=classified_err.settled,
++                retryable=classified_err.retryable,
+                 claim_committed=True,
+             )
+         finally:
+@@ -1337,7 +1340,7 @@
+ def _withheld(detail: str) -> CallOutcome:
+     """A call's reply withheld for an echo: the tool ran, the server answered, and the claim is settled."""
+     return CallOutcome(
+-        error_kind=ErrorKind.backend_unavailable, exit_code=1, detail=detail, settled=True, claim_committed=True
++        error_kind=ErrorKind.backend_unavailable, exit_code=1, detail=detail, settled=True, claim_committed=True, retryable=False
+     )
+ 
+ 
+@@ -1350,9 +1353,9 @@
+     )
+ 
+ 
+-def _committed_unsent(kind: ErrorKind, exit_code: int, detail: str) -> CallOutcome:
++def _committed_unsent(kind: ErrorKind, exit_code: int, detail: str, retryable: bool | None = None) -> CallOutcome:
+     """Build a post-claim-commit refusal outcome whose request was not sent (or timed out)."""
+-    return CallOutcome(error_kind=kind, exit_code=exit_code, detail=detail, settled=False, claim_committed=True)
++    return CallOutcome(error_kind=kind, exit_code=exit_code, detail=detail, settled=False, claim_committed=True, retryable=retryable)
+ 
+ 
+ def _fail_disconnected_cmd(cmd: _ReadCmd | _CallCmd) -> None:
+--- src/vfs/mcp_servers/pool.py
++++ src/vfs/mcp_servers/pool.py
+@@ -84,6 +84,7 @@
+     kind: ErrorKind
+     exit_code: int
+     detail: str
++    retryable: bool | None = None
+ 
+ 
+ class Answered(NamedTuple):
+@@ -372,7 +373,7 @@
+             carrier = entry.owner.carrier if entry is not None and entry.owner is not None else None
+             if carrier is not None and carrier.last.same_as(answer.credential):
+                 self._end_without_closing(key)
+-            return PoolRefusal(ErrorKind.unavailable, 126, STORE_FAILED_DETAIL)
++            return PoolRefusal(ErrorKind.unavailable, 126, STORE_FAILED_DETAIL, False)
+         return answer
+ 
+     async def open(self, who: Authority, deadline: Deadline) -> tuple[_O, Answered] | PoolRefusal:
+--- src/vfs/mcp_servers/registry.py
++++ src/vfs/mcp_servers/registry.py
+@@ -374,7 +374,7 @@
+         """Ask the store, then fetch *uri* over the caller's connection carrying the answer."""
+         refusal = await self.ask(deadline)
+         if refusal is not None:
+-            return ResourceReadResult(error_kind=refusal.kind, detail=refusal.detail)
++            return ResourceReadResult(error_kind=refusal.kind, detail=refusal.detail, retryable=refusal.retryable)
+         answered, self._answered = self._answered, None
+         assert answered is not None
+         result = await self._owner.read_resource(uri, deadline, credential=answered.credential)
+@@ -394,7 +394,7 @@
+         """Send one call over the caller's connection carrying the credential :meth:`ask` was answered."""
+         refusal = await self.ask(deadline)
+         if refusal is not None:
+-            return CallOutcome.unsent(refusal.kind, refusal.exit_code, refusal.detail)
++            return CallOutcome.unsent(refusal.kind, refusal.exit_code, refusal.detail, refusal.retryable)
+         answered, self._answered = self._answered, None
+         assert answered is not None
+         outcome = await self._owner.call_tool(
+--- src/vfs/mcp_servers/reply.py
++++ src/vfs/mcp_servers/reply.py
+@@ -122,6 +122,7 @@
+     error_kind: ErrorKind
+     exit_code: int
+     detail: str
++    retryable: bool | None = None
+ 
+ 
+ @dataclass(frozen=True, slots=True)
+@@ -190,7 +191,7 @@
+                     allow_nan=False,
+                 )
+             except (TypeError, ValueError):
+-                return ReplyRefusal(error_kind=ErrorKind.backend_unavailable, exit_code=1, detail=_UNREADABLE_DETAIL)
++                return ReplyRefusal(error_kind=ErrorKind.backend_unavailable, exit_code=1, detail=_UNREADABLE_DETAIL, retryable=False)
+             cleaned = clean_peer_text(encoded_json, allow_breaks=True) + "\n"
+             text_bytes += len(cleaned.encode("utf-8"))
+             if text_bytes > output_limit:
+@@ -234,7 +235,7 @@
+             try:
+                 data = base64.b64decode(block.data_b64, validate=True)
+             except (binascii.Error, ValueError):
+-                return ReplyRefusal(error_kind=ErrorKind.backend_unavailable, exit_code=1, detail=_UNREADABLE_DETAIL)
++                return ReplyRefusal(error_kind=ErrorKind.backend_unavailable, exit_code=1, detail=_UNREADABLE_DETAIL, retryable=False)
+             decoded_bytes += len(data)
+             if text_bytes + decoded_bytes > output_limit:
+                 return _over_output_limit(output_limit)
+@@ -243,7 +244,7 @@
+             blocks.append(pending)
+             continue
+ 
+-        return ReplyRefusal(error_kind=ErrorKind.backend_unavailable, exit_code=1, detail=_UNREADABLE_DETAIL)
++        return ReplyRefusal(error_kind=ErrorKind.backend_unavailable, exit_code=1, detail=_UNREADABLE_DETAIL, retryable=False)
+ 
+     return ParsedToolReply(
+         items=tuple(items),
+--- src/vfs/mcp_servers/snapshot.py
++++ src/vfs/mcp_servers/snapshot.py
+@@ -190,6 +190,7 @@
+     detail: str | None = None
+     # Set where the server answered 401 to this read's own credential on a connection that acts as its caller.
+     credential_refused: bool = False
++    retryable: bool | None = None
+ 
+ 
+ @dataclass(frozen=True, slots=True)
+--- src/vfs/mcp_servers/transport.py
++++ src/vfs/mcp_servers/transport.py
+@@ -179,6 +179,7 @@
+     detail: str
+     settled: bool
+     breaks_connection: bool
++    retryable: bool = False
+ 
+ 
+ @dataclass(slots=True)
+@@ -850,6 +851,7 @@
+                 detail=REFUSED_REQUEST_DETAIL,
+                 settled=True,
+                 breaks_connection=obs.is_session_expired(),
++                retryable=obs.is_session_expired() or status == 429,
+             )
+         if status != 200 or obs.content_type not in ("application/json", "text/event-stream"):
+             return CallErrorClassification(
+--- src/vfs/programs/caller_files.py
++++ src/vfs/programs/caller_files.py
+@@ -1023,7 +1023,7 @@
+                     return fetched
+                 window, first = fetched, False
+                 if len(whole) < body.size and not window.holds(len(whole)):
+-                    return FailedWrite(Errno.EIO, classified(ErrorKind.unavailable, Path(body.path), retryable=False))
++                    return FailedWrite(Errno.EIO, classified(ErrorKind.unavailable, Path(body.path), detail="the storage answered a window without the bytes asked for", retryable=False))
+             whole += window.body[len(whole) - window.start :]
+         if self._over(body.size + tail):
+             return self._too_much(body)
+--- src/vfs/programs/words.py
++++ src/vfs/programs/words.py
+@@ -297,7 +297,7 @@
+         return answer.error
+     assert isinstance(answer.kind, ErrorKind)
+     detail = answer.line.removeprefix(f"{name}: ").rstrip("\n")
+-    return classified(answer.kind, face, detail=detail, data=answer.data)
++    return classified(answer.kind, face, detail=detail, data=answer.data, retryable=False if ended.end is End.deadline else None)
+ 
+ 
+ def _faulted(ended: RunEnd, door: Door, face: Path, name: str) -> ResultError | None:
+--- src/vfs/results/render.py
++++ src/vfs/results/render.py
+@@ -959,7 +959,7 @@
+         if takes_parents:
+             return f"Create {error.path} first (mkdir {error.path}), or pass parents=True."
+     if error.retry_class is not contract.retry_class:
+-        return 'Do not send this call again unchanged; act on what the message says.'
++        return 'The same call sent again would answer the same, or repeat a change; act on what the message says, or report it.'
+     return contract.hint
+ 
+ 
+--- src/vfs/shell/budgets.py
++++ src/vfs/shell/budgets.py
+@@ -236,7 +236,7 @@
+     return f"{shell_name}: the line stopped at its {budget} budget{size}\n"
+ 
+ 
+-def ended_fact(ended: Mapping[str, Any] | None) -> ResultError:
++def ended_fact(ended: Mapping[str, Any] | None, *, started: bool = True) -> ResultError:
+     """The fact for a line a budget, a cancel, a timeout, or a fault ended."""
+     if not isinstance(ended, Mapping):
+         return classified(ErrorKind.internal, detail="")
+@@ -251,7 +251,7 @@
+         data: dict[str, object] = {"budget": budget} if limit is None else {"budget": budget, "limit": limit}
+         return classified(ErrorKind.budget_exhausted, detail=sentence, data=data)
+     if kind == "cancelled":
+-        return classified(ErrorKind.cancelled)
++        return classified(ErrorKind.cancelled, retryable=False if started else None)
+     if kind == "timeout":
+-        return classified(ErrorKind.timeout, detail="the line's deadline passed")
++        return classified(ErrorKind.timeout, detail="the line's deadline passed", retryable=False if started else None)
+     return classified(ErrorKind.internal, detail=str(ended.get("message", "")))
+--- src/vfs/shell/host.py
++++ src/vfs/shell/host.py
+@@ -683,7 +683,7 @@
+ 
+ def _timed_out() -> Run:
+     """The answer of a line its deadline stopped before the machine was made."""
+-    return Run(ops=LINE_OPS, errors=[ended_fact({"kind": "timeout"})], exit_code=DEADLINE_STATUS)
++    return Run(ops=LINE_OPS, errors=[ended_fact({"kind": "timeout"}, started=False)], exit_code=DEADLINE_STATUS)
+ 
+ 
+ def _finalize_terminal_capture(
+--- src/vfs/storage/dispatch.py
++++ src/vfs/storage/dispatch.py
+@@ -2,7 +2,7 @@
+ 
+ from __future__ import annotations
+ 
+-from vfs.ops import WRITE_GATED_OPS
++from vfs.ops import EXEC_OPS, WRITE_GATED_OPS
+ from typing import TYPE_CHECKING, Any, assert_never
+ 
+ from vfs.paths import ROOT
+@@ -143,7 +143,7 @@
+             case _:
+                 assert_never(op)
+     except TransportError as exc:
+-        return classified(ErrorKind.backend_unavailable, ROOT, retryable=op not in WRITE_GATED_OPS, detail=f"the transport failed: {exc}")
++        return classified(ErrorKind.backend_unavailable, ROOT, retryable=op not in WRITE_GATED_OPS | EXEC_OPS, detail=f"the transport failed: {exc}")
+ 
+ 
+ def _backend_unsupported(op: Op) -> ResultError:
+--- src/vfs/tool_edges.py
++++ src/vfs/tool_edges.py
+@@ -303,7 +303,7 @@
+             else await servers.open(server, deadline)
+         )
+         if isinstance(opened, PoolRefusal):
+-            refusals |= {end.face: classified(opened.kind, end.face, detail=opened.detail) for end in named[server]}
++            refusals |= {end.face: classified(opened.kind, end.face, detail=opened.detail, retryable=opened.retryable) for end in named[server]}
+     return refusals
+ 
+ 
+--- src/vfs/tool_input.py
++++ src/vfs/tool_input.py
+@@ -311,7 +311,7 @@
+         detail = f"{tool_name}: deadline passed before the tool got a place; it did not start"
+     else:
+         detail = f"{tool_name}: deadline passed; the tool may still be running"
+-    return run_of(refused("exec", classified(ErrorKind.timeout, face, detail=detail)))
++    return run_of(refused("exec", classified(ErrorKind.timeout, face, detail=detail, retryable=isinstance(cause, ToolNotStartedError))))
+ 
+ 
+ def unsent_timeout_run(face: Path) -> Run:

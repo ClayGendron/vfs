@@ -1,0 +1,79 @@
+Captured at `0b0dbfda` on 2026-12-25 by `timeout 500 uv run python agents/2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/probes/part-7/what_each_cell_shows_in_a_notebook.py`. The pages under `planned-api/` are left out. `load-a-folder-of-files.md` is given a folder `vfs` of three files that is a git repository; `results.md` a file system with `/docs`; `authority.md` a key; `programs.md` a file system and a caller.
+
+- documentation/how-to/interrupt-a-job-and-ask-a-person.md
+    - Step 1: Write a Policy: RAISED ImportError: cannot import name 'require_approval' from 'vfs' (/home/user/vfs/src/vfs/__init__.py)
+    - Step 2: Create the File System: RAISED NameError: name 'contracts_need_a_person' is not defined
+    - Step 3: Make a Call That Is Interrupted: RAISED TypeError: Principal.__init__() got an unexpected keyword argument 'name'
+    - Step 3: Make a Call That Is Interrupted: RAISED NameError: name 'result' is not defined
+    - Step 4: Look at the Interrupt: RAISED NameError: name 'result' is not defined
+    - Step 4: Look at the Interrupt: RAISED NameError: name 'waiting' is not defined
+    - Step 4: Look at the Interrupt: RAISED NameError: name 'waiting' is not defined
+    - Step 5: Resume the Job With the Answer: RAISED NameError: name 'ada_is' is not defined
+    - Step 6: Deny a Change: RAISED ImportError: cannot import name 'Approval' from 'vfs' (/home/user/vfs/src/vfs/__init__.py)
+    - Cancel a Job: RAISED ImportError: cannot import name 'Cancel' from 'vfs' (/home/user/vfs/src/vfs/__init__.py)
+    - Interrupt With Any Answer: RAISED ImportError: cannot import name 'interrupt' from 'vfs' (/home/user/vfs/src/vfs/__init__.py)
+    - Interrupt With Any Answer: RAISED NameError: name 'scout' is not defined
+    - Step 7: Interrupt a Shell Line: RAISED NameError: name 'fs' is not defined
+    - Step 7: Interrupt a Shell Line: RAISED NameError: name 'fs' is not defined
+    - Step 7: Interrupt a Shell Line: RAISED NameError: name 'scout' is not defined
+    - Step 8: Write a Tool That Asks a Question: RAISED ImportError: cannot import name 'Choice' from 'vfs' (/home/user/vfs/src/vfs/__init__.py)
+    - Step 8: Write a Tool That Asks a Question: RAISED NameError: name 'fs' is not defined
+    - Step 8: Write a Tool That Asks a Question: RAISED NameError: name 'fs' is not defined
+    - Step 9: Have a Person Approve a Tool: RAISED NameError: name 'tool' is not defined
+    - Combine Policies: RAISED ImportError: cannot import name 'policies' from 'vfs' (/home/user/vfs/src/vfs/__init__.py)
+    - Combine Policies: RAISED NameError: name 'fs' is not defined
+    - Find Jobs That Are Waiting: RAISED NameError: name 'fs' is not defined
+    - Use It Inside a LangGraph Application: RAISED ModuleNotFoundError: No module named 'langgraph'
+    - Why Policies and Tools Are Async: RAISED NameError: name 'tool' is not defined
+- documentation/how-to/keep-a-session-for-each-conversation.md
+    - The Shell Carries On: printed '[output truncated: 76286 characters removed, 13257 rows rema', last line nothing; page states '[output truncated: 76286 characters removed, 13257 rows rema'
+    - Step 7: Resume a Job Through Its Session: RAISED AttributeError: 'Session' object has no attribute 'jobs'
+- documentation/how-to/load-a-folder-of-files.md
+    - Step 2: Choose What to Load: printed '', last line a value of type int; page states '2032'
+    - Step 3: Read the Files into Entries: printed '', last line a value of type tuple; page states '(2032, 0)'
+    - Step 4: Write the Entries in One Call: printed '', last line a value of type Rows[Change] (its str() is 'write success: 3 files (3 created)'); page states 'write success: 2032 files (2032 created)'
+    - Step 6: Work with the Loaded Files: printed '', last line a value of type Rows[EntryRow] (its str() is '/vfs/.github/\n/vfs/README.md\n/vfs/src/'); page states '/vfs/.claude/\n/vfs/.github/\n/vfs/AGENTS.md\n/vfs/CLAUDE.md\n/v'
+    - Step 6: Work with the Loaded Files: printed '', last line a value of type Rows[EntryRow] (its str() is '/vfs/.github/workflows/test.yml'); page states '/vfs/.github/workflows/deploy-docs.yml\n/vfs/.github/workflow'
+    - Step 6: Work with the Loaded Files: printed '', last line a value of type Rows[GrepHit] (its str() is '/vfs/src/vfs/sync.py:1:class VirtualFileSystem:'); page states '/vfs/src/vfs/sync.py:82:class VirtualFileSystem:'
+- documentation/how-to/rewind-a-conversation-and-put-its-files-back.md
+    - Step 2: See What a Rewind Would Do: IPython prints list otherwise than repr does
+- documentation/maintainers/kernel-store.md
+    - The two transactions: RAISED NameError: name 'store' is not defined
+    - Written behind: RAISED NameError: name 'store' is not defined
+- documentation/reference/programs.md
+    - Python and a Stored Database: RAISED NameError: name 'sqlite3' is not defined
+- documentation/reference/python-api/results.md
+    - The Text of an Answer: printed '', last line nothing; page states '/docs/file-00.md\n/docs/file-01.md\n/docs/file-02.md\n/docs/fil'
+- documentation/tutorials/build-your-first-file-system.md
+    - Step 2: Write a File: printed '', last line a value of type Rows[Change] (its str() is the stated text); page states 'write success: 1 file\n\n created /hello_world.py'
+    - Step 3: List the Files: printed '', last line a value of type Rows[EntryRow] (its str() is '/bin/\n/dev/\n/hello_world.py\n/mcp/\n/trash/'); page states '/hello_world.py'
+    - Step 4: Read the File: printed '', last line a value of type Rows[EntryRow] (its str() is the stated text); page states 'print("Hello, world!")'
+- documentation/tutorials/control-who-can-access-files.md
+    - Step 1: Create a File System with Two Folders: printed '', last line a value of type Rows[Change] (its str() is the stated text); page states 'write success: 1 file\n\n created /finance/salaries.md'
+    - Step 2: Close the File System: printed '', last line a value of type Grants (its str() is '| path_prefix | principal_id | level | granted_by | granted_at |\n| ----------- | ------------ | ----- | ---------- | -------------------------------- |\n| / | * | none | system | 2026'); page states '| path_prefix | principal_id | level | granted_by | granted_'
+    - Step 2: Close the File System: printed '', last line a value of type Rows[EntryRow] (its str() is the stated text); page states "ERROR /handbook/welcome.md: Unauthenticated — This mount's p"
+    - Step 3: Create Two People: printed '', last line a value of type Rows[EntryRow] (its str() is the stated text); page states 'ERROR /handbook: Not found (target /handbook/welcome.md) — C'
+    - Step 4: Grant Access: printed '', last line a value of type Grants (its str() is '| path_prefix | principal_id | level | granted_by | granted_at |\n| ----------- | ------------ | ----- | ---------- | -------------------------------- |\n| /handbook | grace | read | system | 2026'); page states '| path_prefix | principal_id | level | granted_by | granted_'
+    - Step 5: See What Each Person Sees: printed '', last line a value of type Rows[EntryRow] (its str() is '/dev/\n/finance/\n/handbook/\n/home/\n/mcp/\n/tmp/\n/trash/'); page states '/finance/\n/handbook/'
+    - Step 5: See What Each Person Sees: printed '', last line a value of type Rows[EntryRow] (its str() is '/dev/\n/handbook/\n/home/\n/mcp/\n/tmp/\n/trash/'); page states '/handbook/'
+    - Step 5: See What Each Person Sees: printed '', last line a value of type Rows[EntryRow] (its str() is the stated text); page states 'Salaries are reviewed every March.'
+    - Step 5: See What Each Person Sees: printed '', last line a value of type Rows[EntryRow] (its str() is the stated text); page states 'ERROR /finance: Not found (target /finance/salaries.md) — Ch'
+    - Step 6: Tell Reading from Writing: printed '', last line a value of type Rows[Change] (its str() is the stated text); page states 'write errors:\n ERROR /handbook/welcome.md: Permission denie'
+    - Step 6: Tell Reading from Writing: printed '', last line a value of type Rows[Change] (its str() is the stated text); page states 'write success: 1 file\n\n updated /handbook/welcome.md'
+- documentation/tutorials/give-an-ai-agent-the-file-system.md
+    - Step 2: Define the Tool: RAISED ModuleNotFoundError: No module named 'anthropic'
+    - Step 3: Ask a Question: RAISED ModuleNotFoundError: No module named 'anthropic'
+- documentation/tutorials/keep-your-files-in-a-database.md
+    - Step 2: Write a File: printed '', last line a value of type Rows[Change] (its str() is the stated text); page states 'write success: 1 file\n\n created /hello_world.py'
+    - Step 4: Close and Reopen the File System: printed '', last line a value of type Rows[EntryRow] (its str() is the stated text); page states 'print("Hello, world!")'
+- documentation/tutorials/use-the-cli.md
+    - Step 2: Run a Command: printed '', last line a value of type Run (its str() is 'bin\ndev\nmcp\npolicies\nrunbooks\ntrash\n'); page states 'policies\nrunbooks'
+    - Step 2: Run a Command: printed '', last line a value of type Run (its str() is the stated text); page states 'mfa.md\npasswords.md'
+    - Step 3: Read a File: printed '', last line a value of type Run (its str() is the stated text); page states 'All logins require MFA.\nReport a lost device within 24 hours'
+    - Step 4: Search Across Files: printed '', last line a value of type Run (its str() is the stated text); page states '/policies/mfa.md:1:All logins require MFA.\n/policies/passwor'
+    - Step 5: Join Commands with a Pipe: printed '', last line a value of type Run (its str() is the stated text); page states '/policies/mfa.md:1:All logins require MFA.\n/policies/passwor'
+    - Step 5: Join Commands with a Pipe: printed '', last line a value of type Run (its str() is the stated text); page states '3'
+    - Step 6: Write a File: printed '', last line a value of type Run (its str() is the stated text); page states 'mfa.md\npasswords.md\nscreens.md'
+    - Step 7: See the API Behind a Command: printed '', last line a value of type Rows[GrepHit] (its str() is the stated text); page states '/policies/mfa.md:1:All logins require MFA.\n/policies/passwor'
+- cells that end in an answer and state its text: 28, on 5 pages: {'documentation/how-to/load-a-folder-of-files.md': 4, 'documentation/tutorials/build-your-first-file-system.md': 3, 'documentation/tutorials/control-who-can-access-files.md': 11, 'documentation/tutorials/keep-your-files-in-a-database.md': 2, 'documentation/tutorials/use-the-cli.md': 8}
+- cells run: 220; compared: 80; text with words before it: 8; values IPython prints otherwise: 1

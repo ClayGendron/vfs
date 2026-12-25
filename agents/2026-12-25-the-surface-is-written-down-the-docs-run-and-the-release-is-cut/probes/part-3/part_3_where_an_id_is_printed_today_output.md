@@ -1,0 +1,77 @@
+# Output of `part_3_where_an_id_is_printed_today.py`, run on 2026-12-25 at `0b0dbfda`
+
+## Places that hold an id
+
+- write [done]: none
+- edit [done]: none
+- stat [done]: none
+- ls [done]: none
+- read [done]: none
+- versions [done]:
+    - `.rows[].actor = 'svc-77'`
+    - `.rows[].subjects[] = 'u-4821'`
+    - `str(): | /p/a.txt | v2 | 2026-12-25T03:27:59Z | svc-77 | +1 -1 | 3B |`
+    - `str(): | /p/a.txt | v1 | 2026-12-25T03:27:59Z | svc-77 | +1 -0 | 3B |`
+- grant to another [done]:
+    - `.grants[].principal_id = 'u-9000'`
+    - `str(): | /p          | u-9000       | read  | system     | 2026-12-25 03:27:59.760591+00:00 |`
+- grants [done]:
+    - `.grants[].principal_id = 'u-9000'`
+    - `str(): | /p          | u-9000       | read       | system     | 2026-12-25 03:27:59.760591 |`
+- revoke of no grant, own id [vfs.not_found]:
+    - `.errors[].data.principal_id = 'u-4821'`
+    - `.errors[].message = 'Not found: no grant held by u-4821'`
+    - `str(): WARNING /p: Not found: no grant held by u-4821 — Check the path with ls or glob, or create the entry first. (retry: never)`
+- revoke of no grant, own id, for a helper [vfs.not_found]:
+    - `.errors[].data.principal_id = 'u-4821'`
+    - `.errors[].message = 'Not found: no grant held by u-4821'`
+    - `str(): WARNING /p: Not found: no grant held by u-4821 — Check the path with ls or glob, or create the entry first. (retry: never)`
+- revoke of a refused id [vfs.invalid]: none
+- add_member [done]:
+    - `.members[].principal_id = 'u-4821'`
+    - `str(): | group:eng | u-4821       |`
+- add_member, a cycle [vfs.budget_exhausted.authority]: none
+- add_member by a person [vfs.permission_denied]: none
+- remove_member of no member [vfs.not_found]:
+    - `.errors[].data.principal_id = 'u-9000'`
+    - `.errors[].message = 'Not found: u-9000 is not a direct member of group:eng'`
+    - `str(): WARNING mount /: Not found: u-9000 is not a direct member of group:eng — Check the path with ls or glob, or create the entry first. (retry: never)`
+- read refused [vfs.not_found]: none
+- write refused [vfs.not_found]: none
+- write to a home of another [vfs.not_found]: none
+- $ whoami [exit 0]:
+    - `stdout: svc-77`
+- $ ls -l /p [exit 0]: none
+- $ versions /p/a.txt [exit 0]:
+    - `stdout: v2	2026-12-25T03:27:59Z	svc-77	+1 -1	3B`
+    - `stdout: v1	2026-12-25T03:27:59Z	svc-77	+1 -0	3B`
+- $ grants /p [exit 0]:
+    - `stdout: /p	u-9000	read`
+- $ revoke /p u-4821 [exit 0]: none
+- $ cat /shut/b.txt [exit 1]: none
+- $ env [exit 0]:
+    - `stdout: HOME=/home/u-4821`
+- remove_member of an audience that leaves a twin:
+    - `WriteConflictError: Already exists: u-4821 has the same members and also holds t-1`
+- fs.sessions, as text:
+    - `SessionPage(rows=(SessionInfo(owner_id='u-4821', id='t-1', actor='u-4821', members=('u-4821',), created_at=datetime.datetime(2026, 12, 25, 3, 28, 31, 372298, tzinfo=datetime.timezone.utc), last_used_at=datetime.datetime(2026, 12, 25, 3, 28, 31, 372298, tzinfo=datetime.timezone.utc), expires_at=datetime.datetime(2027, 12, 25, 3, 28, 31, 372298, tzinfo=datetime.timezone.utc), parent=None), SessionInfo(owner_id='audience:1', id='t-1', actor='svc-77', members=('u-4821', 'u-9000'), created_at=datetime.datetime(2026, 12, 25, 3, 28, 31, 624429, tzinfo=datetime.timezone.utc), last_used_at=datetime.datetime(2026, 12, 25, 3, 28, 31, 624429, tzinfo=datetime.timezone.utc), expires_at=datetime.datetime(2027, 12, 25, 3, 28, 31, 624429, tzinfo=datetime.timezone.utc), parent=None)), next_after=None)`
+- repr(Principal):
+    - `Principal(sub='u-4821', kind='user', scopes=frozenset())`
+
+## Reads of `.sub` in `src/vfs`, by file
+
+- src/vfs/authority.py: 12
+- src/vfs/call_log.py: 1
+- src/vfs/credentials.py: 1
+- src/vfs/kernel_store/forks.py: 1
+- src/vfs/kernel_store/sessions.py: 2
+- src/vfs/mcp/serve.py: 2
+- src/vfs/mcp_servers/call.py: 1
+- src/vfs/mcp_servers/pool.py: 2
+- src/vfs/models/version.py: 1
+- src/vfs/shell/host.py: 1
+- src/vfs/storage/backends/database/rights.py: 2
+- src/vfs/storage/backends/database/rights_history.py: 1
+- src/vfs/storage/backends/database/versions.py: 1
+- src/vfs/storage/request_keys.py: 1
+- in all: 29

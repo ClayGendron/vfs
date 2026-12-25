@@ -1,0 +1,553 @@
+--- src/vfs/base.py
++++ src/vfs/base.py
+@@ -412,7 +412,7 @@
+ _FOLDER_RUNS: Final = 2
+ 
+ # The kinds that say a storage could not be reached, which stop the ending of folders.
+-_STORAGE_AWAY: Final = frozenset({ErrorKind.unavailable, ErrorKind.backend_unavailable, ErrorKind.in_doubt})
++_STORAGE_AWAY: Final = frozenset({ErrorKind.deployment, ErrorKind.corrupt, ErrorKind.database_busy, ErrorKind.unavailable, ErrorKind.backend_unavailable, ErrorKind.in_doubt})
+ 
+ _REMOVED_WHILE_MAKING: Final = "the session was removed while its folder was being made; call fs.session again"
+ _FORK_FOLDER_NOT_MADE: Final = "the fork is stored and its folder could not be made; open it with fs.session"
+@@ -1436,7 +1436,7 @@
+                 return handle
+             if await self._standing_life(opened.ref, op="fork") != opened.life:
+                 raise not_found(SESSION_NOT_STORED, op="fork")
+-        raise session_error(classified(ErrorKind.unavailable, detail=_FORK_FOLDER_NOT_MADE), op="fork")
++        raise session_error(classified(ErrorKind.unavailable, retryable=False, detail=_FORK_FOLDER_NOT_MADE), op="fork")
+ 
+     async def _turns(self, ref: SessionRef, *, after: str | None, limit: int | None) -> TurnPage:
+         """One page of the turns of *ref*'s session; the one implementation of a handle's page."""
+@@ -3824,7 +3824,7 @@
+         first = Path(paths[cuts[0].stream])
+         # The not-saved hint may be wider than the path, so the cut is worked out again with it.
+         cuts = reply_cut(run, budget=REPLY_CHARACTERS, hints={s: stream_hint(s, op=op, refusal=kind) for s in STREAMS})
+-        refusal = classified(kind, first, detail=_NOT_SAVED_DETAIL, severity=Severity.warning)
++        refusal = classified(kind, first, retryable=False, detail=_NOT_SAVED_DETAIL, severity=Severity.warning)
+         return with_cut(run, cuts, saved=(), refusal=refusal)
+ 
+     def shell_deadline_ms(self) -> int:
+@@ -6429,7 +6429,7 @@
+         beneath = self._mounts_beneath(full) if subtree else []
+         if at_mount or beneath:
+             detail = "a mount point, or contains one; unmount first"
+-            return classified(ErrorKind.busy, full if named is None else named, detail=detail)
++            return classified(ErrorKind.busy, full if named is None else named, retryable=False, detail=detail)
+         return None
+ 
+     # -------------------------------------------------------------------
+--- src/vfs/cursor.py
++++ src/vfs/cursor.py
+@@ -215,7 +215,7 @@
+             next_key = step.next_after
+             if next_key is not None and _order_key(next_key) <= _order_key(jump):
+                 detail = "storage listing cursor did not advance"
+-                return refused(self.op, classified(ErrorKind.backend_unavailable, ROOT, detail=detail))
++                return refused(self.op, classified(ErrorKind.backend_unavailable, ROOT, retryable=False, detail=detail))
+             key = next_key
+             cover = None if key is None else covering(key, mount)
+         return answer.model_copy(update={"rows": tuple(kept), "errors": errors, "next_after": key})
+--- src/vfs/kernel_store/sessions.py
++++ src/vfs/kernel_store/sessions.py
+@@ -551,7 +551,7 @@
+             await store.commit(lambda t: audiences_ended(store, t, audience_keys))
+     except KernelStoreUnavailable as failure:
+         # The close is committed: the session is gone, and the pass finishes what this call could not.
+-        error = classified(ErrorKind.unavailable, detail=f"{stage}: {failure}")
++        error = classified(ErrorKind.unavailable, retryable=False, detail=f"{stage}: {failure}")
+         raise session_error(error, op="remove_session") from failure
+     return True
+ 
+@@ -800,10 +800,10 @@
+         try:
+             not_ended = await ending([what])
+         except VFSError as failure:
+-            error = classified(ErrorKind.unavailable, detail=f"{detail}: {failure}")
++            error = classified(ErrorKind.unavailable, retryable=False, detail=f"{detail}: {failure}")
+             raise session_error(error, op="remove_session") from failure
+         if not_ended:
+-            raise session_error(classified(ErrorKind.unavailable, detail=detail), op="remove_session")
++            raise session_error(classified(ErrorKind.unavailable, retryable=False, detail=detail), op="remove_session")
+ 
+ 
+ async def _run_endings(
+--- src/vfs/kernel_store/store.py
++++ src/vfs/kernel_store/store.py
+@@ -392,7 +392,7 @@
+             await self._transact(fn, writer=True, to_its_end=True)
+         except KernelStoreUnavailable as failure:
+             detail = f"the change is committed, and the kernel's record of it was not written: {failure.error.message}"
+-            return classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail)
++            return classified(ErrorKind.unavailable, retryable=False, severity=Severity.warning, detail=detail)
+         return None
+ 
+     # -------------------------------------------------------------------
+@@ -763,7 +763,7 @@
+ 
+     def _enter(self) -> None:
+         if self._closing:
+-            raise KernelStoreUnavailable(classified(ErrorKind.backend_unavailable, detail=_CLOSED))
++            raise KernelStoreUnavailable(classified(ErrorKind.backend_unavailable, retryable=False, detail=_CLOSED))
+         self._in_flight += 1
+ 
+     def _leave(self) -> None:
+@@ -836,7 +836,7 @@
+         is the engine core the try runs on, the store's own when none is given.
+         """
+         if self._closing and (not at_close or self._cut_short):
+-            raise KernelStoreUnavailable(classified(ErrorKind.backend_unavailable, detail=_CLOSED))
++            raise KernelStoreUnavailable(classified(ErrorKind.backend_unavailable, retryable=False, detail=_CLOSED))
+         engine = (core or self._engine_core()).engine.sync_engine
+         began_on = engine.pool
+         try:
+@@ -1070,7 +1070,7 @@
+                 f"role that may, and grant this role SELECT, INSERT, UPDATE and DELETE on these tables: {names}"
+             )
+             return classified(
+-                ErrorKind.unavailable, detail=detail, data=engine_error_data(self._engine_core().profile, exc)
++                ErrorKind.deployment, detail=detail, data=engine_error_data(self._engine_core().profile, exc)
+             )
+         return self._engine_core().classify_failure(exc, context=_CONTEXT)
+ 
+--- src/vfs/models/rows.py
++++ src/vfs/models/rows.py
+@@ -53,6 +53,7 @@
+ from __future__ import annotations
+ 
+ import functools
++from datetime import UTC, datetime
+ from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, NamedTuple
+ from uuid import UUID
+ 
+@@ -247,9 +248,30 @@
+     return LargeBinary()
+ 
+ 
+-def _timestamp() -> DateTime:
+-    """A zone-aware instant that keeps sub-second precision on both engines."""
+-    return DateTime(timezone=True)
++def as_utc(instant):
++    if instant.tzinfo is None:
++        return instant.replace(tzinfo=UTC)
++    try:
++        return instant.astimezone(UTC)
++    except OverflowError:
++        return datetime.min.replace(tzinfo=UTC)
++
++
++class UTCDateTime(TypeDecorator[datetime]):
++    """An instant bound and answered as UTC with its zone on every engine."""
++
++    impl = DateTime(timezone=True)
++    cache_ok = True
++
++    def process_bind_param(self, value, dialect):
++        return None if value is None else as_utc(value)
++
++    def process_result_value(self, value, dialect):
++        return None if value is None else as_utc(value)
++
++
++def _timestamp() -> UTCDateTime:
++    return UTCDateTime()
+ 
+ 
+ def _on_side(*, trashed: bool) -> dict[str, Any]:
+--- src/vfs/mounts.py
++++ src/vfs/mounts.py
+@@ -770,7 +770,7 @@
+ 
+ def closed_error() -> ResultError:
+     """The ``backend_unavailable`` error of a verb called after ``close()``."""
+-    return classified(ErrorKind.backend_unavailable, detail="the filesystem is closed")
++    return classified(ErrorKind.backend_unavailable, retryable=False, detail="the filesystem is closed")
+ 
+ 
+ def invalid_path_error(resolved: ResolvedPath, raw: str) -> ResultError:
+--- src/vfs/pairs.py
++++ src/vfs/pairs.py
+@@ -669,7 +669,7 @@
+             return None, errors
+         body: str | bytes | None = row.data if was_bytes else row.content
+         if body is None:
+-            errors.append(classified(ErrorKind.unavailable, src_full, detail="source returned no body during copy"))
++            errors.append(classified(ErrorKind.unavailable, src_full, retryable=False, detail="source returned no body during copy"))
+             return None, errors
+         bodies[src_full] = _Body(body, row.mime_type)
+     return bodies, errors
+--- src/vfs/programs/caller_files.py
++++ src/vfs/programs/caller_files.py
+@@ -120,6 +120,9 @@
+         ErrorKind.schema_mismatch: Errno.EIO,
+         ErrorKind.integrity: Errno.EIO,
+         ErrorKind.program_unavailable: Errno.EIO,
++        ErrorKind.deployment: Errno.EIO,
++        ErrorKind.corrupt: Errno.EIO,
++        ErrorKind.database_busy: Errno.EIO,
+         ErrorKind.internal: Errno.EIO,
+         ErrorKind.replayed: Errno.EIO,
+         ErrorKind.exists: Errno.EEXIST,
+@@ -1020,7 +1023,7 @@
+                     return fetched
+                 window, first = fetched, False
+                 if len(whole) < body.size and not window.holds(len(whole)):
+-                    return FailedWrite(Errno.EIO, classified(ErrorKind.unavailable, Path(body.path)))
++                    return FailedWrite(Errno.EIO, classified(ErrorKind.unavailable, Path(body.path), retryable=False))
+             whole += window.body[len(whole) - window.start :]
+         if self._over(body.size + tail):
+             return self._too_much(body)
+--- src/vfs/result_errors.py
++++ src/vfs/result_errors.py
+@@ -159,6 +159,9 @@
+     integrity = "vfs.unavailable.integrity"  # EIO: a stored body fails its recorded hash; overwrite it, do not retry
+     program_unavailable = "vfs.unavailable.program"  # EIO: a program's files are not on this host; do not retry
+     in_doubt = "vfs.unavailable.in_doubt"  # EIO: the commit did not answer; the change may or may not have landed
++    deployment = "vfs.unavailable.deployment"
++    corrupt = "vfs.unavailable.corrupt"
++    database_busy = "vfs.unavailable.busy"
+     timeout = "vfs.timeout"  # ETIMEDOUT: the deadline passed before the work finished
+     cancelled = "vfs.cancelled"  # ECANCELED / EINTR: the work was cancelled or interrupted
+     internal = "vfs.internal"  # JSON-RPC INTERNAL_ERROR: vfs itself broke; report it
+@@ -393,6 +396,9 @@
+         "Read the affected entries (stat, read) to see which before sending the call again.",
+         "None — source carries the mount",
+     ),
++    ErrorKind.deployment: KindContract("Deployment cannot serve", RetryClass.never, "The deployment must change before this call can succeed; tell the person who runs it.", "None"),
++    ErrorKind.corrupt: KindContract("Store damaged", RetryClass.never, "The store's own records are damaged; tell the person who runs it to repair or re-provision it.", "None"),
++    ErrorKind.database_busy: KindContract("Database busy", RetryClass.transient, "Another writer held the database; send the same call again shortly.", "None"),
+     ErrorKind.timeout: KindContract(
+         "Timed out",
+         RetryClass.transient,
+@@ -528,7 +534,10 @@
+     def retry_class(self) -> RetryClass | None:
+         """Contract-table retry class via :func:`kind_family`; unknown kind → ``None``."""
+         family = kind_family(self.kind)
+-        return KIND_CONTRACTS[family].retry_class if family is not None else None
++        if family is None:
++            return None
++        stated = KIND_CONTRACTS[family].retry_class
++        return RetryClass.never if stated is RetryClass.transient and not self.retryable else stated
+ 
+     def with_mount(self, mount: str) -> ResultError:
+         """Frozen copy re-rooted under *mount* — the outbound rebase, and
+@@ -640,7 +649,7 @@
+     target: Path | None = None,
+     detail: str | None = None,
+     severity: Severity = Severity.error,
+-    retryable: bool = False,
++    retryable: bool | None = None,
+     data: Mapping[str, Any] | None = None,
+     source: Path | None = None,
+ ) -> ResultError:
+@@ -666,6 +675,11 @@
+     if detail is None and kind in _DETAIL_REQUIRED:
+         msg = f"{kind} needs a detail: its cause is never the kind alone"
+         raise ValueError(msg)
++    transient = KIND_CONTRACTS[kind].retry_class is RetryClass.transient
++    if retryable is None:
++        retryable = transient
++    elif retryable and KIND_CONTRACTS[kind].retry_class is RetryClass.never:
++        raise ValueError(f"{kind} is never retryable")
+     phrase = KIND_CONTRACTS[kind].phrase
+     message = phrase if detail is None else f"{phrase}: {detail}"
+     fields = dict(data) if data else {}
+--- src/vfs/results/render.py
++++ src/vfs/results/render.py
+@@ -918,7 +918,7 @@
+     if family is not None:
+         contract = KIND_CONTRACTS[family]
+         hint = _error_hint(error, family, contract, ops=ops)
+-        line += f" — {hint} (retry: {contract.retry_class})"
++        line += f" — {hint} (retry: {error.retry_class})"
+     rollup = (error.data or {}).get("vfs.rollup")
+     if isinstance(rollup, dict) and "count" in rollup:
+         line += f" [+{rollup['count']} more rolled up]"
+@@ -958,6 +958,8 @@
+             return f"Restore {trash_path} first."
+         if takes_parents:
+             return f"Create {error.path} first (mkdir {error.path}), or pass parents=True."
++    if error.retry_class is not contract.retry_class:
++        return 'Do not send this call again unchanged; act on what the message says.'
+     return contract.hint
+ 
+ 
+--- src/vfs/storage/backends/database/core.py
++++ src/vfs/storage/backends/database/core.py
+@@ -252,7 +252,7 @@
+         where the driver reports one (``failures.py``).
+         """
+         if isinstance(exc, StorageClosed):
+-            return classified(ErrorKind.backend_unavailable, detail=str(exc))
++            return classified(ErrorKind.backend_unavailable, retryable=False, detail=str(exc))
+         if isinstance(exc, CommitInDoubt):
+             detail = f"{context} failed at its commit: {exc.context}"
+             return classified(ErrorKind.in_doubt, retryable=False, detail=detail)
+--- src/vfs/storage/backends/database/embed.py
++++ src/vfs/storage/backends/database/embed.py
+@@ -662,7 +662,7 @@
+     provider = host.embedder
+     if provider is None:
+         note = classified(
+-            ErrorKind.unavailable,
++            ErrorKind.unavailable, retryable=False,
+             severity=Severity.info,
+             detail="no embedding provider is configured; the lexical leg alone answered",
+             data={"leg": "vector", "reason": "no_provider"},
+--- src/vfs/storage/backends/database/engine.py
++++ src/vfs/storage/backends/database/engine.py
+@@ -428,7 +428,7 @@
+                 f"{driver_origin(exc)}; the write is committed and the next write detects again"
+             )
+             data = engine_error_data(self.profile, exc)
+-            advisory = classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail, data=data)
++            advisory = classified(ErrorKind.unavailable, retryable=False, severity=Severity.warning, detail=detail, data=data)
+             self._advisories.append(advisory)
+             return advisory
+         return frozenset(due)
+@@ -595,7 +595,7 @@
+             f"this {self._profile.name} server is version {_dotted(running)}, older than {_dotted(oldest)}, "
+             "the oldest vfs supports; the oldest supported version follows the PostgreSQL project's support window"
+         )
+-        return classified(ErrorKind.unavailable, detail=detail)
++        return classified(ErrorKind.deployment, detail=detail)
+ 
+     async def _install_vector_function(self, install: str) -> None:
+         """Run the profile's install statement once, under a savepoint so a rival's earlier install is benign."""
+@@ -634,7 +634,7 @@
+                     raise
+                 raw = None
+         if raw is None:
+-            return classified(ErrorKind.unavailable, detail=function.missing)
++            return classified(ErrorKind.deployment, detail=function.missing)
+         self.vector_version = _version_tuple(str(raw))
+         return None
+ 
+@@ -656,7 +656,7 @@
+             f"the database stores text as {found}; vfs stores text as UTF-8 and checks each body it reads "
+             "against the hash of those bytes, so it cannot serve this database; provision the mount in a new one"
+         )
+-        return classified(ErrorKind.schema_mismatch, detail=detail, data={"found": found, "expected": UTF8})
++        return classified(ErrorKind.deployment, detail=detail, data={"found": found, "expected": UTF8})
+ 
+     async def _verify_or_provision(self) -> ResultError | None:
+         """Verify the mount or provision it, with the schema step between two passes where it is due.
+@@ -727,7 +727,7 @@
+                 # The unique violation was NOT the designed meta race: rows
+                 # conflict with provisioning yet no schema-version row exists.
+                 outcome: ResultError | None = classified(
+-                    ErrorKind.unavailable,
++                    ErrorKind.corrupt,
+                     detail=(
+                         "the database is inconsistently provisioned: existing rows conflict with "
+                         "first touch but no schema-version row is present; repair or re-provision the mount"
+@@ -989,7 +989,7 @@
+             )
+             data = engine_error_data(self.profile, exc)
+             self._advisories.append(
+-                classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail, data=data)
++                classified(ErrorKind.unavailable, retryable=False, severity=Severity.warning, detail=detail, data=data)
+             )
+ 
+     def _adopt(self, row: Any) -> ResultError | None:
+--- src/vfs/storage/backends/database/indexing.py
++++ src/vfs/storage/backends/database/indexing.py
+@@ -327,7 +327,7 @@
+             files = "file was" if self.unparsed == 1 else "files were"
+             detail = f"{self.unparsed} {files} split as plain text without references: {self.reason}"
+             data = {"leg": "grammar", "unparsed": self.unparsed, "reason": self.reason}
+-            return [classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail, data=data)]
++            return [classified(ErrorKind.unavailable, retryable=False, severity=Severity.warning, detail=detail, data=data)]
+         failed = self.faults.total()
+         if not failed:
+             return []
+--- src/vfs/storage/backends/database/integrity.py
++++ src/vfs/storage/backends/database/integrity.py
+@@ -240,6 +240,7 @@
+                     classified(
+                         ErrorKind.unavailable,
+                         Path._brand(target),
++                        retryable=False,
+                         severity=Severity.warning,
+                         detail=_UNDECODABLE_RENDERING,
+                     )
+--- src/vfs/storage/backends/database/point_reads.py
++++ src/vfs/storage/backends/database/point_reads.py
+@@ -355,7 +355,7 @@
+                     detail = "the stored text is not UTF-8" if source else "the stored rendering is not UTF-8"
+                     severity = Severity.error if source else Severity.warning
+                     errors.append(
+-                        classified(ErrorKind.unavailable, Path._brand(target), severity=severity, detail=detail)
++                        classified(ErrorKind.unavailable, Path._brand(target), retryable=False, severity=severity, detail=detail)
+                     )
+                     if source:
+                         continue
+--- src/vfs/storage/backends/database/retention.py
++++ src/vfs/storage/backends/database/retention.py
+@@ -103,7 +103,7 @@
+ 
+ def meta_row_missing() -> ResultError:
+     """The refusal of a call that found no ``vfs_meta`` row: not retryable, since no retry brings the row back."""
+-    return classified(ErrorKind.unavailable, retryable=False, detail=META_ROW_MISSING)
++    return classified(ErrorKind.corrupt, detail=META_ROW_MISSING)
+ 
+ 
+ async def reclaim_orphans(
+--- src/vfs/storage/backends/database/schemas.py
++++ src/vfs/storage/backends/database/schemas.py
+@@ -164,13 +164,13 @@
+     if is_insufficient_privilege(exc):
+         where = f" on the schema {schema}" if schema is not None else ""
+         detail = f"this database role lacks a privilege first touch needs{where}"
+-        return classified(ErrorKind.unavailable, detail=detail, data=_data(_named(schema), exc, profile))
++        return classified(ErrorKind.deployment, detail=detail, data=_data(_named(schema), exc, profile))
+     if is_missing_schema(exc):
+         if schema is not None:
+             detail = f"the schema {schema} does not exist; create it, or name one that exists"
+         else:
+             detail = "no schema on this role's search path exists; create one, or name one with schema="
+-        return classified(ErrorKind.unavailable, detail=detail, data=_data(_named(schema), exc, profile))
++        return classified(ErrorKind.deployment, detail=detail, data=_data(_named(schema), exc, profile))
+     return None
+ 
+ 
+@@ -183,7 +183,7 @@
+     where = f"the schema {schema}" if schema is not None else "its schema"
+     detail = f"this database role may not create tables in {where}; grant it CREATE on that schema"
+     own = {**_named(schema), "privilege": _CREATE}
+-    return classified(ErrorKind.unavailable, detail=detail, data=_data(own, exc, profile))
++    return classified(ErrorKind.deployment, detail=detail, data=_data(own, exc, profile))
+ 
+ 
+ # ---------------------------------------------------------------------------
+@@ -201,7 +201,7 @@
+         "create it once with a role that may, or grant this role CREATE on the database"
+     )
+     own = {"schema": schema, "privilege": _CREATE}
+-    return classified(ErrorKind.unavailable, detail=detail, data=_data(own, exc, profile))
++    return classified(ErrorKind.deployment, detail=detail, data=_data(own, exc, profile))
+ 
+ 
+ def _named(schema: str | None) -> dict[str, str]:
+--- src/vfs/storage/backends/database/signals.py
++++ src/vfs/storage/backends/database/signals.py
+@@ -230,7 +230,7 @@
+         explain[signal.name] = {"applied": False, "reason": reason}
+         records.append(
+             classified(
+-                ErrorKind.unavailable,
++                ErrorKind.unavailable, retryable=False,
+                 severity=Severity.warning,
+                 detail=f"signal {signal.name!r} not applied: {reason}",
+                 data={"leg": "signal", "signal": signal.name, "reason": reason},
+--- src/vfs/storage/backends/database/writes.py
++++ src/vfs/storage/backends/database/writes.py
+@@ -44,7 +44,6 @@
+ 
+ from sqlalchemy import (
+     Boolean,
+-    DateTime,
+     Integer,
+     bindparam,
+     column,
+@@ -69,6 +68,7 @@
+     measure_body,
+ )
+ from vfs.models.fresh import FreshText
++from vfs.models.rows import UTCDateTime
+ from vfs.models.rows import ULIDKey, vid_at
+ from vfs.offload import offloaded_per_call
+ from vfs.results import ErrorKind, ResultError, Rows, classified, refused, stale_vid, wrong_kind
+@@ -1031,7 +1031,7 @@
+     the steady case, not an edge: a timestamp, an integer and a flag each
+     take the cast, and a text target never needs one.
+     """
+-    return sql_cast(cell, target.type) if isinstance(target.type, (Integer, DateTime, Boolean, ULIDKey)) else cell
++    return sql_cast(cell, target.type) if isinstance(target.type, (Integer, UTCDateTime, Boolean, ULIDKey)) else cell
+ 
+ 
+ async def _guarded_by_aggregate(
+--- src/vfs/storage/dispatch.py
++++ src/vfs/storage/dispatch.py
+@@ -2,6 +2,7 @@
+ 
+ from __future__ import annotations
+ 
++from vfs.ops import WRITE_GATED_OPS
+ from typing import TYPE_CHECKING, Any, assert_never
+ 
+ from vfs.paths import ROOT
+@@ -142,7 +143,7 @@
+             case _:
+                 assert_never(op)
+     except TransportError as exc:
+-        return classified(ErrorKind.backend_unavailable, ROOT, detail=f"the transport failed: {exc}")
++        return classified(ErrorKind.backend_unavailable, ROOT, retryable=op not in WRITE_GATED_OPS, detail=f"the transport failed: {exc}")
+ 
+ 
+ def _backend_unsupported(op: Op) -> ResultError:
+--- src/vfs/sync.py
++++ src/vfs/sync.py
+@@ -1083,7 +1083,7 @@
+     ) -> A:
+         """The verb hop: refuse as an empty *answer*, the verb's own, else run the coroutine on the loop and wait."""
+         if self._closed:
+-            return refused(op, classified(ErrorKind.backend_unavailable, detail=CLOSED_DETAIL), answer=answer)
++            return refused(op, classified(ErrorKind.backend_unavailable, retryable=False, detail=CLOSED_DETAIL), answer=answer)
+         if threading.get_ident() == self._thread.ident:
+             return refused(op, classified(ErrorKind.invalid, detail=LOOP_THREAD_DETAIL), answer=answer)
+         self._warn_if_blocking_a_foreign_loop(op)
+@@ -1092,7 +1092,7 @@
+     def _line(self, call: Callable[..., Coroutine[Any, Any, Run]], *args: Any, **kwargs: Any) -> Run:
+         """The shell's hop: refuse as a classified line, as a verb refuses, else run it on the loop and wait."""
+         if self._closed:
+-            return refused_line(classified(ErrorKind.backend_unavailable, detail=CLOSED_DETAIL))
++            return refused_line(classified(ErrorKind.backend_unavailable, retryable=False, detail=CLOSED_DETAIL))
+         if threading.get_ident() == self._thread.ident:
+             return refused_line(classified(ErrorKind.invalid, detail=LOOP_THREAD_DETAIL))
+         self._warn_if_blocking_a_foreign_loop("cli")
+@@ -1101,7 +1101,7 @@
+     def _run(self, call: Callable[..., Coroutine[Any, Any, Run]], *args: Any, **kwargs: Any) -> Run:
+         """The hop of ``exec``: this face's refusal lifted to the status of its kind, else the call on the loop."""
+         if self._closed:
+-            fact = classified(ErrorKind.backend_unavailable, detail=CLOSED_DETAIL)
++            fact = classified(ErrorKind.backend_unavailable, retryable=False, detail=CLOSED_DETAIL)
+         elif threading.get_ident() == self._thread.ident:
+             fact = classified(ErrorKind.invalid, detail=LOOP_THREAD_DETAIL)
+         else:
+--- src/vfs/tool_context.py
++++ src/vfs/tool_context.py
+@@ -2153,7 +2153,7 @@
+ 
+ def _refusal_answer(op: str, answer_type: type[A], kind: ErrorKind, detail: str) -> A:
+     """Build a properly typed refusal answer for *op* with *kind* and *detail*."""
+-    raw = refused(op, classified(kind, detail=detail), answer=answer_type)
++    raw = refused(op, classified(kind, retryable=False, detail=detail), answer=answer_type)
+     if answer_type is Run:
+         return as_answer(run_of(raw), answer_type)
+     return raw
+--- src/vfs/tool_input.py
++++ src/vfs/tool_input.py
+@@ -706,7 +706,7 @@
+         if errors:
+             errors[0] = errors[0].model_copy(update={"severity": Severity.error})
+         else:
+-            errors = [classified(ErrorKind.unavailable, face, detail="file read failed")]
++            errors = [classified(ErrorKind.unavailable, face, retryable=False, detail="file read failed")]
+     first_msg = next(err.message for err in errors if err.is_fatal)
+     return Run(
+         ops=("exec",),
+--- src/vfs/views.py
++++ src/vfs/views.py
+@@ -151,10 +151,10 @@
+         return [classified(ErrorKind.backend_unavailable, ROOT, detail=f"the transport failed: {exc}")]
+     if not answered.success or answered.rungs is None:
+         rebased = answered.with_mount(mount_path)
+-        return list(rebased.errors) or [classified(ErrorKind.unavailable, ROOT, detail="rungs_at failed")]
++        return list(rebased.errors) or [classified(ErrorKind.unavailable, ROOT, retryable=False, detail="rungs_at failed")]
+     rungs = answered.rungs
+     if any(rungs.get(path) not in LEVEL_RANK for path in seam_paths):
+-        return [classified(ErrorKind.unavailable, ROOT, detail=_INCOMPLETE_RUNGS)]
++        return [classified(ErrorKind.unavailable, ROOT, retryable=False, detail=_INCOMPLETE_RUNGS)]
+     return rungs
+ 
+ 

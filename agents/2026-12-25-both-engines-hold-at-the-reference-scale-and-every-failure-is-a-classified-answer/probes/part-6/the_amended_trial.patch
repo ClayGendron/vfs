@@ -1,0 +1,1037 @@
+diff -ruN a/src/vfs/base.py b/src/vfs/base.py
+--- a/src/vfs/base.py
++++ b/src/vfs/base.py
+@@ -85,6 +85,7 @@
+     words_held,
+ )
+ from vfs.cursor import Cursor
++from vfs.gathering import PathFilters, gather_settled
+ from vfs.deadline import (
+     WALL_TIME_BUDGET,
+     Deadline,
+@@ -129,7 +130,7 @@
+ from vfs.kernel_store.stamps import STAMP_TRIMS, STAMPS, StampMeter
+ from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_for_root
+ from vfs.kernel_store.turns import SESSION_NOT_STORED, keep_line_state, line_state, start_turn, turns_page
+-from vfs.listing import SCOPED_REFINE_GUIDANCE, MountListing, PathFilters, gather_settled, skip_record
++from vfs.listing import MOUNTED_ROOTS_AT_ONCE, SCOPED_REFINE_GUIDANCE, MountListing, skip_record
+ from vfs.manual_search import HeadSearch, ManualVectors, QueryVector, ServerBudget
+ from vfs.mcp_servers import (
+     MCP_HEAD,
+@@ -2278,8 +2279,8 @@
+         listed = await self._route_single(
+             "ls", Rows[EntryRow], path, paths, call=call, cursor=cursor, columns=columns, authority=authority
+         )
+-        listed = shown_rights(listed, columns, self._listing)
+-        return listed if cursor is None else cursor.page(listed)
++        listed = listed if cursor is None else await cursor.served(listed)
++        return shown_rights(listed, columns, self._listing)
+ 
+     async def tree(
+         self,
+@@ -2333,7 +2334,7 @@
+             columns=columns,
+             authority=authority,
+         )
+-        return listed if cursor is None else cursor.page(listed)
++        return listed if cursor is None else await cursor.served(listed)
+ 
+     # -------------------------------------------------------------------
+     # public methods — mutations
+@@ -3292,7 +3293,7 @@
+             "glob", Rows[EntryRow], build, call=call, paths=paths, patterns=(*arms, *globs_not)
+         )
+         # The caller's limit is applied again after the merge, so it is not multiplied by the number of mounts.
+-        return self._cap_rows(found, max_count) if cursor is None else cursor.page(found)
++        return self._cap_rows(found, max_count) if cursor is None else await cursor.served(found)
+ 
+     async def grep(
+         self,
+@@ -4907,7 +4908,10 @@
+             if (problem := cursor.refusal(terminal.mount.path, terminal.rel)) is not None:
+                 return refused(op, classified(ErrorKind.invalid, detail=problem), answer=answer)
+             listing = self._listing
+-            ask = cursor.asking(self._call_storage, covering=listing.covering_local)
++            heading = partial(
++                listing.headed, self._call_storage, columns=kwargs.get("columns"), authority=authority
++            )
++            ask = cursor.asking(self._call_storage, covering=listing.covering_local, heading=heading)
+         slot = _PlanSlot(terminal.mount, {"path": terminal.rel, **kwargs})
+         admitted = await self._admit(op, answer, call, plan=(slot,))
+         if admitted.answer is not None:
+@@ -4927,6 +4931,8 @@
+             )
+         if terminal.mount.path == ROOT and _is_shadowed_root_trash(full):
+             return refused(op, classified(ErrorKind.not_found, full), answer=answer)
++        if cursor is not None:
++            kwargs["bare"] = True
+         return await self._dispatch_read(
+             terminal.mount, op, answer, listing, ask, path=terminal.rel, authority=authority, **kwargs
+         )
+@@ -4974,6 +4980,7 @@
+         if not groups and not required:
+             return answer(ops=(op,))
+ 
++        turns: dict[str, Any] = {"turns": asyncio.Semaphore(MOUNTED_ROOTS_AT_ONCE)} if op == "ls" else {}
+         # All gates run before any dispatch, so a batch touching a bad
+         # entry is rejected whole per the facts visible in this table.
+         extra_caps: tuple[Op, ...] = ("mkdir",) if op == "restore" and kwargs.get("parents") else ()
+@@ -5008,11 +5015,11 @@
+             call,
+             plan=plan,
+             narrow=partial(_narrow_batch_call, call, "paths", paths, item_mounts, sites=sites, verb=op),
+-            dispatch=lambda slot: self._dispatch_grouped_slot(slot, op, answer, authority=authority),
++            dispatch=lambda slot: self._dispatch_grouped_slot(slot, op, answer, authority=authority, **turns),
+         )
+ 
+     async def _dispatch_grouped_slot(
+-        self, slot: _PlanSlot, op: Op, answer: type[A], *, authority: Authority | None
++        self, slot: _PlanSlot, op: Op, answer: type[A], *, authority: Authority | None, **turns: Any
+     ) -> A:
+         """Dispatch one grouped batch slot, splitting router-served view and shadowed root-trash paths off storage."""
+         batch: Sequence[Path] = slot.arguments["paths"]
+@@ -5040,7 +5047,7 @@
+             if stored_paths:
+                 stored_args = {**slot.arguments, "paths": stored_paths}
+                 coros.append(
+-                    self._dispatch_read(slot.mount, op, answer, self._listing, authority=authority, **stored_args)
++                    self._dispatch_read(slot.mount, op, answer, self._listing, authority=authority, **stored_args, **turns)
+                 )
+             if view_paths:
+                 coros.append(
+@@ -5073,7 +5080,7 @@
+                     refused(op, *(classified(ErrorKind.not_found, full) for full in shadow_trash), answer=answer)
+                 )
+             return parts[0] if len(parts) == 1 else answer.merge(parts, op=op)
+-        return await self._dispatch_read(slot.mount, op, answer, self._listing, authority=authority, **slot.arguments)
++        return await self._dispatch_read(slot.mount, op, answer, self._listing, authority=authority, **slot.arguments, **turns)
+ 
+     async def _route_grant(
+         self,
+@@ -5218,12 +5225,18 @@
+             view_result = results.pop() if view_coro is not None else None
+             named = results[: len(named_coros)]
+             branch_results = list(zip((path for path, _ in branches), results[len(named_coros) :], strict=True))
+-            named = named if settle is None else await settle(named, branch_results)
++            asked, answered = named, branch_results
++            if settle is not None:
++                named, branch_results = await settle(named, branch_results)
+             if view_result is not None:
+                 named = [*named, view_result]
+             pinned = frozenset(plan.scoped) | frozenset(head for head in _SEARCH_HEADS if head not in plan.above)
+             merged = self._merge_fanout(named, branch_results, pinned, op, answer, above=frozenset(plan.above))
+-            return self._with_skips(merged if rank is None else await rank(branch_results, merged), skips)
++            merged = self._with_skips(merged if rank is None else await rank(branch_results, merged), skips)
++            regions = listing.regions_denied([*asked, *(answer for _key, answer in answered)])
++            told = listing.told_by((p for r in roots if (p := resolve_path(r).path) is not None), answered)
++            shown = listing.disclosed(merged.errors, regions, told) if regions else list(merged.errors)
++            return merged if len(shown) == len(merged.errors) else merged.model_copy(update={"errors": shown})
+         finally:
+             self._exit_hop(grant.token)
+ 
+@@ -5421,11 +5434,15 @@
+             trash_scope = trash_scope_plan(raw_trash)
+         if not self._mounts:
+             return None  # a close() landed during the hop: no table read, no dispatch
++        heading = partial(listing.headed, self._call_storage, columns=columns, authority=authority)
+         ask = (
+-            self._call_storage if cursor is None else cursor.asking(self._call_storage, covering=listing.covering_local)
+-        )
+-        probes, unverifiable = listing.root_probes(self._call_storage, roots, gates, kind, columns, authority)
+-        points = listing.matched(roots, filters, kind, listing.home_rows(ROOT, authority, None))
++            self._call_storage
++            if cursor is None
++            else cursor.asking(self._call_storage, covering=listing.covering_local, heading=heading)
++        )
++        probed = tuple(root for root in roots if root not in listing.mounts)
++        probes, unverifiable = listing.root_probes(self._call_storage, probed, gates, kind, columns, authority)
++        points = listing.matched(roots, filters, kind, listing.home_rows(ROOT, authority, None), gates)
+         branches = [
+             (
+                 key,
+@@ -5450,7 +5467,9 @@
+             if live or key in scope.scopes
+         ]
+         skips = scope_skips(plan.skips, merge_scope_skips(live_scope, trash_scope), unverifiable)
+-        settle = partial(listing.shown, self._call_storage, roots, columns, max_count, authority)
++        settle = partial(
++            listing.shown, self._call_storage, roots, columns, max_count, authority, bare=cursor is not None
++        )
+         return _Dispatches[Rows[EntryRow]]([*probes, points], branches, skips, settle, views=view_coro)
+ 
+     async def _plan_grep_side(
+@@ -6291,7 +6310,13 @@
+             if found is None:
+                 return row._replace(exists=False)
+             return row._replace(exists=True, kind=found.kind)
+-        return await self._listing.located(self._call_storage, terminal.mount, terminal.rel, row, authority)
++        grant = self._enter_hop(op="stat")
++        if grant.refusal is not None:
++            return row._replace(note=grant.refusal.message)
++        try:
++            return await self._listing.located(self._call_storage, terminal.mount, terminal.rel, row, authority)
++        finally:
++            self._exit_hop(grant.token)
+ 
+     def _locate_terminal(self, path: str) -> ResolvedTerminal:
+         """Check a caller's path and return where it lands.
+@@ -6445,7 +6470,13 @@
+         and the rows that a deeper :term:`mount` hides are dropped. A verb calls a storage here or
+         through :meth:`_dispatch_read`, and only ``locate`` and the check of a mount point call it directly.
+         """
+-        return await self._listing.called(self._call_storage, mount, op, answer, authority=authority, **kwargs)
++        grant = self._enter_hop(op=op)
++        if grant.refusal is not None:
++            return refused(op, grant.refusal, answer=answer)
++        try:
++            return await self._listing.called(self._call_storage, mount, op, answer, authority=authority, **kwargs)
++        finally:
++            self._exit_hop(grant.token)
+ 
+     async def _dispatch_read(
+         self,
+@@ -6469,15 +6500,17 @@
+         ask = self._call_storage if ask is None else ask
+         if op == "traverse" and mount.path == ROOT:
+             kwargs = self._walk_arguments(mount, kwargs)
+-        if op == "ls" or op == "stat" or op == "tree":
+-            grant = self._enter_hop(op=op)
+-            if grant.refusal is not None:
+-                return refused(op, grant.refusal, answer=answer)
+-            try:
++        grant = self._enter_hop(op=op)
++        if grant.refusal is not None:
++            return refused(op, grant.refusal, answer=answer)
++        try:
++            if op == "ls" or op == "stat" or op == "tree":
+                 return as_answer(await listing.listed(ask, mount, op, **kwargs), answer)
+-            finally:
+-                self._exit_hop(grant.token)
+-        return await listing.called(ask, mount, op, answer, **kwargs)
++            if op == "read":
++                return as_answer(await listing.read(ask, mount, **kwargs), answer)
++            return await listing.called(ask, mount, op, answer, **kwargs)
++        finally:
++            self._exit_hop(grant.token)
+ 
+     def _walk_arguments(self, mount: Mount, kwargs: dict[str, Any]) -> dict[str, Any]:
+         """A walk's keywords for the root storage: a seed at a tool at its seam."""
+diff -ruN a/src/vfs/cursor.py b/src/vfs/cursor.py
+--- a/src/vfs/cursor.py
++++ b/src/vfs/cursor.py
+@@ -49,8 +49,10 @@
+ from vfs.results.paging import FOREIGN_KEY, paged, resumes
+ from vfs.storage import SupportsTraits
+ 
++from vfs.results.kinds import Severity
++
+ if TYPE_CHECKING:
+-    from collections.abc import Callable, Mapping
++    from collections.abc import Awaitable, Callable, Mapping
+ 
+     from vfs.authority import Authority
+     from vfs.mounts import AskStorage, Mount
+@@ -58,6 +60,7 @@
+     from vfs.results import A
+ 
+     Covering = Callable[[Path, Mount], Path | None]
++    Heading = Callable[[Rows[EntryRow], frozenset[Path]], Awaitable[Rows[EntryRow]]]
+ 
+ # ---------------------------------------------------------------------------
+ # The cursor of one call
+@@ -80,6 +83,9 @@
+     limit: int | None
+     invalid: str | None = None
+     keys: list[Path | None] = field(default_factory=list)
++    heading: Heading | None = None
++    passed: set[Path] = field(default_factory=set)
++    failed: set[Path] = field(default_factory=set)
+ 
+     @classmethod
+     def opened(cls, op: ListingOp, after: str | None, limit: int | None) -> Cursor | None:
+@@ -117,7 +123,7 @@
+             return None
+         return FOREIGN_KEY
+ 
+-    def asking(self, ask: AskStorage, *, covering: Covering | None = None) -> AskStorage:
++    def asking(self, ask: AskStorage, *, covering: Covering | None = None, heading: Heading | None = None) -> AskStorage:
+         """Return ``ask``, with each call of this cursor's verb turned into a call for that storage's page.
+ 
+         Every other call passes through unchanged. A storage with no row
+@@ -127,6 +133,8 @@
+         ``next_after`` never discloses a covered path.
+         """
+ 
++        self.heading = heading
++
+         async def paged_ask(
+             mount: Mount, op: Op, answer: type[A], *, authority: Authority | None = None, **kwargs: Any
+         ) -> A:
+@@ -150,6 +158,7 @@
+         local = local_after_trash(self.after, mount.path) if touches_trash else local_after(self.after, mount.path)
+         if local.state == "past":
+             self.keys.append(None)
++            self.passed.add(mount.path)
+             return Rows[EntryRow](ops=(self.op,))
+         if pages_itself(mount):
+             start_key = local.key
+@@ -173,6 +182,8 @@
+                 if len(shown) != len(whole.rows):
+                     whole = whole.model_copy(update={"rows": shown})
+             answer = paged(whole, (), after=local.key, limit=self.limit)
++        if not answer.success:
++            self.failed.add(mount.path)
+         key = answer.next_after if answer.success else None
+         # A key too long to rebase ends that mount's listing; the rebase of the answer records why.
+         self.keys.append(
+@@ -220,6 +231,16 @@
+             cover = None if key is None else covering(key, mount)
+         return answer.model_copy(update={"rows": tuple(kept), "errors": errors, "next_after": key})
+ 
++    async def served(self, result: Rows[EntryRow]) -> Rows[EntryRow]:
++        page = self.page(result)
++        errors = [e for e in page.errors if e.severity is not Severity.info or not self._behind(e.source)]
++        if len(errors) != len(page.errors):
++            page = page.model_copy(update={"errors": errors})
++        return page if self.heading is None or not page.rows else await self.heading(page, frozenset(self.failed))
++
++    def _behind(self, source: Path | None) -> bool:
++        return source is not None and any(source == m or source.startswith(m + "/") for m in self.passed)
++
+     def page(self, result: Rows[EntryRow]) -> Rows[EntryRow]:
+         """Return the merged ``result`` of this call cut to its page, with the page's key, by the frontier rule.
+ 
+diff -ruN a/src/vfs/gathering.py b/src/vfs/gathering.py
+--- a/src/vfs/gathering.py
++++ b/src/vfs/gathering.py
+@@ -0,0 +1,57 @@
++"""How the kernel gathers the answers of several storages, and the path filters it hands each of them."""
++
++from __future__ import annotations
++
++import asyncio
++from typing import TYPE_CHECKING, Any, NamedTuple
++
++from vfs.exceptions import raise_lone_or_group
++from vfs.results import Outcome
++
++if TYPE_CHECKING:
++    from collections.abc import Coroutine, Iterable
++
++    from vfs.results import A
++
++
++class PathFilters(NamedTuple):
++    """The caller's path filters, in the four channels of :class:`~vfs.pattern_matching.GlobGates`.
++
++    Apart from the keywords that are passed straight on, this is the one argument that ``glob`` and
++    ``grep`` hand the :term:`kernel` for a call that reaches several mounts. ``admissions`` is glob's
++    pattern, as its :term:`arms <arm>`, or grep's ``globs``. ``exclusions`` is ``globs_not`` on both
++    verbs. These two are rewritten for each mount before they reach its storage. They are sent as
++    written beside the roots that lie beneath the mount. For the few roots that lie above it, they are
++    joined to the root and cut down to the part inside the mount. The two ``ext`` channels reach the
++    storage unchanged. The kernel reads them only to judge a root's own row and the mount points.
++    ``fold`` is whether a ``glob`` folds case; ``grep``'s globs never do.
++    """
++
++    admissions: tuple[str, ...]
++    exclusions: tuple[str, ...]
++    ext: tuple[str, ...]
++    ext_not: tuple[str, ...]
++    fold: bool = False
++
++
++async def gather_settled(coros: Iterable[Coroutine[Any, Any, A]]) -> list[A]:
++    """Run the calls on several storages at the same time, and return their results once all are done.
++
++    A verb reports failure only through its answer, so an exception here is a fault in the
++    code, or a cancellation. A fault is raised only after every call has finished. A batch can then
++    never go on changing things behind a caller who has already seen a failure, and anything that
++    retries sees a world that has stopped moving. Several faults are raised together as a group.
++
++    A cancellation comes before a fault. If the finished batch holds both, the cancellation is raised
++    and the fault is dropped. Hiding a cancellation to show a fault would break the way a task is torn
++    down, and everything has finished either way.
++    """
++    settled = await asyncio.gather(*coros, return_exceptions=True)
++    bugs: list[Exception] = []
++    for item in settled:
++        if isinstance(item, BaseException) and not isinstance(item, Exception):
++            raise item
++        if isinstance(item, Exception):
++            bugs.append(item)
++    raise_lone_or_group(bugs, "impl errors during dispatch")
++    return [item for item in settled if isinstance(item, Outcome)]
+diff -ruN a/src/vfs/listing.py b/src/vfs/listing.py
+--- a/src/vfs/listing.py
++++ b/src/vfs/listing.py
+@@ -19,12 +19,12 @@
+ import heapq
+ from collections import Counter
+ from dataclasses import dataclass, field
+-from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
++from typing import TYPE_CHECKING, Any, Final, Literal
+ 
+ from vfs.authority import Authority, home_of
+ from vfs.chain import judge_in_hand
+-from vfs.deadline import WALL_TIME_BUDGET, Deadline
+-from vfs.exceptions import raise_lone_or_group
++from vfs.deadline import WALL_TIME_BUDGET, Deadline, current_row_ceiling, current_verb_ceilings
++from vfs.gathering import PathFilters, gather_settled
+ from vfs.models import EntryRow
+ from vfs.offload import wall_truncation
+ from vfs.paths import (
+@@ -47,7 +47,7 @@
+ )
+ from vfs.pattern_matching import ScopeChannel, compile_gates
+ from vfs.permissions import PermissionLayer
+-from vfs.results import ErrorKind, Graph, Outcome, ResultError, Rows, classified
++from vfs.results import ErrorKind, Graph, Outcome, ResultError, Rows, classified, wrong_kind
+ from vfs.results.kinds import TARGET_KEY, Severity, kind_family
+ from vfs.views import LISTED_VIEW_ROWS, WALL_NARROW_HINT, bare_directory, bare_file
+ 
+@@ -62,57 +62,24 @@
+ # The refusals that say what a caller may see. Any other failure says the storage could not answer.
+ _DENIALS: Final = frozenset({ErrorKind.not_found, ErrorKind.permission_denied, ErrorKind.unauthenticated})
+ 
++# The verbs that name one path, or a batch, and read.
++_PATH_READS: Final = frozenset({"ls", "stat", "tree", "read"})
++
++_HIDDEN_CUT: Final = (
++    "max_count may have been spent on entries that a mount hides; page the glob with limit to be sure of every match"
++)
++
+ # What shrinks a search over several mounts whose root probe or root admission ran out of time.
+ SCOPED_REFINE_GUIDANCE: Final = "narrow the patterns, or scope with fewer paths"
+ 
++# The most mounted storages one listing asks at the same time.
++MOUNTED_ROOTS_AT_ONCE: Final = 16
++
+ # ---------------------------------------------------------------------------
+ # What a listing shows at a mount point
+ # ---------------------------------------------------------------------------
+ 
+ 
+-class PathFilters(NamedTuple):
+-    """The caller's path filters, in the four channels of :class:`~vfs.pattern_matching.GlobGates`.
+-
+-    Apart from the keywords that are passed straight on, this is the one argument that ``glob`` and
+-    ``grep`` hand the :term:`kernel` for a call that reaches several mounts. ``admissions`` is glob's
+-    pattern, as its :term:`arms <arm>`, or grep's ``globs``. ``exclusions`` is ``globs_not`` on both
+-    verbs. These two are rewritten for each mount before they reach its storage. They are sent as
+-    written beside the roots that lie beneath the mount. For the few roots that lie above it, they are
+-    joined to the root and cut down to the part inside the mount. The two ``ext`` channels reach the
+-    storage unchanged. The kernel reads them only to judge a root's own row and the mount points.
+-    ``fold`` is whether a ``glob`` folds case; ``grep``'s globs never do.
+-    """
+-
+-    admissions: tuple[str, ...]
+-    exclusions: tuple[str, ...]
+-    ext: tuple[str, ...]
+-    ext_not: tuple[str, ...]
+-    fold: bool = False
+-
+-
+-async def gather_settled(coros: Iterable[Coroutine[Any, Any, A]]) -> list[A]:
+-    """Run the calls on several storages at the same time, and return their results once all are done.
+-
+-    A verb reports failure only through its answer, so an exception here is a fault in the
+-    code, or a cancellation. A fault is raised only after every call has finished. A batch can then
+-    never go on changing things behind a caller who has already seen a failure, and anything that
+-    retries sees a world that has stopped moving. Several faults are raised together as a group.
+-
+-    A cancellation comes before a fault. If the finished batch holds both, the cancellation is raised
+-    and the fault is dropped. Hiding a cancellation to show a fault would break the way a task is torn
+-    down, and everything has finished either way.
+-    """
+-    settled = await asyncio.gather(*coros, return_exceptions=True)
+-    bugs: list[Exception] = []
+-    for item in settled:
+-        if isinstance(item, BaseException) and not isinstance(item, Exception):
+-            raise item
+-        if isinstance(item, Exception):
+-            bugs.append(item)
+-    raise_lone_or_group(bugs, "impl errors during dispatch")
+-    return [item for item in settled if isinstance(item, Outcome)]
+-
+-
+ @dataclass(frozen=True, slots=True)
+ class MountListing:
+     """What the listing verbs show at the mount points of one :term:`kernel`.
+@@ -345,7 +312,29 @@
+         never collide with a genuine deleted row.
+         """
+         raw = await ask(mount, op, answer, authority=authority, **kwargs)
+-        return self._without_hidden_local(raw, mount).with_mount(mount.path)
++        found = self._without_hidden_local(raw, mount).with_mount(mount.path)
++        return self._past_roads(found, mount, authority) if op in _PATH_READS and not found.success else found
++
++    def _past_roads(self, found: A, mount: Mount, authority: Authority | None) -> A:
++        homes = self.home_roads(authority) if mount.path == ROOT else ()
++        errors = [self._past_road(error, homes) for error in found.errors]
++        return found if errors == list(found.errors) else found.model_copy(update={"errors": errors})
++
++    def _past_road(self, error: ResultError, homes: Sequence[Path]) -> ResultError:
++        target = _target(error)
++        def there(path: Path) -> bool:
++            live = strip_face_trash_head(path)
++            return path in homes or (path if live is None else live) in self.above
++
++        if not error.is_fatal or kind_family(error.kind) is not ErrorKind.not_found or error.path is None:
++            return error
++        if target is None or target == error.path or not there(error.path):
++            return error
++        missing, node = target, target.parent_dir
++        while node != ROOT and not there(node):
++            missing, node = node, node.parent_dir
++        data = None if missing == target else {TARGET_KEY: str(target)}
++        return error.model_copy(update={"path": missing, "data": data})
+ 
+     async def globbed(
+         self, ask: AskStorage, mount: Mount, *, authority: Authority | None = None, **kwargs: Any
+@@ -355,8 +344,31 @@
+         The row at a deeper mount's own path is the stored directory beneath the mount, and the
+         mounted root answers for that path.
+         """
+-        found = await self.called(ask, mount, "glob", Rows[EntryRow], authority=authority, **kwargs)
+-        return self._uncovered(found, mount)
++        most: int | None = kwargs.get("max_count")
++        if most is None:
++            return self._uncovered(
++                await self.called(ask, mount, "glob", Rows[EntryRow], authority=authority, **kwargs), mount
++            )
++        caps = [cap for cap in (current_row_ceiling(), current_verb_ceilings().glob_max_count) if cap is not None]
++        asked = max(most, min([most + len(self.beneath(mount.path)), *caps]))
++        given = 0
++
++        async def counted(mount: Mount, op: Op, answer: type[A], **sent: Any) -> A:
++            nonlocal given
++            raw = await ask(mount, op, answer, **sent)
++            given = len(raw.rows) if isinstance(raw, Rows) else 0
++            return raw
++
++        kwargs["max_count"] = asked
++        found = self._uncovered(
++            await self.called(counted, mount, "glob", Rows[EntryRow], authority=authority, **kwargs), mount
++        )
++        if given < asked or len(found.rows) >= most:
++            return found
++        cut = classified(
++            ErrorKind.truncated, mount.path, severity=Severity.warning, source=mount.path, detail=_HIDDEN_CUT
++        )
++        return found.model_copy(update={"errors": [*found.errors, cut]})
+ 
+     async def listed(
+         self,
+@@ -369,6 +381,8 @@
+         max_depth: int | None = None,
+         columns: frozenset[str] | None = None,
+         authority: Authority | None = None,
++        bare: bool = False,
++        turns: asyncio.Semaphore | None = None,
+     ) -> Rows[EntryRow]:
+         """Answer ``ls``, ``stat`` or ``tree`` for one path or one batch that ``mount`` holds.
+ 
+@@ -384,7 +398,8 @@
+         """
+         if op == "tree":
+             assert path is not None
+-            return await self.tree(ask, mount, path, max_depth=max_depth, columns=columns, authority=authority)
++            return await self.tree(ask, mount, path, max_depth=max_depth, columns=columns, authority=authority, bare=bare)
++        turns = asyncio.Semaphore(MOUNTED_ROOTS_AT_ONCE) if turns is None else turns
+         held = self.held.get(mount.path, {})
+         trash_held = self.trash_held.get(mount.path, {})
+         homes = self.home_roads(authority) if mount.path == ROOT else ()
+@@ -395,24 +410,24 @@
+             if target in held
+             or target in trash_held
+             or target in homes
+-            or (op == "ls" and mount.path == ROOT and target == ROOT)
++            or (target == ROOT and (op == "stat" or mount.path == ROOT))
+         )
+         target: dict[str, Any] = {"path": path} if path is not None else {"paths": paths}
+         if op == "stat" or not special:
+             answer = await self.called(ask, mount, op, Rows[EntryRow], columns=columns, authority=authority, **target)
+-            roads = [held.get(rel) or trash_held.get(rel) or rel for rel in targets if rel in special]
++            roads = [held.get(rel) or trash_held.get(rel) or rel.with_mount(mount.path) for rel in targets if rel in special]
+             return _with_roads(answer, roads, mount.path, len(set(targets)) == 1) if roads else answer
+         if path is not None:
+             if is_trash_path(path):
+                 return await self._trash_directory(
+                     ask, mount, path, trash_address(path, mount.path), columns, authority
+                 )
+-            return await self._directory(ask, mount, path, path.with_mount(mount.path), columns, authority)
++            return await self._directory(ask, mount, path, path.with_mount(mount.path), columns, authority, bare=bare, slots=turns)
+         plain = [rel for rel in paths or () if rel not in special]
+         calls: list[Coroutine[Any, Any, Rows[EntryRow]]] = [
+             self._trash_directory(ask, mount, rel, trash_address(rel, mount.path), columns, authority)
+             if is_trash_path(rel)
+-            else self._directory(ask, mount, rel, rel.with_mount(mount.path), columns, authority)
++            else self._directory(ask, mount, rel, rel.with_mount(mount.path), columns, authority, slots=turns)
+             for rel in special
+         ]
+         if plain:
+@@ -425,6 +440,46 @@
+         errors = [error for answer in (*rest, *answered.values()) for error in answer.errors]
+         return Rows[EntryRow](ops=(op,), rows=rows, errors=errors)
+ 
++    async def read(
++        self,
++        ask: AskStorage,
++        mount: Mount,
++        *,
++        path: Path | None = None,
++        paths: Sequence[Path] | None = None,
++        authority: Authority | None = None,
++        **kwargs: Any,
++    ) -> Rows[EntryRow]:
++        targets = [path] if path is not None else list(paths or ())
++        named: dict[str, Any] = {"path": path} if path is not None else {"paths": paths}
++        answer = await self.called(ask, mount, "read", Rows[EntryRow], authority=authority, **named, **kwargs)
++        held, trash_held = self.held.get(mount.path, {}), self.trash_held.get(mount.path, {})
++        homes = self.home_roads(authority) if mount.path == ROOT else ()
++        roads = {
++            held.get(rel) or trash_held.get(rel) or rel.with_mount(mount.path)
++            for rel in targets
++            if rel == ROOT or rel in held or rel in trash_held or rel in homes
++        }
++        if not roads:
++            return answer
++        alone = next(iter(roads)) if len(set(targets)) == 1 else None
++        errors: list[ResultError] = []
++        said: set[Path | None] = set()
++        for error in answer.errors:
++            raised = alone or _raised_for(error, mount.path)
++            if error.is_fatal and raised is None:
++                return answer
++            if error.is_fatal and raised in roads and kind_family(error.kind) is ErrorKind.not_found:
++                error = wrong_kind("directory", raised).model_copy(update={"source": mount.path})
++            if error.is_fatal:
++                said.add(raised)
++            errors.append(error)
++        errors += [
++            wrong_kind("directory", road).model_copy(update={"source": mount.path}) for road in sorted(roads - said)
++        ]
++        rows = tuple(row for row in answer.rows if row.path not in roads)
++        return answer.model_copy(update={"rows": rows, "errors": errors})
++
+     async def tree(
+         self,
+         ask: AskStorage,
+@@ -434,6 +489,7 @@
+         max_depth: int | None,
+         columns: frozenset[str] | None,
+         authority: Authority | None,
++        bare: bool = False,
+     ) -> Rows[EntryRow]:
+         """List the subtree at ``rel`` of ``mount`` (live or trash), and of every deeper mount within ``max_depth``.
+ 
+@@ -465,18 +521,20 @@
+         asked = [(deeper, left) for deeper, left in entered if "tree" in deeper.caps]
+         child_root = Path(TRASH_ROOT) if trash else ROOT
+         tree_args: dict[str, Any] = {"columns": columns, "authority": authority}
++        slots = asyncio.Semaphore(MOUNTED_ROOTS_AT_ONCE)
++        headless = trash or bare
+         calls: list[Coroutine[Any, Any, Rows[EntryRow]]] = [
+             self.called(ask, mount, "tree", Rows[EntryRow], path=rel, max_depth=max_depth, **tree_args),
+-            *([] if trash else [self._heads(ask, [deeper for deeper, _left in reached], columns, authority)]),
++            *([] if headless else [self._heads(ask, [d for d, _left in reached], columns, authority, slots)]),
+             *(
+-                self.called(ask, deeper, "tree", Rows[EntryRow], path=child_root, max_depth=left, **tree_args)
++                self._in_turn(slots, ask, deeper, "tree", path=child_root, max_depth=left, **tree_args)
+                 for deeper, left in asked
+             ),
+         ]
+         results = await gather_settled(calls)
+         own = results[0]
+-        heads = None if trash else results[1]
+-        trees = results[1:] if trash else results[2:]
++        heads = None if headless else results[1]
++        trees = results[1:] if headless else results[2:]
+         if not own.success:
+             there = anchor in self.above or anchor == ROOT or (not trash and anchor in self.home_roads(authority))
+             kept = _recovered(own) if there else None
+@@ -488,13 +546,19 @@
+             kept = _recovered(answer) if deeper.path in self.above and not answer.success else None
+             fallback = Path(face_trash_path_of(deeper.path)) if trash else None
+             answers[deeper.path] = _at_mount(answer, deeper, fallback=fallback) if kept is None else kept
+-        failed = {path for path, answer in answers.items() if not answer.success}
+-        hidden = {deeper.path for deeper, _left in reached if self._owner(parent_of(deeper.path)) in failed}
++        failed: dict[Path, set[Path | None]] = {path: {None} for path, answer in answers.items() if not answer.success}
++        told: set[Path] = set()
++        for deeper, _left in reached:
++            if deeper.path in answers:
++                answers[deeper.path] = self._uncovered(answers[deeper.path], deeper) if not trash else answers[deeper.path]
++                if answers[deeper.path].rows:
++                    told.update((deeper.path, *_between(deeper.path, anchor)))
++        hidden = {deeper.path for deeper, _left in reached if self._barred(deeper.path, failed, {}, told)}
+         if heads is not None:
+             head = {row.path: [row] for row in heads.rows if row.path not in hidden}
+         else:
+             head = {
+-                deeper.path: [bare_directory(Path(face_trash_path_of(deeper.path)))]
++                deeper.path: [bare_directory(Path(face_trash_path_of(deeper.path)) if trash else deeper.path)]
+                 for deeper, _left in reached
+                 if deeper.path not in hidden
+             }
+@@ -504,8 +568,8 @@
+         for node in sorted(between):
+             if max_depth is not None and node.without_mount(anchor).depth > max_depth:
+                 continue
+-            if (owner := self._owner(node)) not in failed:
+-                roads.setdefault(owner, []).append(bare_directory(Path(face_trash_path_of(node)) if trash else node))
++            if not self._barred(node, failed, {}, told):
++                roads.setdefault(self._owner(node), []).append(bare_directory(Path(face_trash_path_of(node)) if trash else node))
+         if not trash and anchor == ROOT and (max_depth is None or max_depth >= 1):
+             roads.setdefault(ROOT, []).extend(LISTED_VIEW_ROWS)
+         if not trash and mount.path == ROOT:
+@@ -515,21 +579,32 @@
+             records = [
+                 record
+                 for record in heads.errors
+-                if record.source is None or self._owner(record.source) not in failed | hidden
++                if record.source is None or self._owner(record.source) not in failed.keys() | hidden
+             ]
+             branches.append(Rows[EntryRow](errors=records))
+         for owner in (mount, *(deeper for deeper, _left in reached)):
+             answer = answers.get(owner.path, Rows[EntryRow](ops=("tree",)))
+-            if not trash:
++            if not trash and owner is mount:
+                 answer = self._uncovered(answer, owner)
++            if failed:
++                answer = self._without_barred_points(answer, failed, {}, told)
+             rows = (*head.get(owner.path, ()), *_in_path_order(answer.rows, roads.get(owner.path, ())))
+             branches.append(answer.model_copy(update={"rows": rows}))
+         merged = Rows[EntryRow].merge_branches(branches, op="tree")
+         skips = [skip_record("tree", deeper) for deeper, _left in entered if "tree" not in deeper.caps]
+-        return merged.model_copy(update={"errors": [*merged.errors, *skips]}) if skips else merged
++        denied: dict[Path, set[Path | None]] = {
++            path: {None} for path, answer in answers.items() if any(self._denies(f, path) for f in answer.failures)
++        }
++        errors = self.disclosed([*merged.errors, *skips], denied, told | _upward([anchor]))
++        return merged.model_copy(update={"errors": errors})
+ 
+     async def matched(
+-        self, roots: tuple[Path, ...], filters: PathFilters, kind: str | None, homes: Sequence[EntryRow] = ()
++        self,
++        roots: tuple[Path, ...],
++        filters: PathFilters,
++        kind: str | None,
++        homes: Sequence[EntryRow] = (),
++        gates: GlobGates | None = None,
+     ) -> Rows[EntryRow]:
+         """Return the mount points, and the directories above them, that a ``glob`` matches.
+ 
+@@ -565,6 +640,12 @@
+                 live_kept, ok = await judge_in_hand(gates, live_points, deadline)
+                 kept.extend(live_kept)
+                 completed = completed and ok
++        own = [bare_directory(root) for root in live_roots if root != ROOT and root in self.mounts]
++        if own and gates is not None:
++            seen = {row.path for row in kept}
++            own_kept, ok = await judge_in_hand(gates, [row for row in own if row.path not in seen], deadline)
++            kept.extend(own_kept)
++            completed = completed and ok
+         if trash_roots:
+             trash_named = set(trash_roots)
+             trash_pts = [row for row in self.trash_points if self._beneath(row.path, trash_named)]
+@@ -588,7 +669,9 @@
+         authority: Authority | None,
+         named: list[Rows[EntryRow]],
+         branches: list[tuple[Path, Rows[EntryRow]]],
+-    ) -> list[Rows[EntryRow]]:
++        *,
++        bare: bool = False,
++    ) -> tuple[list[Rows[EntryRow]], list[tuple[Path, Rows[EntryRow]]]]:
+         """Return ``named`` without the paths of :meth:`matched` whose own directory a storage refused to list.
+ 
+         ``named`` holds the answers of the root probes of one ``glob``, in the order of
+@@ -609,6 +692,8 @@
+         ``stat`` are left out.
+         """
+         *probes, found = named
++        named_points = {root for root in roots if root in self.mounts}
++        roots = tuple(root for root in roots if root not in self.mounts)
+         regions: dict[Path, set[Path | None]] = {}
+         tops: dict[Path, set[Path | None]] = {}
+         for (key, (_mount, rels)), probe in zip(self.probed(roots)[0].items(), probes, strict=True):
+@@ -616,16 +701,90 @@
+             for failure in probe.failures:
+                 target = _target(failure)
+                 regions.setdefault(key, set()).add(target if target in asked else None)
++        branches = [(key, self._there(key, answer)) for key, answer in branches]
+         for key, answer in branches:
+             failed = {_target(failure) for failure in answer.failures}
+             regions.setdefault(key, set()).update(failed)
+             tops.setdefault(key, set()).update(failed)
+-        kept = [row for row in found.rows if not self._barred(row.path, regions, tops)]
+-        capped = found.model_copy(update={"rows": tuple(kept if max_count is None else kept[:max_count])})
+-        found = await self._headed(ask, capped, columns, authority)
++        told = self._told(branches) | named_points
++        kept = [row for row in found.rows if not self._barred(row.path, regions, tops, told)]
++        if regions:
++            branches = [
++                (key, self._without_barred_points(answer, regions, tops, told)) for key, answer in branches
++            ]
++        if max_count is not None:
++            spent = {row.path for probe in probes for row in probe.rows}
++            room: list[EntryRow] = []
++            for row in kept:
++                spent.add(row.path)
++                if len(spent) > max_count:
++                    break
++                room.append(row)
++            kept = room
++        capped = found.model_copy(update={"rows": tuple(kept)})
++        found = capped if bare else await self._headed(ask, capped, columns, authority)
+         gone = {key for key, answer in branches if not answer.success}
+         records = [record for record in found.errors if record.source is None or self._owner(record.source) not in gone]
+-        return [*probes, found.model_copy(update={"errors": records})]
++        return [*probes, found.model_copy(update={"errors": records})], branches
++
++    def _told(self, branches: Sequence[tuple[Path, Rows[Any]]]) -> set[Path]:
++        told: set[Path] = set()
++        for key, answer in branches:
++            if key in self.mounts and answer.rows:
++                node = key
++                while node != ROOT and node not in told:
++                    told.add(node)
++                    node = node.parent_dir
++        return told
++
++    def _without_barred_points(
++        self,
++        answer: Rows[EntryRow],
++        regions: Mapping[Path, set[Path | None]],
++        tops: Mapping[Path, set[Path | None]],
++        told: Container[Path],
++    ) -> Rows[EntryRow]:
++        rows = tuple(
++            row for row in answer.rows if row.path not in self.above or not self._barred(row.path, regions, tops, told)
++        )
++        return answer if len(rows) == len(answer.rows) else answer.model_copy(update={"rows": rows})
++
++    def _denies(self, failure: ResultError, owner: Path) -> bool:
++        """Return whether *failure*, which the mount at *owner* gave, says the caller may not list a region of it."""
++        family = kind_family(failure.kind)
++        if family is ErrorKind.not_found and owner in self.above and _target(failure) in (None, owner):
++            return False
++        return family in _DENIALS
++
++    def _there(self, key: Path, answer: Rows[EntryRow]) -> Rows[EntryRow]:
++        """Return *answer* without the misses of the root of a mount that has mounts beneath it."""
++        if answer.success or key not in self.above or any(_target(f) not in (None, key) for f in answer.failures):
++            return answer
++        kept = _recovered(answer)
++        return answer if kept is None else kept
++
++    def regions_denied(self, answers: Iterable[Outcome]) -> dict[Path, set[Path | None]]:
++        regions: dict[Path, set[Path | None]] = {}
++        for answer in answers:
++            for failure in answer.failures:
++                if failure.source is not None and self._denies(failure, owner := self._owner(failure.source)):
++                    regions.setdefault(owner, set()).add(_target(failure))
++        return regions
++
++    def told_by(self, roots: Iterable[Path], branches: Sequence[tuple[Path, Outcome]]) -> set[Path]:
++        return self._told([(k, a) for k, a in branches if isinstance(a, Rows)]) | _upward(roots)
++
++    def disclosed(
++        self, errors: Sequence[ResultError], regions: Mapping[Path, set[Path | None]], told: Container[Path]
++    ) -> list[ResultError]:
++        """Return *errors* without the records that name a mount whose name a refusal hides from the caller."""
++        return [
++            error
++            for error in errors
++            if error.source is None
++            or (owner := self._owner(error.source)) == ROOT
++            or not self._barred(owner, regions, {}, told)
++        ]
+ 
+     async def located(self, ask: AskStorage, mount: Mount, rel: Path, row: Location, authority: Authority) -> Location:
+         """Return ``row``, which ``locate`` built for ``rel`` in ``mount``, with what the storage says of it.
+@@ -637,7 +796,7 @@
+         """
+         full = rebase_face_path(rel, mount.path)
+         stat = await self.called(ask, mount, "stat", Rows[EntryRow], path=rel, authority=authority)
+-        if full in self.above or rel in self.trash_held.get(mount.path, {}):
++        if rel == ROOT or full in self.above or rel in self.trash_held.get(mount.path, {}):
+             stat = _with_roads(stat, [full], mount.path, True)
+         refusal = _refusal(stat)
+         if refusal is not None:
+@@ -645,6 +804,33 @@
+         found = next((o for o in stat.rows if o.path == full), None)
+         return row._replace(exists=False) if found is None else row._replace(exists=True, kind=found.kind)
+ 
++    async def headed(
++        self,
++        ask: AskStorage,
++        page: Rows[EntryRow],
++        failed: Container[Path],
++        *,
++        columns: frozenset[str] | None,
++        authority: Authority | None,
++    ) -> Rows[EntryRow]:
++        """Return one page of a listing with the row at each mount point on it taken from the mounted root."""
++        mounted = [self.mounts[row.path] for row in page.rows if row.path in self.mounts]
++        if not mounted:
++            return page
++        heads = await self._heads(ask, mounted, columns, authority)
++        head = {row.path: row for row in heads.rows}
++        errors = [
++            *page.errors,
++            *(e for e in heads.errors if e not in page.errors and (e.source is None or self._owner(e.source) not in failed)),
++        ]
++        return page.model_copy(
++            update={"rows": tuple(head.get(row.path, row) for row in page.rows), "errors": errors}
++        )
++
++    async def _in_turn(self, slots: asyncio.Semaphore, ask: AskStorage, mount: Mount, op: Op, **kwargs: Any) -> Rows[EntryRow]:
++        async with slots:
++            return await self.called(ask, mount, op, Rows[EntryRow], **kwargs)
++
+     async def _headed(
+         self, ask: AskStorage, found: Rows[EntryRow], columns: frozenset[str] | None, authority: Authority | None
+     ) -> Rows[EntryRow]:
+@@ -747,6 +933,7 @@
+         mounts: Sequence[Mount],
+         columns: frozenset[str] | None,
+         authority: Authority | None,
++        slots: asyncio.Semaphore | None = None,
+     ) -> Rows[EntryRow]:
+         """Return the row a listing shows at the mount point of each of ``mounts``, with the records of its ``stat``.
+ 
+@@ -761,8 +948,9 @@
+         names the mount.
+         """
+         asked = [mount for mount in mounts if "stat" in mount.caps]
++        slots = asyncio.Semaphore(MOUNTED_ROOTS_AT_ONCE) if slots is None else slots
+         stats = await gather_settled(
+-            self.called(ask, mount, "stat", Rows[EntryRow], path=ROOT, columns=columns, authority=authority)
++            self._in_turn(slots, ask, mount, "stat", path=ROOT, columns=columns, authority=authority)
+             for mount in asked
+         )
+         answers = {mount.path: answer for mount, answer in zip(asked, stats, strict=True)}
+@@ -789,6 +977,9 @@
+         full: Path,
+         columns: frozenset[str] | None,
+         authority: Authority | None,
++        *,
++        bare: bool = False,
++        slots: asyncio.Semaphore | None = None,
+     ) -> Rows[EntryRow]:
+         """Answer ``ls`` of one directory above a mount point, or of ``/`` with its listed root views.
+ 
+@@ -801,16 +992,16 @@
+         path order among the storage's own rows. The answer keeps the storage's own envelope.
+         """
+         inside = self.inside.get(full, ())
+-        if inside:
++        if inside and not bare:
+             own, heads = await gather_settled(
+                 [
+                     self.called(ask, mount, "ls", Rows[EntryRow], path=rel, columns=columns, authority=authority),
+-                    self._heads(ask, inside, columns, authority),
++                    self._heads(ask, inside, columns, authority, slots),
+                 ]
+             )
+         else:
+             own = await self.called(ask, mount, "ls", Rows[EntryRow], path=rel, columns=columns, authority=authority)
+-            heads = Rows[EntryRow]()
++            heads = Rows[EntryRow](rows=[bare_directory(deeper.path) for deeper in inside])
+         own = self._uncovered(own, mount)
+         kept = _recovered(own)
+         if kept is None:
+@@ -868,9 +1059,15 @@
+ 
+     def _uncovered(self, result: Rows[EntryRow], mount: Mount) -> Rows[EntryRow]:
+         """Return ``result``, which ``mount`` gave, without the stored directory at a deeper mount's path."""
+-        if mount.path not in self.above or not result.rows:
++        if not result.rows:
+             return result
+-        kept = [row for row in result.rows if row.path == mount.path or row.path not in self.mounts]
++        holds = mount.path in self.above
++        kept = [
++            row
++            for row in result.rows
++            if row.path != mount.path
++            and not (holds and (row.path in self.mounts or (row.path in self.above and row.kind != "directory")))
++        ]
+         return result if len(kept) == len(result.rows) else result.model_copy(update={"rows": tuple(kept)})
+ 
+     def _owner(self, path: str, stop: Path = ROOT) -> Path:
+@@ -888,7 +1085,11 @@
+         return stop if mount is None else mount.path
+ 
+     def _barred(
+-        self, path: Path, regions: Mapping[Path, set[Path | None]], tops: Mapping[Path, set[Path | None]]
++        self,
++        path: Path,
++        regions: Mapping[Path, set[Path | None]],
++        tops: Mapping[Path, set[Path | None]],
++        told: Container[Path] = frozenset(),
+     ) -> bool:
+         """Return whether ``path`` lies in a region that the mount holding it failed to list.
+ 
+@@ -898,11 +1099,17 @@
+         """
+         live = strip_face_trash_head(path)
+         target = path if live is None else live
+-        key = ROOT if target == ROOT else self._owner(parent_of(target))
+-        region = regions.get(key)
+-        if not region:
++        if not regions:
+             return False
+-        return None in region or path in tops.get(key, ()) or self._beneath(path, region)
++        while target != ROOT and target not in told:
++            key = self._owner(parent_of(target))
++            region = regions.get(key)
++            if region and (None in region or path in tops.get(key, ()) or self._beneath(path, region)):
++                return True
++            if key == ROOT:
++                return False
++            path = target = key
++        return False
+ 
+     @staticmethod
+     def _beneath(path: str, roots: Container[str | None]) -> bool:
+@@ -930,6 +1137,18 @@
+ # ---------------------------------------------------------------------------
+ 
+ 
++def _upward(paths: Iterable[Path]) -> set[Path]:
++    """Return each of *paths*, at its live path, and every directory above it but the root."""
++    found: set[Path] = set()
++    for path in paths:
++        live = strip_face_trash_head(path)
++        node = path if live is None else live
++        while node != ROOT and node not in found:
++            found.add(node)
++            node = node.parent_dir
++    return found
++
++
+ def _between(path: Path, directory: Path) -> list[Path]:
+     """Return the directories that lie strictly between ``directory`` and ``path``, which lies beneath it."""
+     found: list[Path] = []
+@@ -991,7 +1210,7 @@
+     errors = [error for index, error in enumerate(answer.errors) if index not in raised or raised[index] not in named]
+     short = Counter(road for road in roads if road in named)
+     short.subtract(row.path for row in answer.rows)
+-    rows = list(answer.rows)
++    rows = [bare_directory(row.path) if row.path in named and row.kind != "directory" else row for row in answer.rows]
+     for road in roads:
+         if short[road] > 0:
+             short[road] -= 1
+diff -ruN a/src/vfs/mcp_servers/fanout.py b/src/vfs/mcp_servers/fanout.py
+--- a/src/vfs/mcp_servers/fanout.py
++++ b/src/vfs/mcp_servers/fanout.py
+@@ -16,7 +16,7 @@
+ 
+ from vfs import deadline as vfs_deadline
+ from vfs.chain import judge_in_hand
+-from vfs.listing import PathFilters
++from vfs.gathering import PathFilters
+ from vfs.manual_search import SEARCH_WALL_HINT, HeadSearch, ManualPart, ServerBudget, rank_parts
+ from vfs.mcp_servers.directory import (
+     ABOVE_DETAIL,

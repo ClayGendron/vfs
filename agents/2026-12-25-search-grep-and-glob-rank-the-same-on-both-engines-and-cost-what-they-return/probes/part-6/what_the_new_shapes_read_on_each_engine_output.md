@@ -1,0 +1,383 @@
+Run on 2026-12-25, `src/` as at `0b0dbfda`, by [`what_the_new_shapes_read_on_each_engine.py`](what_the_new_shapes_read_on_each_engine.py).
+
+# What the new shapes read on each engine
+
+## SQLite
+
+
+### every file awaits the index
+
+- prefix, LIKE alone (today): 10 rows, 1 hundred steps; SEARCH vfs_entries USING COVERING INDEX ix_vfs_entries_live_path (path>? AND path<?)
+- prefix, range and LIKE: 10 rows, 3 hundred steps; SEARCH vfs_entries USING COVERING INDEX ix_vfs_entries_live_path (path>? AND path<?)
+- name prefix, LIKE alone (today): 10 rows, 1 hundred steps; SEARCH vfs_entries USING COVERING INDEX ix_vfs_entries_live_name (name>? AND name<?)
+- name prefix, plain range and LIKE: 10 rows, 3 hundred steps; SEARCH vfs_entries USING COVERING INDEX ix_vfs_entries_live_name (name>? AND name<?)
+- key read, 300 paths: 300 rows, 51 hundred steps; SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path=?)
+- key read, 32,668 paths: 32668 rows, 6126 hundred steps; SCAN vfs_entries
+- pending rows of 300 listed paths: 300 rows, 85 hundred steps; SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path=?)
+- pending rows of 32,668 listed paths: 10001 rows, 3480 hundred steps; SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path=?)
+- ids of one folder, limit 5,001: 200 rows, 10 hundred steps; SEARCH vfs_entries USING COVERING INDEX ix_vfs_entries_live_path (path>? AND path<?)
+- ids of a folder of 40,000, limit 5,001: 5001 rows, 250 hundred steps; SEARCH vfs_entries USING COVERING INDEX ix_vfs_entries_live_path (path>? AND path<?)
+- ids of 200 folders, limit 5,001: 5001 rows, 10503 hundred steps; SCAN vfs_entries USING COVERING INDEX ix_vfs_entries_live_path
+- 30,000 ids met with a small folder: 0 rows, 1060 hundred steps; SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path>? AND path<?)
+- 30,000 ids met with a large folder: 200 rows, 6521 hundred steps; SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path>? AND path<?)
+- BRANCHES: ids of one folder: 200 rows, 20 hundred steps; SEARCH vfs_entries USING COVERING INDEX ix_vfs_entries_live_path (path>? AND path<?)
+- BRANCHES: ids of a folder of 40,000: 5001 rows, 500 hundred steps; SEARCH vfs_entries USING COVERING INDEX ix_vfs_entries_live_path (path>? AND path<?)
+- BRANCHES: ids of 200 folders: 5001 rows, 597 hundred steps; SEARCH vfs_entries USING COVERING INDEX ix_vfs_entries_live_path (path>? AND path<?)
+- FENCED: 30,000 ids met with a small folder: 0 rows, 4332 hundred steps; SCAN vfs_entries
+- FENCED: 30,000 ids met with a large folder: 200 rows, 5853 hundred steps; SCAN vfs_entries
+- BY ID: pending rows of 300 ids: 149 rows, 67 hundred steps; SEARCH vfs_entries USING INTEGER PRIMARY KEY (rowid=?)
+- pending rows of 300 listed paths, hinted: 300 rows, 85 hundred steps; SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path=?)
+
+### no file awaits the index, statistics gathered
+
+- prefix, LIKE alone (today): 10 rows, 1 hundred steps; SEARCH vfs_entries USING COVERING INDEX ix_vfs_entries_live_path (path>? AND path<?)
+- prefix, range and LIKE: 10 rows, 3 hundred steps; SEARCH vfs_entries USING COVERING INDEX ix_vfs_entries_live_path (path>? AND path<?)
+- name prefix, LIKE alone (today): 10 rows, 2 hundred steps; SEARCH vfs_entries USING COVERING INDEX ix_vfs_entries_live_name (name>? AND name<?)
+- name prefix, plain range and LIKE: 10 rows, 3 hundred steps; SEARCH vfs_entries USING COVERING INDEX ix_vfs_entries_live_name (name>? AND name<?)
+- key read, 300 paths: 300 rows, 51 hundred steps; SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path=?)
+- key read, 32,668 paths: 32668 rows, 6126 hundred steps; SCAN vfs_entries
+- pending rows of 300 listed paths: 0 rows, 73 hundred steps; SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path=?)
+- pending rows of 32,668 listed paths: 0 rows, 7842 hundred steps; SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path=?)
+- ids of one folder, limit 5,001: 200 rows, 10 hundred steps; SEARCH vfs_entries USING COVERING INDEX ix_vfs_entries_live_path (path>? AND path<?)
+- ids of a folder of 40,000, limit 5,001: 5001 rows, 250 hundred steps; SEARCH vfs_entries USING COVERING INDEX ix_vfs_entries_live_path (path>? AND path<?)
+- ids of 200 folders, limit 5,001: 5001 rows, 10504 hundred steps; SCAN vfs_entries USING COVERING INDEX ix_vfs_entries_live_path
+- 30,000 ids met with a small folder: 0 rows, 1060 hundred steps; SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path>? AND path<?)
+- 30,000 ids met with a large folder: 29998 rows, 7116 hundred steps; SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path>? AND path<?)
+- BRANCHES: ids of one folder: 200 rows, 20 hundred steps; SEARCH vfs_entries USING COVERING INDEX ix_vfs_entries_live_path (path>? AND path<?)
+- BRANCHES: ids of a folder of 40,000: 5001 rows, 500 hundred steps; SEARCH vfs_entries USING COVERING INDEX ix_vfs_entries_live_path (path>? AND path<?)
+- BRANCHES: ids of 200 folders: 5001 rows, 598 hundred steps; SEARCH vfs_entries USING COVERING INDEX ix_vfs_entries_live_path (path>? AND path<?)
+- FENCED: 30,000 ids met with a small folder: 0 rows, 4333 hundred steps; SCAN vfs_entries
+- FENCED: 30,000 ids met with a large folder: 29998 rows, 8833 hundred steps; SCAN vfs_entries
+- BY ID: pending rows of 300 ids: 0 rows, 40 hundred steps; SEARCH vfs_entries USING INTEGER PRIMARY KEY (rowid=?)
+- pending rows of 300 listed paths, hinted: 0 rows, 73 hundred steps; SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path=?)
+
+## Postgres 16
+
+
+### every file awaits the index
+
+- prefix, LIKE alone (today) [auto]
+  - `Index Only Scan using ix_vfs_entries_live_path on vfs_entries (cost=0.29..8.32 rows=4 width=21) (actual rows=10 loops=1)`
+  - `Index Cond: ((path >= '/src/comp'::text) AND (path < '/src/comq'::text))`
+  - `Buffers: shared hit=3`
+  - `Buffers: shared hit=14`
+- prefix, LIKE alone (today) [force_generic_plan]
+  - `Index Only Scan using ix_vfs_entries_live_path on vfs_entries (cost=0.29..2252.77 rows=211 width=21) (actual rows=10 loops=1)`
+  - `Rows Removed by Filter: 42203`
+  - `Buffers: shared hit=851`
+  - `Buffers: shared hit=14`
+- prefix, range and LIKE [auto]
+  - `Index Only Scan using ix_vfs_entries_live_path on vfs_entries (cost=0.29..8.32 rows=1 width=21) (actual rows=10 loops=1)`
+  - `Index Cond: ((path >= '/src/comp'::text) AND (path < '/src/comq'::text) AND (path >= '/src/comp'::text) AND (path < '/src/comq'::text))`
+  - `Buffers: shared hit=3`
+  - `Buffers: shared hit=14`
+- prefix, range and LIKE [force_generic_plan]
+  - `Index Only Scan using ix_vfs_entries_live_path on vfs_entries (cost=0.29..26.16 rows=1 width=21) (actual rows=10 loops=1)`
+  - `Index Cond: ((path >= $1) AND (path < $2))`
+  - `Buffers: shared hit=3`
+  - `Buffers: shared hit=14`
+- name prefix, LIKE alone (today) [auto]
+  - `Buffers: shared hit=4`
+  - `-> Index Only Scan using ix_vfs_entries_live_name on vfs_entries (cost=0.41..8.44 rows=4 width=21) (actual rows=10 loops=1)`
+  - `Index Cond: ((name ~>=~ 'comp'::text) AND (name ~<~ 'comq'::text))`
+  - `Buffers: shared hit=4`
+  - `Buffers: shared hit=14`
+- name prefix, LIKE alone (today) [force_generic_plan]
+  - `Buffers: shared hit=1329`
+  - `-> Seq Scan on vfs_entries (cost=0.00..2278.79 rows=211 width=21) (actual rows=10 loops=1)`
+  - `Rows Removed by Filter: 42203`
+  - `Buffers: shared hit=1329`
+  - `Buffers: shared hit=14`
+- name prefix, plain range and LIKE [auto]
+  - `Buffers: shared hit=4`
+  - `-> Index Only Scan using ix_vfs_entries_live_name on vfs_entries (cost=0.41..8.45 rows=1 width=21) (actual rows=10 loops=1)`
+  - `Index Cond: ((name ~>=~ 'comp'::text) AND (name ~<~ 'comq'::text))`
+  - `Buffers: shared hit=4`
+  - `Buffers: shared hit=14`
+- name prefix, plain range and LIKE [force_generic_plan]
+  - `Buffers: shared hit=1329`
+  - `-> Seq Scan on vfs_entries (cost=0.00..2489.86 rows=1 width=21) (actual rows=10 loops=1)`
+  - `Rows Removed by Filter: 42203`
+  - `Buffers: shared hit=1329`
+  - `Buffers: shared hit=14`
+- name prefix, pattern-operator range and LIKE [auto]
+  - `Buffers: shared hit=4`
+  - `-> Index Only Scan using ix_vfs_entries_live_name on vfs_entries (cost=0.41..8.45 rows=1 width=21) (actual rows=10 loops=1)`
+  - `Index Cond: ((name ~>=~ 'comp'::text) AND (name ~<~ 'comq'::text) AND (name ~>=~ 'comp'::text) AND (name ~<~ 'comq'::text))`
+  - `Buffers: shared hit=4`
+  - `Buffers: shared hit=14`
+- name prefix, pattern-operator range and LIKE [force_generic_plan]
+  - `Buffers: shared hit=4`
+  - `-> Index Only Scan using ix_vfs_entries_live_name on vfs_entries (cost=0.41..27.27 rows=1 width=21) (actual rows=10 loops=1)`
+  - `Index Cond: ((name ~>=~ $1) AND (name ~<~ $2))`
+  - `Buffers: shared hit=4`
+  - `Buffers: shared hit=14`
+- key read, 300 paths [auto]
+  - `Bitmap Heap Scan on vfs_entries (cost=818.08..1537.48 rows=300 width=552) (actual rows=300 loops=1)`
+  - `Buffers: shared hit=836`
+  - `-> Bitmap Index Scan on ix_vfs_entries_live_path (cost=0.00..817.25 rows=300 width=0) (actual rows=300 loops=1)`
+  - `Index Cond: ((path)::text = ANY ('{...}'::text[]))`
+  - `Buffers: shared hit=600`
+  - `Buffers: shared hit=4`
+- key read, 300 paths [force_generic_plan]
+  - `Bitmap Heap Scan on vfs_entries (cost=817.33..1647.73 rows=300 width=552) (actual rows=300 loops=1)`
+  - `Buffers: shared hit=836`
+  - `-> Bitmap Index Scan on ix_vfs_entries_live_path (cost=0.00..817.25 rows=300 width=0) (actual rows=300 loops=1)`
+  - `Index Cond: ((path)::text = ANY ((ARRAY[...])::text[]))`
+  - `Buffers: shared hit=600`
+  - `Buffers: shared hit=4`
+- key read, 32,668 paths [auto]
+  - `Seq Scan on vfs_entries (cost=81.67..2043.86 rows=32668 width=552) (actual rows=32668 loops=1)`
+  - `Rows Removed by Filter: 9545`
+  - `Buffers: shared hit=1329`
+  - `Buffers: shared hit=4`
+- key read, 32,668 paths [force_generic_plan]
+  - `Index Scan using ix_vfs_entries_live_path on vfs_entries (cost=0.29..15757.82 rows=32668 width=552) (actual rows=32668 loops=1)`
+  - `Index Cond: ((path)::text = ANY ((ARRAY[...])::text[]))`
+  - `Buffers: shared hit=71913`
+  - `Buffers: shared hit=4`
+- pending rows of 300 listed paths [auto]
+  - `Limit (cost=1553.05..1553.80 rows=297 width=37) (actual rows=300 loops=1)`
+  - `Buffers: shared hit=836`
+  - `Buffers: shared hit=836`
+  - `-> Bitmap Heap Scan on vfs_entries (cost=818.07..1540.86 rows=297 width=37) (actual rows=300 loops=1)`
+  - `Buffers: shared hit=836`
+  - `-> Bitmap Index Scan on ix_vfs_entries_live_path (cost=0.00..817.25 rows=300 width=0) (actual rows=300 loops=1)`
+- pending rows of 300 listed paths [force_generic_plan]
+  - `Limit (cost=1663.30..1664.05 rows=297 width=37) (actual rows=300 loops=1)`
+  - `Buffers: shared hit=836`
+  - `Buffers: shared hit=836`
+  - `-> Bitmap Heap Scan on vfs_entries (cost=817.32..1651.11 rows=297 width=37) (actual rows=300 loops=1)`
+  - `Buffers: shared hit=836`
+  - `-> Bitmap Index Scan on ix_vfs_entries_live_path (cost=0.00..817.25 rows=300 width=0) (actual rows=300 loops=1)`
+- pending rows of 32,668 listed paths [auto]
+  - `Limit (cost=4828.54..4853.54 rows=10001 width=37) (actual rows=10001 loops=1)`
+  - `Buffers: shared hit=1329`
+  - `Buffers: shared hit=1329`
+  - `-> Seq Scan on vfs_entries (cost=81.67..2518.76 rows=32332 width=37) (actual rows=32668 loops=1)`
+  - `Rows Removed by Filter: 9545`
+  - `Buffers: shared hit=1329`
+- pending rows of 32,668 listed paths [force_generic_plan]
+  - `Limit (cost=0.29..4988.12 rows=10001 width=37) (actual rows=10001 loops=1)`
+  - `Buffers: shared hit=22019`
+  - `-> Index Scan using ix_vfs_entries_live_path on vfs_entries (cost=0.29..16125.34 rows=32332 width=37) (actual rows=10001 loops=1)`
+  - `Index Cond: ((path)::text = ANY ((ARRAY[...])::text[]))`
+  - `Buffers: shared hit=22019`
+  - `Buffers: shared hit=14`
+- ids of one folder, limit 5,001 [auto]
+  - `Limit (cost=0.29..8.31 rows=1 width=8) (actual rows=200 loops=1)`
+  - `Buffers: shared hit=44`
+  - `-> Index Scan using ix_vfs_entries_live_path on vfs_entries (cost=0.29..8.31 rows=1 width=8) (actual rows=200 loops=1)`
+  - `Index Cond: (((path)::text > '/other/d1/'::text) AND ((path)::text < '/other/d10'::text))`
+  - `Buffers: shared hit=44`
+  - `Buffers: shared hit=14`
+- ids of one folder, limit 5,001 [force_generic_plan]
+  - `Limit (cost=10.45..571.81 rows=211 width=8) (actual rows=200 loops=1)`
+  - `Buffers: shared hit=14`
+  - `-> Bitmap Heap Scan on vfs_entries (cost=10.45..571.81 rows=211 width=8) (actual rows=200 loops=1)`
+  - `Buffers: shared hit=14`
+  - `-> Bitmap Index Scan on ix_vfs_entries_live_path (cost=0.00..10.40 rows=211 width=0) (actual rows=200 loops=1)`
+  - `Index Cond: (((path)::text > $1) AND ((path)::text < $2))`
+- ids of a folder of 40,000, limit 5,001 [auto]
+  - `Limit (cost=0.00..247.31 rows=5001 width=8) (actual rows=5001 loops=1)`
+  - `Buffers: shared hit=161`
+  - `-> Seq Scan on vfs_entries (cost=0.00..1962.19 rows=39679 width=8) (actual rows=5001 loops=1)`
+  - `Rows Removed by Filter: 1`
+  - `Buffers: shared hit=161`
+  - `Buffers: shared hit=9`
+- ids of a folder of 40,000, limit 5,001 [force_generic_plan]
+  - `Limit (cost=10.45..571.81 rows=211 width=8) (actual rows=5001 loops=1)`
+  - `Buffers: shared hit=379`
+  - `-> Bitmap Heap Scan on vfs_entries (cost=10.45..571.81 rows=211 width=8) (actual rows=5001 loops=1)`
+  - `Buffers: shared hit=379`
+  - `-> Bitmap Index Scan on ix_vfs_entries_live_path (cost=0.00..10.40 rows=211 width=0) (actual rows=40200 loops=1)`
+  - `Index Cond: (((path)::text > $1) AND ((path)::text < $2))`
+- ids of 200 folders, limit 5,001 [auto]
+  - `Limit (cost=929.29..3484.75 rows=1178 width=8) (actual rows=5001 loops=1)`
+  - `Buffers: shared hit=767`
+  - `-> Bitmap Heap Scan on vfs_entries (cost=929.29..3484.75 rows=1178 width=8) (actual rows=5001 loops=1)`
+  - `Buffers: shared hit=767`
+  - `-> BitmapOr (cost=929.29..929.29 rows=1194 width=0) (actual rows=0 loops=1)`
+  - `Buffers: shared hit=610`
+- ids of 200 folders, limit 5,001 [force_generic_plan]
+  - `Limit (cost=1000.00..6442.24 rows=5001 width=8) (actual rows=5001 loops=1)`
+  - `Buffers: shared hit=164`
+  - `Buffers: shared hit=164`
+  - `-> Parallel Seq Scan on vfs_entries (cost=0.00..26408.49 rows=15719 width=8) (actual rows=2539 loops=2)`
+  - `Rows Removed by Filter: 0`
+  - `Buffers: shared hit=164`
+- 30,000 ids met with a small folder [auto]
+  - `Bitmap Heap Scan on vfs_entries (cost=16.55..58.07 rows=1 width=16) (actual rows=0 loops=1)`
+  - `Buffers: shared hit=12`
+  - `-> BitmapAnd (cost=16.55..16.55 rows=1 width=0) (actual rows=0 loops=1)`
+  - `Buffers: shared hit=12`
+  - `-> Bitmap Index Scan on ix_vfs_entries_encoded_kind (cost=0.00..5.90 rows=214 width=0) (actual rows=802 loops=1)`
+  - `Index Cond: (encoded = true)`
+- 30,000 ids met with a small folder [force_generic_plan]
+  - `Bitmap Heap Scan on vfs_entries (cost=16.55..58.07 rows=1 width=16) (actual rows=0 loops=1)`
+  - `Buffers: shared hit=12`
+  - `-> BitmapAnd (cost=16.55..16.55 rows=1 width=0) (actual rows=0 loops=1)`
+  - `Buffers: shared hit=12`
+  - `-> Bitmap Index Scan on ix_vfs_entries_encoded_kind (cost=0.00..5.90 rows=214 width=0) (actual rows=802 loops=1)`
+  - `Index Cond: (encoded = true)`
+- 30,000 ids met with a large folder [auto]
+  - `Bitmap Heap Scan on vfs_entries (cost=16.55..58.07 rows=1 width=16) (actual rows=200 loops=1)`
+  - `Buffers: shared hit=231`
+  - `-> BitmapAnd (cost=16.55..16.55 rows=1 width=0) (actual rows=0 loops=1)`
+  - `Buffers: shared hit=224`
+  - `-> Bitmap Index Scan on ix_vfs_entries_encoded_kind (cost=0.00..5.90 rows=214 width=0) (actual rows=802 loops=1)`
+  - `Index Cond: (encoded = true)`
+- 30,000 ids met with a large folder [force_generic_plan]
+  - `Bitmap Heap Scan on vfs_entries (cost=16.55..58.07 rows=1 width=16) (actual rows=200 loops=1)`
+  - `Buffers: shared hit=231`
+  - `-> BitmapAnd (cost=16.55..16.55 rows=1 width=0) (actual rows=0 loops=1)`
+  - `Buffers: shared hit=224`
+  - `-> Bitmap Index Scan on ix_vfs_entries_encoded_kind (cost=0.00..5.90 rows=214 width=0) (actual rows=802 loops=1)`
+  - `Index Cond: (encoded = true)`
+- BRANCHES: ids of one folder [auto]
+  - `Limit (cost=0.29..8.32 rows=1 width=8) (actual rows=200 loops=1)`
+  - `Buffers: shared hit=44`
+  - `-> Subquery Scan on b0 (cost=0.29..8.32 rows=1 width=8) (actual rows=200 loops=1)`
+  - `Buffers: shared hit=44`
+  - `-> Limit (cost=0.29..8.31 rows=1 width=29) (actual rows=200 loops=1)`
+  - `Buffers: shared hit=44`
+- BRANCHES: ids of one folder [force_generic_plan]
+  - `Limit (cost=579.95..582.59 rows=211 width=8) (actual rows=200 loops=1)`
+  - `Buffers: shared hit=14`
+  - `-> Subquery Scan on b0 (cost=579.95..582.59 rows=211 width=8) (actual rows=200 loops=1)`
+  - `Buffers: shared hit=14`
+  - `-> Limit (cost=579.95..580.48 rows=211 width=29) (actual rows=200 loops=1)`
+  - `Buffers: shared hit=14`
+- BRANCHES: ids of a folder of 40,000 [auto]
+  - `Limit (cost=579.95..582.59 rows=211 width=8) (actual rows=5001 loops=1)`
+  - `Buffers: shared hit=1480`
+  - `-> Subquery Scan on b0 (cost=579.95..582.59 rows=211 width=8) (actual rows=5001 loops=1)`
+  - `Buffers: shared hit=1480`
+  - `-> Limit (cost=579.95..580.48 rows=211 width=29) (actual rows=5001 loops=1)`
+  - `Buffers: shared hit=1480`
+- BRANCHES: ids of a folder of 40,000 [force_generic_plan]
+  - `Limit (cost=579.95..582.59 rows=211 width=8) (actual rows=5001 loops=1)`
+  - `Buffers: shared hit=1480`
+  - `-> Subquery Scan on b0 (cost=579.95..582.59 rows=211 width=8) (actual rows=5001 loops=1)`
+  - `Buffers: shared hit=1480`
+  - `-> Limit (cost=579.95..580.48 rows=211 width=29) (actual rows=5001 loops=1)`
+  - `Buffers: shared hit=1480`
+- BRANCHES: ids of 200 folders [auto]
+  - `Limit (cost=0.29..5050.55 rows=1239 width=8) (actual rows=5001 loops=1)`
+  - `Buffers: shared hit=802`
+  - `Buffers: shared hit=802`
+  - `-> Subquery Scan on b0 (cost=0.29..8.32 rows=1 width=8) (actual rows=200 loops=1)`
+  - `Buffers: shared hit=39`
+  - `-> Limit (cost=0.29..8.31 rows=1 width=29) (actual rows=200 loops=1)`
+- BRANCHES: ids of 200 folders [force_generic_plan]
+  - `Limit (cost=579.95..14344.47 rows=5001 width=8) (actual rows=5001 loops=1)`
+  - `Buffers: shared hit=344`
+  - `Buffers: shared hit=344`
+  - `-> Subquery Scan on b0 (cost=579.95..582.59 rows=211 width=8) (actual rows=200 loops=1)`
+  - `Buffers: shared hit=12`
+  - `-> Limit (cost=579.95..580.48 rows=211 width=29) (actual rows=200 loops=1)`
+- FENCED: 30,000 ids met with a small folder [auto]
+  - `Index Scan using ix_vfs_entries_encoded_kind on vfs_entries (cost=75.29..442.08 rows=1 width=16) (actual rows=0 loops=1)`
+  - `Index Cond: (encoded = true)`
+  - `Rows Removed by Filter: 203`
+  - `Buffers: shared hit=24`
+  - `Buffers: shared hit=14`
+- FENCED: 30,000 ids met with a small folder [force_generic_plan]
+  - `Index Scan using ix_vfs_entries_encoded_kind on vfs_entries (cost=0.29..8391.01 rows=1 width=16) (actual rows=0 loops=1)`
+  - `Index Cond: (encoded = true)`
+  - `Rows Removed by Filter: 203`
+  - `Buffers: shared hit=24`
+  - `Buffers: shared hit=14`
+- FENCED: 30,000 ids met with a large folder [auto]
+  - `Index Scan using ix_vfs_entries_encoded_kind on vfs_entries (cost=75.29..442.08 rows=1 width=16) (actual rows=200 loops=1)`
+  - `Index Cond: (encoded = true)`
+  - `Rows Removed by Filter: 3`
+  - `Buffers: shared hit=24`
+  - `Buffers: shared hit=14`
+- FENCED: 30,000 ids met with a large folder [force_generic_plan]
+  - `Index Scan using ix_vfs_entries_encoded_kind on vfs_entries (cost=0.29..8391.01 rows=1 width=16) (actual rows=200 loops=1)`
+  - `Index Cond: (encoded = true)`
+  - `Rows Removed by Filter: 3`
+  - `Buffers: shared hit=24`
+  - `Buffers: shared hit=14`
+- BY ID: pending rows of 300 ids [auto]
+  - `Limit (cost=653.22..653.96 rows=297 width=37) (actual rows=98 loops=1)`
+  - `Buffers: shared hit=616`
+  - `Buffers: shared hit=616`
+  - `-> Index Scan using vfs_entries_pkey on vfs_entries (cost=0.29..641.02 rows=297 width=37) (actual rows=98 loops=1)`
+  - `Index Cond: (id = ANY (ARRAY[...]))`
+  - `Rows Removed by Filter: 202`
+- BY ID: pending rows of 300 ids [force_generic_plan]
+  - `Limit (cost=653.22..653.96 rows=297 width=37) (actual rows=98 loops=1)`
+  - `Buffers: shared hit=616`
+  - `Buffers: shared hit=616`
+  - `-> Index Scan using vfs_entries_pkey on vfs_entries (cost=0.29..641.02 rows=297 width=37) (actual rows=98 loops=1)`
+  - `Index Cond: (id = ANY (ARRAY[...]))`
+  - `Rows Removed by Filter: 202`
+
+### no file awaits the index
+
+- pending rows of 300 listed paths [auto]
+  - `Limit (cost=6.45..6.46 rows=1 width=37) (actual rows=0 loops=1)`
+  - `Buffers: shared hit=2`
+  - `Buffers: shared hit=2`
+  - `-> Index Scan using ix_vfs_entries_encoded_kind on vfs_entries (cost=0.29..6.44 rows=1 width=37) (actual rows=0 loops=1)`
+  - `Index Cond: (encoded = false)`
+  - `Buffers: shared hit=2`
+- pending rows of 300 listed paths [force_generic_plan]
+  - `Limit (cost=6.45..6.46 rows=1 width=37) (actual rows=0 loops=1)`
+  - `Buffers: shared hit=2`
+  - `Buffers: shared hit=2`
+  - `-> Index Scan using ix_vfs_entries_encoded_kind on vfs_entries (cost=0.29..6.44 rows=1 width=37) (actual rows=0 loops=1)`
+  - `Index Cond: (encoded = false)`
+  - `Buffers: shared hit=2`
+- pending rows of 32,668 listed paths [auto]
+  - `Limit (cost=46.91..46.92 rows=1 width=37) (actual rows=0 loops=1)`
+  - `Buffers: shared hit=2`
+  - `Buffers: shared hit=2`
+  - `-> Index Scan using ix_vfs_entries_encoded_kind on vfs_entries (cost=0.29..46.90 rows=1 width=37) (actual rows=0 loops=1)`
+  - `Index Cond: (encoded = false)`
+  - `Buffers: shared hit=2`
+- pending rows of 32,668 listed paths [force_generic_plan]
+  - `Limit (cost=46.91..46.92 rows=1 width=37) (actual rows=0 loops=1)`
+  - `Buffers: shared hit=2`
+  - `Buffers: shared hit=2`
+  - `-> Index Scan using ix_vfs_entries_encoded_kind on vfs_entries (cost=0.29..46.90 rows=1 width=37) (actual rows=0 loops=1)`
+  - `Index Cond: (encoded = false)`
+  - `Buffers: shared hit=2`
+- FENCED: 30,000 ids met with a small folder [auto]
+  - `Seq Scan on vfs_entries (cost=75.00..4090.92 rows=150 width=16) (actual rows=0 loops=1)`
+  - `Rows Removed by Filter: 42213`
+  - `Buffers: shared hit=2644`
+  - `Buffers: shared hit=12`
+- FENCED: 30,000 ids met with a small folder [force_generic_plan]
+  - `Index Scan using vfs_entries_pkey on vfs_entries (cost=0.29..13018.48 rows=150 width=16) (actual rows=0 loops=1)`
+  - `Index Cond: (id = ANY (ARRAY[...]))`
+  - `Rows Removed by Filter: 30000`
+  - `Buffers: shared hit=60946`
+  - `Buffers: shared hit=12`
+- FENCED: 30,000 ids met with a large folder [auto]
+  - `Seq Scan on vfs_entries (cost=75.00..4090.92 rows=150 width=16) (actual rows=29998 loops=1)`
+  - `Rows Removed by Filter: 12215`
+  - `Buffers: shared hit=2644`
+  - `Buffers: shared hit=12`
+- FENCED: 30,000 ids met with a large folder [force_generic_plan]
+  - `Index Scan using vfs_entries_pkey on vfs_entries (cost=0.29..13018.48 rows=150 width=16) (actual rows=29998 loops=1)`
+  - `Index Cond: (id = ANY (ARRAY[...]))`
+  - `Rows Removed by Filter: 2`
+  - `Buffers: shared hit=60946`
+  - `Buffers: shared hit=12`
+- BY ID: pending rows of 300 ids [auto]
+  - `Limit (cost=6.45..6.46 rows=1 width=37) (actual rows=0 loops=1)`
+  - `Buffers: shared hit=2`
+  - `Buffers: shared hit=2`
+  - `-> Index Scan using ix_vfs_entries_encoded_kind on vfs_entries (cost=0.29..6.44 rows=1 width=37) (actual rows=0 loops=1)`
+  - `Index Cond: (encoded = false)`
+  - `Buffers: shared hit=2`
+- BY ID: pending rows of 300 ids [force_generic_plan]
+  - `Limit (cost=6.45..6.46 rows=1 width=37) (actual rows=0 loops=1)`
+  - `Buffers: shared hit=2`
+  - `Buffers: shared hit=2`
+  - `-> Index Scan using ix_vfs_entries_encoded_kind on vfs_entries (cost=0.29..6.44 rows=1 width=37) (actual rows=0 loops=1)`
+  - `Index Cond: (encoded = false)`
+  - `Buffers: shared hit=2`

@@ -1,0 +1,719 @@
+diff src_orig/vfs/base.py src/vfs/base.py
+--- src_orig/vfs/base.py
++++ src/vfs/base.py
+@@ -191,6 +191,7 @@
+     TwoPathOperation,
+ )
+ from vfs.pairs import coerce_pairs, cross_copy_refusal, plan_two_path, run_cross_groups
++from vfs.params import cli_violation, read_once
+ from vfs.params import normalize_columns, param_violation
+ from vfs.paths import (
+     DESTROY_ADDRESS,
+@@ -2130,6 +2131,7 @@
+ 
+         Returns :class:`Rows`; missing or hidden paths answer ``not_found``, directories answer ``wrong_kind``.
+         """
++        paths = read_once(paths)
+         call: dict[str, object] = {
+             "path": path,
+             "paths": paths,
+@@ -2173,6 +2175,7 @@
+         refused with ``budget_exhausted`` when it has passed through more kernels than ``hop_budget``
+         allows, as :meth:`ls` and :meth:`tree` are.
+         """
++        paths = read_once(paths)
+         call: dict[str, object] = {"path": path, "paths": paths, "columns": columns, "authority": authority}
+         wrong = self._gate_params("stat", **call)
+         if wrong is not None:
+@@ -2210,6 +2213,7 @@
+         ``wrong_kind``, and mounts without version history answer ``unsupported``. A batch cut short by the
+         time budget returns the rows collected in time with a ``truncated`` warning.
+         """
++        paths = read_once(paths)
+         call: dict[str, object] = {
+             "path": path,
+             "paths": paths,
+@@ -2261,6 +2265,7 @@
+         A batch in ``paths`` takes no page. An unpaged listing runs within a time budget and returns
+         the rows collected in time with a ``truncated`` warning when cut short.
+         """
++        paths = read_once(paths)
+         call: dict[str, object] = {
+             "path": path,
+             "paths": paths,
+@@ -2514,6 +2519,7 @@
+         that is not a list of :class:`EditOperation` is refused with ``invalid``.
+         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
+         """
++        paths = read_once(paths)
+         call: dict[str, object] = {
+             "path": path,
+             "old": old,
+@@ -2598,6 +2604,7 @@
+         Every committed delete records who made it and each claimed root in the mount's trash history, kept for the
+         mount's ``history_days`` (365 by default, and never shorter than ``trash_days``).
+         """
++        paths = read_once(paths)
+         call: dict[str, object] = {
+             "path": path,
+             "paths": paths,
+@@ -2669,6 +2676,7 @@
+         in the mount's trash history, kept for the mount's ``history_days`` (365 by default, and never shorter than
+         ``trash_days``).
+         """
++        paths = read_once(paths)
+         call: dict[str, object] = {
+             "path": path,
+             "paths": paths,
+@@ -3175,6 +3183,7 @@
+         ``read_only``; and a mount whose storage keeps no bit, or masks ``chmod``, is ``unsupported``. One
+         call on one mount changes every target or none: one refused target refuses the mount's batch.
+         """
++        paths = read_once(paths)
+         call: dict[str, object] = {"path": path, "paths": paths, "executable": executable, "authority": authority}
+         wrong = self._gate_params("chmod", **call)
+         if wrong is not None:
+@@ -3243,6 +3252,10 @@
+         stage that reaches it returns what it finished, with one ``truncated`` warning that says what would shrink the
+         search. A pattern that cannot be parsed is refused with ``invalid``.
+         """
++        paths = read_once(paths)
++        ext = read_once(ext)
++        ext_not = read_once(ext_not)
++        globs_not = read_once(globs_not)
+         call: dict[str, object] = {
+             "pattern": pattern,
+             "paths": paths,
+@@ -3342,6 +3355,11 @@
+         returns the matches found so far, with one ``truncated`` warning. A pattern in ``globs`` or
+         ``globs_not`` that cannot be parsed is refused with ``invalid``.
+         """
++        paths = read_once(paths)
++        ext = read_once(ext)
++        ext_not = read_once(ext_not)
++        globs = read_once(globs)
++        globs_not = read_once(globs_not)
+         call: dict[str, object] = {
+             "pattern": pattern,
+             "paths": paths,
+@@ -3469,6 +3487,11 @@
+         made. A root that is not there is an error for that root, beside the rows of the roots that are.
+         A pattern in ``globs`` or ``globs_not`` that cannot be parsed is refused with ``invalid``.
+         """
++        paths = read_once(paths)
++        ext = read_once(ext)
++        ext_not = read_once(ext_not)
++        globs = read_once(globs)
++        globs_not = read_once(globs_not)
+         call: dict[str, object] = {
+             "query": query,
+             "limit": limit,
+@@ -3562,6 +3585,9 @@
+             "limit": limit,
+             "columns": columns,
+         }
++        paths = read_once(paths)
++        edge_types = read_once(edge_types)
++        edge_types_not = read_once(edge_types_not)
+         call: dict[str, object] = {"path": path, "paths": paths, "authority": authority, **kwargs}
+         wrong = self._gate_params("traverse", **call)
+         if wrong is not None:
+@@ -3710,6 +3736,8 @@
+         authority: Authority | None,
+     ) -> Run:
+         """Shared body of :meth:`cli` and :meth:`_tool_cli`."""
++        if (problem := cli_violation({"line": line, "cwd": cwd, "stdin": stdin, "authority": authority})) is not None:
++            return refused_line(classified(ErrorKind.invalid, detail=problem))
+         if self in decisions.current_context().consulting:
+             return refused_line(classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL))
+         if (resolved_cwd := resolve_path(cwd)).path is not None and (
+@@ -3747,6 +3775,9 @@
+         state, that state is stored before the reply is cut and returned. A store that cannot be
+         read refuses the line, and one that cannot be written leaves the result with a warning.
+         """
++        given = {"line": line, "stdin": stdin, "authority": authority} | ({} if cwd is None else {"cwd": cwd})
++        if (problem := cli_violation(given)) is not None:
++            return refused_line(classified(ErrorKind.invalid, detail=problem))
+         if self in decisions.current_context().consulting:
+             return refused_line(classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL))
+         if (
+@@ -4021,7 +4052,7 @@
+         if isinstance(full, ResultError):
+             return False
+         if view_name(full) == "mcp":
+-            words = tuple(args) if isinstance(args, (tuple, list)) else ()
++            words = read_once(args)
+             who = caller_for(authority, self._default_authority, op="exec")
+             with self._mcp.view(who) as servers:
+                 return await answer_mcp_takes_stdin(
+@@ -4042,7 +4073,7 @@
+             return False
+         return await answer_bin_takes_stdin(
+             found,
+-            tuple(args) if isinstance(args, (tuple, list)) else (),
++            read_once(args),
+             places=self._tool_places,
+             default_deadline_ms=self.shell_deadline_ms(),
+         )
+@@ -4144,7 +4175,7 @@
+         the answer where that entry is not there for the caller, or is a stored file, which no first line runs.
+         """
+         # The words and the environment are read once, so the storage is handed exactly what the gate judged.
+-        words = tuple(args) if isinstance(args, (tuple, list)) else args
++        words = read_once(args)
+         environment = dict(env) if isinstance(env, Mapping) else env
+         asked: dict[str, Any] = {"args": words, "arguments": arguments, "stdin": stdin, "cwd": cwd, "env": environment}
+         call: dict[str, object] = {"path": path, "authority": authority, **asked}
+diff src_orig/vfs/call_log.py src/vfs/call_log.py
+--- src_orig/vfs/call_log.py
++++ src/vfs/call_log.py
+@@ -14,6 +14,7 @@
+ 
+ import asyncio
+ import functools
++import itertools
+ import inspect
+ import json
+ import logging
+@@ -920,13 +921,13 @@
+             if count == 1:
+                 return (raw_batch.first_path, None, 1, None)
+             return (None, None, count, _encode_paths(raw_batch.paths))
+-        if isinstance(raw_batch, (list, tuple)):
++        if isinstance(raw_batch, Sequence) and not isinstance(raw_batch, (str, bytes, bytearray)):
+             count = len(raw_batch)
+             if count == 0:
+                 return (None, None, 0, None)
+             if count == 1:
+                 return (_normalize_path(_element_path(raw_batch[0])), None, 1, None)
+-            kept = [p for item in raw_batch[:LOG_PATHS] if (p := _normalize_path(_element_path(item))) is not None]
++            kept = [p for item in itertools.islice(raw_batch, LOG_PATHS) if (p := _normalize_path(_element_path(item))) is not None]
+             return (None, None, count, _encode_paths(kept))
+         return (None, None, 0, None)
+ 
+diff src_orig/vfs/mcp/testing.py src/vfs/mcp/testing.py
+--- src_orig/vfs/mcp/testing.py
++++ src/vfs/mcp/testing.py
+@@ -804,7 +804,7 @@
+                 stderr_parts.append(txt)
+             else:
+                 warnings.append(_block_warning(b_idx, "text block missing string text"))
+-    return Run(ops=(), stdout="", stderr="\n".join(stderr_parts), exit_code=1, errors=warnings, **extras)
++    return Run.model_validate({"ops": (), "stdout": "", "stderr": "\n".join(stderr_parts), "exit_code": 1, "errors": warnings, **extras}, context={"vfs.from_payload": True})
+ 
+ 
+ def _foreign_structured_only_rows(
+@@ -832,7 +832,7 @@
+             warnings.append(
+                 truncated_warning("structuredContent text row exceeds payload budget", elided={"blocks": 1})
+             )
+-    return Rows[EntryRow](ops=(), rows=tuple(foreign_rows), errors=warnings, **extras)
++    return Rows[EntryRow].model_validate({"ops": (), "rows": tuple(foreign_rows), "errors": warnings, **extras}, context={"vfs.from_payload": True})
+ 
+ 
+ def _foreign_media_row(
+@@ -1106,4 +1106,4 @@
+         extras["links"] = links_extra
+     if vfs_blocks_extra:
+         extras["vfs.blocks"] = vfs_blocks_extra
+-    return Rows[EntryRow](ops=(), rows=tuple(foreign_rows), errors=warnings, **extras)
++    return Rows[EntryRow].model_validate({"ops": (), "rows": tuple(foreign_rows), "errors": warnings, **extras}, context={"vfs.from_payload": True})
+diff src_orig/vfs/mcp_servers/transport.py src/vfs/mcp_servers/transport.py
+--- src_orig/vfs/mcp_servers/transport.py
++++ src/vfs/mcp_servers/transport.py
+@@ -49,6 +49,7 @@
+ 
+ from pydantic import TypeAdapter, ValidationError
+ 
++from vfs.params import _is_sequence
+ from vfs.credentials import Credential
+ from vfs.mcp_servers.reply import (
+     BytesReplyBlock,
+@@ -367,7 +368,7 @@
+             store=store,
+             caller_connections=connections,
+         )
+-    if isinstance(server, (list, tuple)):
++    if _is_sequence(server):
+         if not server:
+             msg = "add_mcp server command must not be empty"
+             raise ValueError(msg)
+diff src_orig/vfs/models/edge.py src/vfs/models/edge.py
+--- src_orig/vfs/models/edge.py
++++ src/vfs/models/edge.py
+@@ -31,6 +31,8 @@
+ import math
+ from typing import Any, Final
+ 
++from vfs.models.keys import FROM_PAYLOAD, refuse_unknown_keys
++from pydantic import ValidationInfo, model_validator
+ from pydantic import BaseModel, ModelWrapValidatorHandler, PrivateAttr, ValidationInfo, field_validator, model_validator
+ 
+ from vfs.models.entry import relative_spelling
+@@ -58,6 +60,11 @@
+     _relative_source: str | None = PrivateAttr(default=None)
+     _relative_target: str | None = PrivateAttr(default=None)
+ 
++    @model_validator(mode="before")
++    @classmethod
++    def _refuse_unknown_keys(cls, data: Any) -> Any:
++        return refuse_unknown_keys(cls, data, dropped=frozenset(cls.model_computed_fields))
++
+     @model_validator(mode="wrap")
+     @classmethod
+     def _keep_relative_spelling(cls, data: Any, handler: ModelWrapValidatorHandler[Edge]) -> Edge:
+diff src_orig/vfs/models/entry.py src/vfs/models/entry.py
+--- src_orig/vfs/models/entry.py
++++ src/vfs/models/entry.py
+@@ -36,6 +36,8 @@
+ from datetime import UTC, datetime
+ from typing import Annotated, Any, Final, Literal, Self
+ 
++from vfs.models.keys import FROM_PAYLOAD, refuse_unknown_keys
++from pydantic import ValidationInfo, model_validator
+ from pydantic import (
+     BaseModel,
+     ConfigDict,
+@@ -182,6 +184,11 @@
+     # The caller's relative spelling of ``path``, kept for a tool's context; None when absolute.
+     _relative_path: str | None = PrivateAttr(default=None)
+ 
++    @model_validator(mode="before")
++    @classmethod
++    def _refuse_unknown_keys(cls, data: Any) -> Any:
++        return refuse_unknown_keys(cls, data, dropped=frozenset(cls.model_computed_fields))
++
+     # --- Derived relationship paths -----------------------------------------
+ 
+     @computed_field
+@@ -436,6 +443,11 @@
+ 
+     model_config = ConfigDict(frozen=True)
+ 
++    @model_validator(mode="before")
++    @classmethod
++    def _refuse_unknown_keys(cls, data: Any, info: ValidationInfo) -> Any:
++        return refuse_unknown_keys(cls, data, info)
++
+     path: Path
+ 
+     def with_mount(self, mount: str) -> Self:
+@@ -474,6 +486,11 @@
+ 
+     model_config = ConfigDict(frozen=True)
+ 
++    @model_validator(mode="before")
++    @classmethod
++    def _refuse_unknown_keys(cls, data: Any, info: ValidationInfo) -> Any:
++        return refuse_unknown_keys(cls, data, info)
++
+     number: int
+     start: int
+     end: int
+@@ -507,6 +524,11 @@
+ 
+     model_config = ConfigDict(frozen=True)
+ 
++    @model_validator(mode="before")
++    @classmethod
++    def _refuse_unknown_keys(cls, data: Any, info: ValidationInfo) -> Any:
++        return refuse_unknown_keys(cls, data, info)
++
+     start: int
+     end: int
+     score: float
+Only in src/vfs/models: keys.py
+diff src_orig/vfs/params.py src/vfs/params.py
+--- src_orig/vfs/params.py
++++ src/vfs/params.py
+@@ -340,6 +340,21 @@
+ # ---------------------------------------------------------------------------
+ 
+ 
++CLI_PARAMS = (
++    ParamSpec("line", "str", required=True, nullable=False),
++    ParamSpec("cwd", "str", nullable=False),
++    ParamSpec("stdin", "bytes", nullable=False),
++    ParamSpec("authority", "authority"),
++)
++
++
++def cli_violation(params):
++    for spec in CLI_PARAMS:
++        if spec.name in params and (problem := _check_value("cli", spec, params[spec.name])) is not None:
++            return problem
++    return None
++
++
+ def param_violation(op: Op, params: Mapping[str, object]) -> str | None:
+     """First ingress violation for *op* against the supplied *params*.
+ 
+@@ -367,6 +382,14 @@
+     return None
+ 
+ 
++def _is_sequence(value: object) -> TypeGuard[Sequence[object]]:
++    return isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray, memoryview))
++
++
++def read_once(value):
++    return tuple(value) if _is_sequence(value) else value
++
++
+ def normalize_columns(columns: AbstractSet[str] | Sequence[str] | None) -> frozenset[str] | None:
+     """Return *columns* as a ``frozenset`` (or ``None`` when omitted), preserving an existing ``frozenset``."""
+     if columns is None or isinstance(columns, frozenset):
+@@ -475,16 +498,14 @@
+ 
+ 
+ def _check_str_seq(op: Op, spec: ParamSpec, value: object) -> str | None:
+-    if not isinstance(value, (tuple, list)):
+-        return f"{op} {spec.name} must be a tuple of strings, got {type(value).__name__}"
++    if not _is_sequence(value):
++        return f"{op} {spec.name} must be a sequence of strings, got {type(value).__name__}"
+     return _check_items(op, spec, value)
+ 
+ 
+ def _is_str_set_container(value: object) -> TypeGuard[AbstractSet[object] | Sequence[object]]:
+     """Whether *value* is a set or non-string/bytes sequence admitted for a ``str_set`` parameter."""
+-    return isinstance(value, AbstractSet) or (
+-        isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray, memoryview))
+-    )
++    return isinstance(value, AbstractSet) or _is_sequence(value)
+ 
+ 
+ def _check_str_set(op: Op, spec: ParamSpec, value: object) -> str | None:
+@@ -621,17 +642,17 @@
+     if isinstance(rule, Disjoint):
+         left = params.get(rule.left) or ()
+         right = params.get(rule.right) or ()
+-        if isinstance(left, (tuple, list)) and isinstance(right, (tuple, list)) and set(left) & set(right):
++        if _is_sequence(left) and _is_sequence(right) and set(left) & set(right):
+             return rule.msg
+         return None
+     if isinstance(rule, Words):
+         words = params.get(rule.param) or ()
+-        held = isinstance(words, (tuple, list)) and any(_NUL in str(word) for word in words)
++        held = _is_sequence(words) and any(_NUL in str(word) for word in words)
+         return f"{op} {rule.param} items must not hold a NUL character" if held else None
+     if isinstance(rule, Environment):
+         return _environment_violation(op, rule.param, params.get(rule.param))
+     items = params.get(rule.param) or ()
+-    for item in items if isinstance(items, (tuple, list)) else ():
++    for item in items if _is_sequence(items) else ():
+         try:
+             validate_segment(str(item), f"{op} {rule.param} item")
+         except ValueError as exc:
+@@ -663,6 +684,6 @@
+     value = params.get(spec.name)
+     if value is None:
+         return False
+-    if spec.kind == "str_seq" and isinstance(value, (tuple, list)):
++    if spec.kind == "str_seq" and _is_sequence(value):
+         return len(value) > 0
+     return True
+diff src_orig/vfs/results/envelope.py src/vfs/results/envelope.py
+--- src_orig/vfs/results/envelope.py
++++ src/vfs/results/envelope.py
+@@ -47,6 +47,8 @@
+ from dataclasses import dataclass
+ from typing import TYPE_CHECKING, Any, ClassVar, Final, Generic, Self, TypeVar, cast, get_args, overload
+ 
++from vfs.models.keys import FROM_PAYLOAD, refuse_unknown_keys
++from pydantic import ValidationInfo, model_validator
+ from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+ 
+ from vfs.models import Row
+@@ -199,7 +201,7 @@
+ 
+     @model_validator(mode="before")
+     @classmethod
+-    def _drop_stored_verdict(cls, data: Any) -> Any:
++    def _drop_stored_verdict(cls, data: Any, info: ValidationInfo) -> Any:
+         """Drop any stored verdict before validation, and refuse an answer of the old shape.
+ 
+         ``success`` on inbound data is ignored and re-derived — a wire
+@@ -215,7 +217,7 @@
+         if "success" in data:
+             data = dict(data)
+             data.pop("success")
+-        return data
++        return refuse_unknown_keys(cls, data, info)
+ 
+     # -------------------------------------------------------------------
+     # Verdict and evidence accessors — all derived
+@@ -404,7 +406,7 @@
+         for tests.
+         """
+         if strict:
+-            return cls.model_validate(payload)
++            return cls.model_validate(payload, context=FROM_PAYLOAD)
+         return cls.from_payload_indexed(payload)[0]
+ 
+     @classmethod
+@@ -442,7 +444,7 @@
+                     )
+                 )
+             try:
+-                built = cls.model_validate(data | items | {"errors": errors})
++                built = cls.model_validate(data | items | {"errors": errors}, context=FROM_PAYLOAD)
+             except ValidationError as exc:
+                 errors.append(_quarantine(dict(data), exc, cls._envelope_quarantine_severity, "envelope fields"))
+                 built = cls(**items, errors=errors)
+@@ -1147,7 +1149,7 @@
+     index_map: dict[int, int] = {}
+     for wire_idx, item in enumerate(items):
+         try:
+-            valid.append(model.model_validate(item))
++            valid.append(model.model_validate(item, context=FROM_PAYLOAD))
+             index_map[wire_idx] = len(valid) - 1
+         except Exception as exc:  # quarantine, never poison siblings
+             quarantined.append(_quarantine(item, exc, Severity.warning, what))
+diff src_orig/vfs/results/execution.py src/vfs/results/execution.py
+--- src_orig/vfs/results/execution.py
++++ src/vfs/results/execution.py
+@@ -15,6 +15,8 @@
+ from collections.abc import Iterable, Mapping
+ from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, NamedTuple, NoReturn, Self, cast
+ 
++from vfs.models.keys import FROM_PAYLOAD, refuse_unknown_keys
++from pydantic import ValidationInfo, model_validator
+ from pydantic import BaseModel, Field, field_validator
+ 
+ from vfs.result_errors import ErrorKind, Severity, kind_family
+@@ -72,6 +74,11 @@
+     left out.
+     """
+ 
++    @model_validator(mode="before")
++    @classmethod
++    def _refuse_unknown_keys(cls, data: Any, info: ValidationInfo) -> Any:
++        return refuse_unknown_keys(cls, data, info)
++
+     stream: Literal["stdout", "stderr"]
+     """Which stream the file holds: ``stdout`` or ``stderr``."""
+     path: str
+@@ -90,6 +97,11 @@
+     peer's text block cannot forge a saved file entry.
+     """
+ 
++    @model_validator(mode="before")
++    @classmethod
++    def _refuse_unknown_keys(cls, data: Any, info: ValidationInfo) -> Any:
++        return refuse_unknown_keys(cls, data, info)
++
+     index: int
+     """The 0-based position of the block in the reply's ``content`` list."""
+     media_type: str
+@@ -546,7 +558,7 @@
+         own["exit_code"] = failed_status(answer)
+     kept_out = _OWN_FIELDS | {"saved"}
+     extras = {name: value for name, value in (answer.model_extra or {}).items() if name not in kept_out}
+-    return Run(ops=answer.ops, errors=answer.errors, **own, **extras)
++    return Run.model_validate({'ops': answer.ops, 'errors': answer.errors, **own, **extras}, context=FROM_PAYLOAD)
+ 
+ 
+ # ---------------------------------------------------------------------------
+diff src_orig/vfs/results/grants.py src/vfs/results/grants.py
+--- src_orig/vfs/results/grants.py
++++ src/vfs/results/grants.py
+@@ -13,6 +13,8 @@
+ from datetime import datetime  # noqa: TC003 — Pydantic needs this at runtime for field resolution
+ from typing import TYPE_CHECKING, Any, ClassVar, Final, NoReturn, Self
+ 
++from vfs.models.keys import FROM_PAYLOAD, refuse_unknown_keys
++from pydantic import ValidationInfo, model_validator
+ from pydantic import BaseModel, ConfigDict
+ 
+ from vfs.ops import Rung  # noqa: TC001 — Pydantic needs this at runtime for field resolution
+@@ -56,6 +58,11 @@
+ 
+     model_config = ConfigDict(frozen=True)
+ 
++    @model_validator(mode="before")
++    @classmethod
++    def _refuse_unknown_keys(cls, data: Any, info: ValidationInfo) -> Any:
++        return refuse_unknown_keys(cls, data, info)
++
+     principal_id: str
+     path_prefix: str
+     level: str | None = None
+@@ -73,6 +80,11 @@
+ 
+     model_config = ConfigDict(frozen=True)
+ 
++    @model_validator(mode="before")
++    @classmethod
++    def _refuse_unknown_keys(cls, data: Any, info: ValidationInfo) -> Any:
++        return refuse_unknown_keys(cls, data, info)
++
+     principal_id: str
+     group_id: str
+     granted_by: str | None = None
+@@ -88,6 +100,11 @@
+ 
+     model_config = ConfigDict(frozen=True)
+ 
++    @model_validator(mode="before")
++    @classmethod
++    def _refuse_unknown_keys(cls, data: Any, info: ValidationInfo) -> Any:
++        return refuse_unknown_keys(cls, data, info)
++
+     rows: int
+     statements: int
+     transactions: int = 0
+diff src_orig/vfs/results/maintenance.py src/vfs/results/maintenance.py
+--- src_orig/vfs/results/maintenance.py
++++ src/vfs/results/maintenance.py
+@@ -15,6 +15,8 @@
+ from datetime import datetime  # noqa: TC003 — Pydantic needs datetime at runtime for RetentionReport
+ from typing import TYPE_CHECKING, Any, Final, NoReturn
+ 
++from vfs.models.keys import FROM_PAYLOAD, refuse_unknown_keys
++from pydantic import ValidationInfo, model_validator
+ from pydantic import BaseModel, ConfigDict
+ 
+ from vfs.results.envelope import Outcome, _validated_each
+@@ -42,6 +44,11 @@
+ 
+     model_config = ConfigDict(frozen=True)
+ 
++    @model_validator(mode="before")
++    @classmethod
++    def _refuse_unknown_keys(cls, data: Any, info: ValidationInfo) -> Any:
++        return refuse_unknown_keys(cls, data, info)
++
+     rendered: int = 0
+     empty: int = 0
+     unsupported: int = 0
+@@ -62,6 +69,11 @@
+ 
+     model_config = ConfigDict(frozen=True)
+ 
++    @model_validator(mode="before")
++    @classmethod
++    def _refuse_unknown_keys(cls, data: Any, info: ValidationInfo) -> Any:
++        return refuse_unknown_keys(cls, data, info)
++
+     model: str
+     embedded: int = 0
+     cached: int = 0
+@@ -85,6 +97,11 @@
+ 
+     model_config = ConfigDict(frozen=True)
+ 
++    @model_validator(mode="before")
++    @classmethod
++    def _refuse_unknown_keys(cls, data: Any, info: ValidationInfo) -> Any:
++        return refuse_unknown_keys(cls, data, info)
++
+     destroyed: int = 0
+     orphans_reclaimed: int = 0
+     history_removed: int = 0
+diff src_orig/vfs/results/render.py src/vfs/results/render.py
+--- src_orig/vfs/results/render.py
++++ src/vfs/results/render.py
+@@ -1016,7 +1016,7 @@
+         if field == "path":
+             return False
+         if field == "lines":
+-            return all(not o.lines for o in hits)
++            return all(not o.lines and o.count is None for o in hits)
+         return all(o.content is None and not any(line.content for line in (o.lines or ())) for o in hits)
+     if field == "data":
+         return not any(is_bytes_sourced(o) for o in observations)
+@@ -1302,7 +1302,9 @@
+     for orig_idx, o in enumerate(result.rows):
+         if not o.lines:
+             if include_path:
+-                blocks.append(Block(str(o.path), 1, (), (orig_idx,)))
++                blocks.append(Block(str(o.path) + (f":{o.count}" if include_numbers and o.count is not None else ""), 1, (), (orig_idx,)))
++            elif include_numbers and o.count is not None:
++                blocks.append(Block(str(o.count), 1, (), (orig_idx,)))
+             continue
+ 
+         # Several matched lines can share one span. Emit each span once with
+diff src_orig/vfs/session_records.py src/vfs/session_records.py
+--- src_orig/vfs/session_records.py
++++ src/vfs/session_records.py
+@@ -37,6 +37,7 @@
+ )
+ from vfs.results import ErrorKind, classified
+ from vfs.session_ids import check_session_id, session_error
++from vfs.params import _is_sequence
+ from vfs.steps import INT_CEILING
+ from vfs.turns import TURNS_PAGE_DEFAULT
+ 
+@@ -417,7 +418,7 @@
+     A ``str`` is refused, so a name is never read letter by letter. A refusal names ``argument``
+     and never a value.
+     """
+-    if isinstance(people, str) or not isinstance(people, (list, tuple)):
++    if not _is_sequence(people):
+         raise _invalid(detail or f"{argument} is a list of principal ids", op=op)
+     return tuple(sorted({_member(person, argument, op=op) for person in people}))
+ 
+diff src_orig/vfs/storage/backends/database/point_reads.py src/vfs/storage/backends/database/point_reads.py
+--- src_orig/vfs/storage/backends/database/point_reads.py
++++ src/vfs/storage/backends/database/point_reads.py
+@@ -99,12 +99,17 @@
+         return refused("read", classified(ErrorKind.invalid, detail=problem))
+     if span is not None and profile.body_slice is None:
+         added_source = check is not None and columns is not None and "source" not in columns
+-        asked_columns = columns | {"source"} if added_source and columns is not None else columns
++        asked_columns = effective_columns(None, content=True) if columns is None else columns
++        if added_source:
++            asked_columns |= {"source"}
+         whole = await read_rows(
+             session, tables, profile, membership_budget, targets, asked_columns, view, mint=mint, check=check
+         )
+         return slice_rows(whole, span, checked=check is not None, strip_source=added_source)
+     fetched = effective_columns(columns, content=True)
++    default_body = columns is None and span is None
++    if default_body:
++        fetched |= {"data"}
+     budget: ReadBudget | None = None
+     if not is_internal_read():
+         budget = current_read_budget()
+@@ -155,6 +160,8 @@
+     if "content" in fetched:
+         rows, notes = render_notes(rows)
+         errors = [*errors, *notes]
++    if default_body:
++        rows = [r if r.source == "bytes" else r.model_copy(update={"populated": r.populated - {"data"}}) for r in rows]
+     if span is not None:
+         # An empty rendering is supplied after the cut; it is a delivered body, so it carries its bounds.
+         rows = [
+diff src_orig/vfs/storage/backends/database/replays.py src/vfs/storage/backends/database/replays.py
+--- src_orig/vfs/storage/backends/database/replays.py
++++ src/vfs/storage/backends/database/replays.py
+@@ -49,6 +49,7 @@
+     get_origin,
+ )
+ 
++from vfs.models.keys import FROM_PAYLOAD, refuse_unknown_keys
+ from pydantic import BaseModel
+ from sqlalchemy import and_, delete, exists, insert, select, text, tuple_, update
+ from sqlalchemy.exc import DBAPIError
+@@ -689,7 +690,7 @@
+                 raise _DamagedError
+             _put(tree, place, float(spelling))
+         body = json.dumps(tree, separators=(",", ":"))
+-    answer = ANSWERS[op].model_validate_json(body)
++    answer = ANSWERS[op].model_validate_json(body, context=FROM_PAYLOAD)
+     for place in places["datetimes"]:
+         _place_datetime(answer, place)
+     if answer.ops != (op,) or not answer.success:
+diff src_orig/vfs/storage/slicing.py src/vfs/storage/slicing.py
+--- src_orig/vfs/storage/slicing.py
++++ src/vfs/storage/slicing.py
+@@ -117,6 +117,9 @@
+     if added_source:
+         asked["columns"] = frozenset(columns) | {"source"}
+     whole = await storage.read(authority=authority, **asked)
++    if columns is None:
++        rows = tuple(r.model_copy(update={"data": None, "populated": r.populated - {"data"}}) if "data" in r.populated else r for r in whole.rows)
++        whole = whole.model_copy(update={"rows": rows})
+     return slice_rows(whole, ByteRange(*span), checked=checked, strip_source=added_source)
+ 
+ 

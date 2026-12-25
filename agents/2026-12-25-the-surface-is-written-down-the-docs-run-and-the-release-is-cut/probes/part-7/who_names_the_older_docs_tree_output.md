@@ -1,0 +1,40 @@
+Captured at `0b0dbfda` on 2026-12-25 by `timeout 60 uv run python agents/2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/probes/part-7/who_names_the_older_docs_tree.py`.
+
+- `.claude/skills/test_suite/SKILL.md:59`: 6. the docs fences, `pytest docs README.md -p no:cov -n 0` (Sybil
+- `.github/workflows/deploy-docs.yml:8`: - "mkdocs.yml"
+- `.github/workflows/deploy-docs.yml:29`: run: uv venv && uv pip install mkdocs-material
+- `.github/workflows/deploy-docs.yml:32`: run: uv run mkdocs build --clean
+- `.github/workflows/test.yml:118`: run: uv run ruff check conftest.py && uv run pytest docs README.md --tb=short -p no:cov -n 0
+- `.gitignore:89`: docs/_build/
+- `.gitignore:172`: # mkdocs documentation
+- `.gitignore:173`: /site
+- `conftest.py:14`: uv run pytest docs README.md
+- `conftest.py:48`: "docs/tutorials/*.md",
+- `conftest.py:49`: "docs/how-to/*.md",
+- `conftest.py:50`: "docs/reference/*.md",
+- `conftest.py:51`: "docs/explanation/*.md",
+- `context/standards/grades/2026-07-16-quality-baseline-review.md`: 1 lines, a record and not a reader
+- `context/standards/landing.md:79`: 7. **The docs are updated**: README claims, the `docs/` pages, and the doc fences `scripts/ci.sh` runs. The README ships in the wh
+- `context/standards/release.md:30`: Executed 2026-11-06 with pip 25.3 and pip 26.3 and uv 0.13.6 against a local PEP 503 index holding a final marked `data-yanked` be
+- `context/standards/release.md:45`: - **The publish matrix builds five wheels and an sdist**: manylinux 2_28 on x86_64 and aarch64, macOS arm64 and x86_64, Windows x6
+- `context/standards/roadmap.md`: 30 lines, a record and not a reader
+- `context/standards/testing.md:86`: Every ` ```python ` fence under `docs/tutorials`, `docs/how-to`, `docs/reference` and `docs/explanation`, and in `README.md`, runs
+- `context/standards/testing.md:89`: uv run pytest docs README.md -p no:cov -n 0     # the doc examples; not in the default testpaths
+- `documentation/how-to/load-a-folder-of-files.md:162`: /vfs/docs/
+- `documentation/how-to/load-a-folder-of-files.md:164`: /vfs/mkdocs.yml
+- `documentation/how-to/load-a-folder-of-files.md:179`: /vfs/.github/workflows/deploy-docs.yml
+- `scripts/ci.sh:94`: && uv run --no-sync --python "$v" pytest docs README.md --tb=short -p no:cov -n 0 || return 1
+- `tests/lint/test_code_shape.py:534`: guide = (REPO / "docs" / "how-to" / "install.md").read_text()
+- `tests/lint/test_code_shape.py:537`: assert "how-to/install.md" in (REPO / "mkdocs.yml").read_text(), "the install guide is not in the docs nav"
+- `tests/mcp_servers/test_proxy.py:292`: for name in ("maps", "mail", "docs"):
+- `tests/ranking/corpora.py:51`: """The frozen snapshot of ``docs/`` + ``context/`` with its hand labels."""
+- `tests/scripts/test_docs_site.py:1`: """The docs app stays out of the Python package, its check workflow runs the docs check, and MkDocs is gone."""
+- `tests/scripts/test_docs_site.py:118`: def test_mkdocs_no_longer_builds_the_new_pages() -> None:
+- `tests/scripts/test_docs_site.py:121`: "mkdocs-documentation.yml",
+- `tests/scripts/test_docs_site.py:131`: assert [name for name in named if "mkdocs-material" in name or "mkdocstrings" in name] == []
+- `tests/test_package.py:105`: pages = [ROOT / "README.md", *sorted((ROOT / "docs").rglob("*.md"))]
+- `tests/test_package.py:113`: how_to = (ROOT / "docs/how-to/bulk-load-as-the-system-actor.md").read_text()
+- `tests/test_sync.py:1026`: assert (REPO / "docs" / "reference" / "sync.md").exists()
+- `tests/test_sync.py:1027`: nav = (REPO / "mkdocs.yml").read_text()
+- `tests/test_sync.py:1056`: roots = (REPO / "src" / "vfs", REPO / "docs", REPO / "context" / "standards")
+- `tests/test_sync.py:1144`: reference = REPO / "docs" / "reference"

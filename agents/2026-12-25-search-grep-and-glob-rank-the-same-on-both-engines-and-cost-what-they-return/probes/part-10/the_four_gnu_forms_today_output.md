@@ -1,0 +1,218 @@
+# The four GNU forms today
+
+A verdict is `same` where output, error line and status are GNU's.
+
+- `grep -nE 'ab{,1} ' d/a.md`
+  - GNU: 0 `1:ab x / 3:a z`
+  - library: 2 `-` stderr `grep: Invalid preceding regular expression`
+  - as served: 2 `-` stderr `grep: Invalid preceding regular expression`
+- `grep -n 'ab\{,1\} ' d/a.md`
+  - GNU: 0 `1:ab x / 3:a z`
+  - library: 2 `-` stderr `grep: Invalid preceding regular expression`
+  - as served: 2 `-` stderr `grep: Invalid preceding regular expression`
+- `grep -nE 'ab{,} ' d/a.md`
+  - GNU: 0 `1:ab x / 2:abb y / 3:a z`
+  - library: 2 `-` stderr `grep: Invalid preceding regular expression`
+  - as served: 2 `-` stderr `grep: Invalid preceding regular expression`
+- `grep -nE 'ab{,0}' d/a.md`
+  - GNU: 0 `1:ab x / 2:abb y / 3:a z`
+  - library: 2 `-` stderr `grep: Invalid preceding regular expression`
+  - as served: 2 `-` stderr `grep: Invalid preceding regular expression`
+- `grep -nE 'ab{,40000}' d/a.md`
+  - GNU: 2 `-` stderr `grep: Regular expression too big`
+  - library: 2 `-` stderr `grep: Invalid preceding regular expression`
+  - as served: 2 `-` stderr `grep: Invalid preceding regular expression`
+- `grep -nE 'ab{,256}x' d/a.md`
+  - GNU: 1 `-`
+  - library: 2 `-` stderr `grep: Invalid preceding regular expression`
+  - as served: 2 `-` stderr `grep: Invalid preceding regular expression`
+- `grep -nE 'ab{,x}' d/a.md`
+  - GNU: 1 `-`
+  - library: 2 `-` stderr `grep: Invalid preceding regular expression`
+  - as served: 2 `-` stderr `grep: Invalid preceding regular expression`
+- `grep -nE 'ab{,1' d/a.md`
+  - GNU: 1 `-`
+  - library: 2 `-` stderr `grep: Invalid preceding regular expression`
+  - as served: 2 `-` stderr `grep: Invalid preceding regular expression`
+- `grep -rnE 'ab{,1} ' d`
+  - GNU: 0 `d/a.md:1:ab x / d/a.md:3:a z / d/b.txt:1:ab in txt / d/sub/c.md:1:ab deep`
+  - library: 2 `-` stderr `grep: Invalid preceding regular expression`
+  - as served: same
+- `grep -rnE 'ab{,300} ' d`
+  - GNU: 0 `d/a.md:1:ab x / d/a.md:2:abb y / d/a.md:3:a z / d/b.txt:1:ab in txt / d/sub/c.md:1:ab deep`
+  - library: 2 `-` stderr `grep: Invalid preceding regular expression`
+  - as served: 2 `-` stderr `grep: Invalid preceding regular expression`
+- `grep ab --include='*.md' d/a.md d/b.txt`
+  - GNU: 0 `d/a.md:ab x / d/a.md:abb y`
+  - library: 2 `-` stderr `grep: option '--include=*.md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--include=*.md' is not supported`
+- `grep ab --exclude='*.md' d/a.md d/b.txt`
+  - GNU: 0 `d/b.txt:ab in txt`
+  - library: 2 `-` stderr `grep: option '--exclude=*.md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--exclude=*.md' is not supported`
+- `grep ab --exclude=a.md d/a.md`
+  - GNU: 1 `-`
+  - library: 2 `-` stderr `grep: option '--exclude=a.md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--exclude=a.md' is not supported`
+- `grep ab --exclude=d/a.md d/a.md`
+  - GNU: 1 `-`
+  - library: 2 `-` stderr `grep: option '--exclude=d/a.md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--exclude=d/a.md' is not supported`
+- `grep ab --include='d/*' d/a.md`
+  - GNU: 0 `ab x / abb y`
+  - library: 2 `-` stderr `grep: option '--include=d/*' is not supported`
+  - as served: 2 `-` stderr `grep: option '--include=d/*' is not supported`
+- `grep ab --exclude=sub/c.md d/sub/c.md d/a.md`
+  - GNU: 0 `d/a.md:ab x / d/a.md:abb y`
+  - library: 2 `-` stderr `grep: option '--exclude=sub/c.md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--exclude=sub/c.md' is not supported`
+- `grep ab --exclude='d/s*' d/sub/c.md d/a.md`
+  - GNU: 0 `d/a.md:ab x / d/a.md:abb y`
+  - library: 2 `-` stderr `grep: option '--exclude=d/s*' is not supported`
+  - as served: 2 `-` stderr `grep: option '--exclude=d/s*' is not supported`
+- `grep -r ab --exclude=d/a.md d`
+  - GNU: 0 `d/a.md:ab x / d/a.md:abb y / d/b.txt:ab in txt / d/sub/c.md:ab deep`
+  - library: 2 `-` stderr `grep: option '--exclude=d/a.md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--exclude=d/a.md' is not supported`
+- `grep -r ab --exclude=sub/c.md d`
+  - GNU: 0 `d/a.md:ab x / d/a.md:abb y / d/b.txt:ab in txt / d/sub/c.md:ab deep`
+  - library: 2 `-` stderr `grep: option '--exclude=sub/c.md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--exclude=sub/c.md' is not supported`
+- `grep -r ab --exclude=sub d`
+  - GNU: 0 `d/a.md:ab x / d/a.md:abb y / d/b.txt:ab in txt / d/sub/c.md:ab deep`
+  - library: 2 `-` stderr `grep: option '--exclude=sub' is not supported`
+  - as served: same
+- `grep -r ab --include=a.md --exclude='*.md' d`
+  - GNU: 1 `-`
+  - library: 2 `-` stderr `grep: option '--include=a.md' is not supported`
+  - as served: same
+- `grep -r ab --exclude='*.md' --include=a.md d`
+  - GNU: 0 `d/a.md:ab x / d/a.md:abb y / d/b.txt:ab in txt`
+  - library: 2 `-` stderr `grep: option '--exclude=*.md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--exclude=*.md' is not supported`
+- `grep -r ab --exclude=a.md --include='*.md' d`
+  - GNU: 0 `d/a.md:ab x / d/a.md:abb y / d/b.txt:ab in txt / d/sub/c.md:ab deep`
+  - library: 2 `-` stderr `grep: option '--exclude=a.md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--exclude=a.md' is not supported`
+- `grep -r ab --include '*.txt' d`
+  - GNU: 0 `d/b.txt:ab in txt`
+  - library: 2 `-` stderr `grep: option '--include' is not supported`
+  - as served: 2 `-` stderr `grep: option '--include' is not supported`
+- `grep -rc ab --include='*.md' d`
+  - GNU: 0 `d/a.md:2 / d/sub/c.md:1`
+  - library: 2 `-` stderr `grep: option '--include=*.md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--include=*.md' is not supported`
+- `grep -rL zz --include='*.md' d`
+  - GNU: 1 `d/a.md / d/sub/c.md`
+  - library: 2 `-` stderr `grep: option '--include=*.md' is not supported`
+  - as served: 1 `d/a.md / d/b.txt / d/sub/c.md`
+- `grep -r ab --include='*.md' d/a.md`
+  - GNU: 0 `ab x / abb y`
+  - library: 2 `-` stderr `grep: option '--include=*.md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--include=*.md' is not supported`
+- `grep -r ab --include='*.md' d d/b.txt`
+  - GNU: 0 `d/a.md:ab x / d/a.md:abb y / d/sub/c.md:ab deep`
+  - library: 2 `-` stderr `grep: option '--include=*.md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--include=*.md' is not supported`
+- `grep ab --include='*.md' nope.txt d/a.md`
+  - GNU: 2 `d/a.md:ab x / d/a.md:abb y` stderr `grep: nope.txt: No such file or directory`
+  - library: 2 `-` stderr `grep: option '--include=*.md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--include=*.md' is not supported`
+- `grep ab --include='*.md' - < d/b.txt`
+  - GNU: 0 `ab in txt`
+  - library: 2 `-` stderr `grep: option '--include=*.md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--include=*.md' is not supported`
+- `grep ab --include='*.md' d`
+  - GNU: 2 `-` stderr `grep: d: Is a directory`
+  - library: 2 `-` stderr `grep: option '--include=*.md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--include=*.md' is not supported`
+- `grep -r ab --exclude='[[:lower:]].md' d`
+  - GNU: 0 `d/b.txt:ab in txt`
+  - library: 2 `-` stderr `grep: option '--exclude=[[:lower:]].md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--exclude=[[:lower:]].md' is not supported`
+- `grep -r ab --exclude='\a.md' d`
+  - GNU: 0 `d/b.txt:ab in txt / d/sub/c.md:ab deep`
+  - library: 2 `-` stderr `grep: option '--exclude=\a.md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--exclude=\a.md' is not supported`
+- `grep -r ab --exclude='[^a].md' d`
+  - GNU: 0 `d/a.md:ab x / d/a.md:abb y / d/b.txt:ab in txt`
+  - library: 2 `-` stderr `grep: option '--exclude=[^a].md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--exclude=[^a].md' is not supported`
+- `grep -r ab --exclude='{a,c}.md' d`
+  - GNU: 0 `d/a.md:ab x / d/a.md:abb y / d/b.txt:ab in txt / d/sub/c.md:ab deep`
+  - library: 2 `-` stderr `grep: option '--exclude={a,c}.md' is not supported`
+  - as served: 2 `-` stderr `grep: option '--exclude={a,c}.md' is not supported`
+- `grep -r ab d/a.md`
+  - GNU: 0 `ab x / abb y`
+  - library: 0 `d/a.md:ab x / d/a.md:abb y`
+  - as served: 0 `d/a.md:ab x / d/a.md:abb y`
+- `grep -r ab d/a.md d/b.txt`
+  - GNU: 0 `d/a.md:ab x / d/a.md:abb y / d/b.txt:ab in txt`
+  - library: same
+  - as served: same
+- `grep -rH ab d/a.md`
+  - GNU: 0 `d/a.md:ab x / d/a.md:abb y`
+  - library: same
+  - as served: same
+- `grep -rc ab d/a.md`
+  - GNU: 0 `2`
+  - library: 0 `d/a.md:2`
+  - as served: 0 `d/a.md:2`
+- `grep -r ab d/a.md nope`
+  - GNU: 2 `d/a.md:ab x / d/a.md:abb y` stderr `grep: nope: No such file or directory`
+  - library: same
+  - as served: same
+- `grep -rn -C1 abb d/a.md`
+  - GNU: 0 `1-ab x / 2:abb y / 3-a z`
+  - library: 0 `d/a.md-1-ab x / d/a.md-3-a z / d/a.md:2:abb y`
+  - as served: 0 `d/a.md-1-ab x / d/a.md-3-a z / d/a.md:2:abb y`
+- `grep -r ab d/sub`
+  - GNU: 0 `d/sub/c.md:ab deep`
+  - library: same
+  - as served: same
+- `cat d/a.md | grep -r ab -`
+  - GNU: 0 `ab x / abb y`
+  - library: 0 `(standard input):ab x / (standard input):abb y`
+  - as served: 0 `(standard input):ab x / (standard input):abb y`
+- `grep -q ab d/a.md nope`
+  - GNU: 0 `-`
+  - library: 0 `-` stderr `grep: nope: No such file or directory`
+  - as served: 0 `-` stderr `grep: nope: No such file or directory`
+- `grep -q ab nope d/a.md`
+  - GNU: 0 `-` stderr `grep: nope: No such file or directory`
+  - library: same
+  - as served: same
+- `grep -q zz d/a.md nope`
+  - GNU: 2 `-` stderr `grep: nope: No such file or directory`
+  - library: same
+  - as served: same
+- `grep -rq ab d nope`
+  - GNU: 0 `-`
+  - library: 0 `-` stderr `grep: nope: No such file or directory`
+  - as served: 0 `-` stderr `grep: nope: No such file or directory`
+- `grep -rq ab nope d`
+  - GNU: 0 `-` stderr `grep: nope: No such file or directory`
+  - library: same
+  - as served: same
+- `grep -q ab d d/a.md`
+  - GNU: 0 `-` stderr `grep: d: Is a directory`
+  - library: same
+  - as served: same
+- `grep -q ab d/a.md d`
+  - GNU: 0 `-`
+  - library: 0 `-` stderr `grep: d: Is a directory`
+  - as served: 0 `-` stderr `grep: d: Is a directory`
+- `grep -Lq zz d/a.md nope`
+  - GNU: 2 `-` stderr `grep: nope: No such file or directory`
+  - library: same
+  - as served: same
+- `grep -Lq ab d/a.md nope`
+  - GNU: 0 `-`
+  - library: 0 `-` stderr `grep: nope: No such file or directory`
+  - as served: 0 `-` stderr `grep: nope: No such file or directory`
+- `grep -sq zz nope d/a.md`
+  - GNU: 2 `-`
+  - library: same
+  - as served: same
+
+53 lines; the library agrees on 10, the served line on 13.

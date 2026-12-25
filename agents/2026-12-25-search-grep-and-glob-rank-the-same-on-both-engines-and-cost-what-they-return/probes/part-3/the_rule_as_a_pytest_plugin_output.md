@@ -1,0 +1,32 @@
+Captured 2026-12-25 on `0b0dbfda`, one run a line, by `PYTHONPATH=probes/part-3 uv run pytest -q -n 0 -p the_rule_as_a_pytest_plugin <node>`.
+
+- `tests/storage/database/test_vector_leg.py::TestTheLeg::test_scores_stay_on_the_unit_scale_best_first`: failed: the last score is 1.0 and not 0.0, for one row
+- `tests/storage/database/test_vector_leg.py::TestTheLeg::test_the_wide_rung_deepens_once_when_the_gate_starves_it`: failed: [] and not ['/b/target.txt']
+- `tests/storage/database/test_vector_leg.py::TestTheLeg::test_a_prelude_runs_before_the_statement`: 1 passed (the plugin leaves legs' hits as today)
+- `tests/storage/database/test_vector_leg.py::TestTheLeg::test_zero_norm_chunk_embeddings_never_crash_or_poison_scores`: 1 passed
+- `tests/storage/database/test_vector_leg.py::TestReferee::test_the_engines_order_is_the_rust_kernels_order`: 1 passed
+- `tests/storage/database/test_vector_leg.py::TestReferee::test_partial_view_vector_leg_judges_by_clause_or_fenced_visible_set_and_matches_model_validate`: 1 passed
+- `tests/storage/database/test_vector_leg.py::test_a_partial_callers_wide_vector_read_takes_its_engines_shape_without_an_ancestor_walk`: 2 passed, 2 deselected
+- `tests/storage/test_conformance.py::TestSqliteConformance::test_scope_channel_searches_as_composition`: 2 passed
+- `tests/storage/test_conformance.py::TestSqliteConformance::test_search_answers_entries_not_chunks_in_both_worlds`: 1 passed
+- `tests/storage/test_conformance.py::TestSqliteConformance::test_an_answer_holds_at_most_six_regions_a_file_asked_for`: 1 passed
+- `tests/storage/test_conformance.py::TestSqliteConformance::test_search_scores_are_unit_scaled_best_first_with_path_ties`: 1 passed
+- `tests/storage/test_conformance.py::TestSqliteConformance::test_search_scope_is_exact_in_both_worlds`: 1 passed
+- `tests/storage/test_conformance.py::TestSqliteConformance::test_search_scoped_to_files_admits_their_own_paths`: 1 passed
+- `tests/storage/test_conformance.py::TestSqliteConformance::test_search_renders_rank_ordered_bolded_previews_in_both_worlds`: 1 passed
+- `tests/storage/test_conformance.py::TestSqliteConformance::test_search_serves_the_dirty_set_and_partitions_the_index`: 1 passed
+- `tests/storage/test_conformance.py::TestSqliteConformance::test_both_verbs_see_the_six_hundred_and_first_dirty_row`: 1 passed
+- `tests/storage/test_conformance.py::TestSqliteConformance::test_default_search_hides_the_meta_subtree`: 1 passed
+- `tests/storage/test_conformance.py::TestSqliteConformance::test_trash_scoped_search_serves_a_trashed_root_after_a_rebuild`: 1 passed
+- `tests/storage/test_conformance.py::TestSqliteConformance::test_a_literal_glob_beneath_a_directory_finds_its_row`: 1 passed
+- `tests/storage/test_conformance.py::TestSqliteConformance::test_the_mask_never_omits_a_populated_field`: 1 passed
+- `tests/storage/test_conformance.py::TestSqliteConformance::test_a_hidden_only_term_never_reaches_the_statistics_export`: 1 passed
+- `tests/storage/test_conformance.py::TestSqliteConformance::test_a_hidden_partition_never_moves_a_visible_score`: 1 passed
+- `tests/storage/test_conformance.py::TestSqliteConformance::test_readable_dirty_rows_are_never_crowded_out_by_hidden_ones`: 1 passed
+- `tests/storage/database/test_search.py::TestTheTotal::test_the_kept_regions_are_the_best_of_the_same_search_with_no_binding_total`: 1 passed
+- `tests/storage/database/test_search.py::TestBudgets::test_an_unfinished_vector_judgement_records_the_wall`: failed: no row, in both its cases
+- `tests/storage/database/test_search.py::test_a_partial_search_builds_the_clause_fan_only_where_a_leg_reads_it`: 2 passed, 2 deselected
+- `tests/storage/database/test_grants_read.py::test_every_read_verb_answers_the_same_reading_grants_as_sent_them`: 1 passed, 1 deselected
+- `tests/storage/database/test_grants_read.py::test_sqlite_is_sent_a_callers_pieces_and_reads_no_grant_outside_the_resolver`: 1 passed
+- `tests/results/test_ranking.py`: 4 passed
+- `tests/ranking/test_harness.py::TestDeterminism`: failed: the recorded hybrid top tens differ at q29 and q32, 38 others are the same

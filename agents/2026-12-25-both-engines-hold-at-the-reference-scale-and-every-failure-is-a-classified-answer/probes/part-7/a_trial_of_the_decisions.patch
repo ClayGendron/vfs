@@ -1,0 +1,821 @@
+diff -ru a/src/vfs/base.py b/src/vfs/base.py
+--- a/src/vfs/base.py	2026-12-25 04:26:56.650687390 +0000
++++ b/src/vfs/base.py	2026-12-25 04:26:56.787549067 +0000
+@@ -148,6 +148,9 @@
+ )
+ from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
+ from vfs.mounts import (
++    MOUNT_TIMEOUT,
++    LateCalls,
++    validate_timeout,
+     EdgeLocation,
+     Kernel,
+     Location,
+@@ -677,6 +680,7 @@
+         no_overlay: bool = False,
+         hop_budget: int = 16,
+         close_timeout: float = 10.0,
++        mount_timeout: float | None = MOUNT_TIMEOUT,
+         rerankers: Iterable[Reranker] = (BM25Rerank(),),
+         default_authority: Authority | None = None,
+         policies: Iterable[Policy] = (),
+@@ -741,6 +745,7 @@
+         self._shadowed_attempts = 0
+         self._posture_writes: set[int] = set()
+         self._removals = Removals()
++        self._late = LateCalls()
+         self._stranded_disposals: dict[int, StorageBackend | KernelStore] = {}
+         self._mcp = McpRegistry()
+         # A root that keeps homes gives each named caller its own directory beneath /home from now on.
+@@ -759,7 +764,9 @@
+             no_overlay=no_overlay,
+             owned=True,
+             declared_caps=frozenset(storage.capabilities()),
++            timeout=validate_timeout(mount_timeout),
+         )
++        self._mount_timeout = root.timeout
+         # Only a root database storage can carry rows written under an earlier layout.
+         self._shadowed_checked = not (isinstance(storage, SupportsRecordPlace) and "glob" in root.caps)
+         self._mounts: dict[Path, Mount] = {ROOT: root}
+@@ -802,6 +809,7 @@
+         parents: bool = False,
+         permissions: Permission | PermissionMap | None = None,
+         posture: Posture | None = None,
++        timeout: float | None | Literal["default"] = "default",
+         deny_ops: Iterable[Op] = (),
+         no_overlay: bool = False,
+         owned: bool = True,
+@@ -877,6 +885,7 @@
+             raise MountError(f"Cannot mount at {mount_path}: {detail}", result=refusal)
+         # Validated before the mkdir, so a rejected mask or posture leaves no directory behind.
+         mask = validate_deny_ops(deny_ops)
++        within = self._mount_timeout if timeout == "default" else validate_timeout(timeout)
+         posture = validate_posture(posture)
+         if posture is not None:
+             require_posture_kept(storage, frozenset(storage.capabilities()), mount_path)
+@@ -892,6 +901,7 @@
+             str(mount_path),
+             permissions=permissions,
+             posture=posture,
++            timeout=within,
+             deny_ops=mask,
+             no_overlay=no_overlay,
+             owned=owned,
+@@ -944,6 +954,7 @@
+         path: str,
+         *,
+         permissions: Permission | PermissionMap | None = None,
++        timeout: float | None | Literal["unchanged"] = "unchanged",
+         deny_ops: Iterable[Op] | None = None,
+         no_overlay: bool | None = None,
+         refresh_caps: bool = False,
+@@ -982,6 +993,7 @@
+         mount_path = normalize_mount_path(path, allow_root=True)
+         mask = None if deny_ops is None else validate_deny_ops(deny_ops)
+         new_map = None if permissions is None else coerce_permissions(permissions)
++        within = None if timeout == "unchanged" else validate_timeout(timeout)
+         current = require_mount(self._mounts, mount_path)
+         judged = await self._require_mount_rights("update the mount at", mount_path, authority)
+         # The one call to the mount's storage, taken before the lock is acquired.
+@@ -1003,7 +1015,10 @@
+                 deny_ops=mount.deny_ops if mask is None else mask,
+                 no_overlay=mount.no_overlay if no_overlay is None else no_overlay,
+                 declared_caps=mount.declared_caps if fresh_caps is None else fresh_caps,
++                timeout=mount.timeout if timeout == "unchanged" else within,
+             )
++            if timeout != "unchanged":
++                self._late.forget(mount_path)
+             self._rebuild_sorted_mounts()
+ 
+     async def install_extensions(self, path: str, *, authority: Authority | None = None) -> Outcome:
+@@ -1092,12 +1107,15 @@
+         if self._tools_running:
+             await asyncio.wait(tuple(self._tools_running), timeout=self._close_timeout)
+ 
++        deadline = Deadline.after(self._close_timeout)
++        await self._late.drain(self._close_timeout / 2)
++
+         async def _close_one(target: StorageBackend | KernelStore) -> None:
+             if isinstance(target, KernelStore):
+-                await asyncio.wait_for(target.close(within=self._close_timeout), timeout=self._close_timeout)
++                await asyncio.wait_for(target.close(within=deadline.remaining()), timeout=deadline.remaining())
+                 return
+             assert isinstance(target, SupportsClose)
+-            await asyncio.wait_for(target.close(), timeout=self._close_timeout)
++            await asyncio.wait_for(target.close(), timeout=deadline.remaining())
+ 
+         async def _close_mcp(owner: ServerOwner | CallerPool[ServerOwner]) -> None:
+             await self._mcp.close(owner, timeout=self._close_timeout)
+@@ -1967,6 +1985,7 @@
+         *,
+         permissions: Permission | PermissionMap | None = None,
+         posture: Posture | None = None,
++        timeout: float | None | Literal["default"] = "default",
+         deny_ops: Iterable[Op] = (),
+         no_overlay: bool = False,
+         owned: bool = True,
+@@ -1996,6 +2015,7 @@
+         require_storage(storage)
+         mount_path = normalize_mount_path(path)
+         mask = validate_deny_ops(deny_ops)
++        within = self._mount_timeout if timeout == "default" else validate_timeout(timeout)
+         posture = validate_posture(posture)
+         seen = self._removals.seen(mount_path)
+         await require_mount_site(self._call_storage, self._match_mount(mount_path), mount_path)
+@@ -2007,6 +2027,7 @@
+             no_overlay=no_overlay,
+             owned=owned,
+             declared_caps=frozenset(storage.capabilities()),
++            timeout=within,
+         )
+         if posture is not None:
+             require_posture_kept(storage, mount.declared_caps, mount_path)
+@@ -2044,6 +2065,7 @@
+             require_no_deeper_mount(mount_path, self._listing.beneath(mount_path))
+             require_gate_allows(self._mounts, self._permission_layers(mount_path), "unmount", mount_path, "delete")
+             del self._mounts[mount_path]
++            self._late.forget(mount_path)
+             self._removals.begin(mount)
+             self._rebuild_sorted_mounts()
+             return mount
+@@ -2079,7 +2101,7 @@
+         show at the mount points is worked out again, from a copy of the same table.
+         """
+         self._sorted_mount_paths: list[Path] = sorted(self._mounts.keys(), reverse=True)
+-        self._listing = MountListing(self._mounts, homes=self._homes, default=self._default_authority)
++        self._listing = MountListing(self._mounts, homes=self._homes, default=self._default_authority, late=self._late)
+ 
+     def _is_the_roots_trash(self, path: str) -> bool:
+         """Whether ``path`` names the root :term:`mount`'s head ``/trash``, whose destroy reclaims kernel records."""
+@@ -4933,6 +4955,8 @@
+             return refused(op, classified(ErrorKind.not_found, full), answer=answer)
+         if cursor is not None:
+             kwargs["bare"] = True
++            if op == "tree":
++                kwargs["reach"] = partial(cursor.reaches, trash=is_trash_path(terminal.rel))
+         return await self._dispatch_read(
+             terminal.mount, op, answer, listing, ask, path=terminal.rel, authority=authority, **kwargs
+         )
+@@ -5441,7 +5465,13 @@
+             else cursor.asking(self._call_storage, covering=listing.covering_local, heading=heading)
+         )
+         probed = tuple(root for root in roots if root not in listing.mounts)
+-        probes, unverifiable = listing.root_probes(self._call_storage, probed, gates, kind, columns, authority)
++        scopes = [scope for scope in (live_scope, trash_scope) if scope is not None]
++        timed = listing.several(
++            probed, (key for scope in scopes for key, live in scope.members.items() if live or key in scope.scopes)
++        )
++        probes, unverifiable = listing.root_probes(
++            self._call_storage, probed, gates, kind, columns, authority, timed=timed
++        )
+         points = listing.matched(roots, filters, kind, listing.home_rows(ROOT, authority, None), gates)
+         branches = [
+             (
+@@ -5449,6 +5479,8 @@
+                 listing.globbed(
+                     ask,
+                     capable[key],
++                    timed=timed
++                    and (cursor is None or cursor.reaches(capable[key], trash=scope is trash_scope) != "nothing"),
+                     patterns=tuple(sorted(live or ())),
+                     globs_not=tuple(sorted(scope.exclusions[key])),
+                     case_mode="insensitive" if fold else "sensitive",
+@@ -5614,6 +5646,16 @@
+             trash_scope = trash_scope_plan(raw_trash)
+         if not self._mounts:
+             return None  # a close() landed during a hop: no table read, no dispatch
++        timed = listing.several(
++            roots,
++            (
++                key
++                for scope in (live_scope, trash_scope)
++                if scope is not None
++                for key, members in scope.members.items()
++                if key in capable and (members is None or members or key in scope.scopes)
++            ),
++        )
+         branches: list[tuple[Path, Coroutine[Any, Any, A]]] = []
+         for scope in (live_scope, trash_scope):
+             if scope is None:
+@@ -5632,6 +5674,7 @@
+                             mount,
+                             op,
+                             answer,
++                            timed=timed,
+                             globs=tuple(sorted(members)) if members else (),
+                             globs_not=tuple(sorted(scope.exclusions[key])),
+                             ext=ext,
+@@ -5642,7 +5685,9 @@
+                         ),
+                     )
+                 )
+-        probes, unverifiable = listing.root_probes(self._call_storage, roots, None, None, None, authority)
++        probes, unverifiable = listing.root_probes(
++            self._call_storage, roots, None, None, None, authority, timed=timed
++        )
+         reports = [self._reported(probe, answer) for probe in probes]
+         return _Dispatches[A](
+             reports,
+diff -ru a/src/vfs/call_log.py b/src/vfs/call_log.py
+--- a/src/vfs/call_log.py	2026-12-25 04:26:56.526144757 +0000
++++ b/src/vfs/call_log.py	2026-12-25 04:26:56.665582078 +0000
+@@ -1234,6 +1234,8 @@
+         return _encode_tool_value(item, limit, state, depth=0)
+     if name == "storage":
+         return _cut_text(type(item).__name__, limit, state)
++    if name == "timeout":
++        return item if item is None or type(item) in (int, float) else _type_tag(item, limit, state)
+     if name in ("parents", "no_overlay", "owned", "refresh_caps"):
+         return bool(item) if isinstance(item, bool) else _type_tag(item, limit, state)
+     if name == "posture":
+@@ -1266,7 +1268,7 @@
+ 
+     selected: list[tuple[str, object]] = []
+     for name, item in arguments.items():
+-        if name == "self" or item is None:
++        if name == "self" or (item is None and not (name == "timeout" and non_op_omit is not None)):
+             continue
+         if name in defaults:
+             default = defaults[name]
+diff -ru a/src/vfs/cursor.py b/src/vfs/cursor.py
+--- a/src/vfs/cursor.py	2026-12-25 04:26:56.525929160 +0000
++++ b/src/vfs/cursor.py	2026-12-25 04:26:56.794535405 +0000
+@@ -23,10 +23,11 @@
+ from __future__ import annotations
+ 
+ from dataclasses import dataclass, field
+-from typing import TYPE_CHECKING, Any
++from typing import TYPE_CHECKING, Any, Literal
+ 
+ from vfs.deadline import WALL_TIME_BUDGET, Deadline
+ from vfs.models import EntryRow
++from vfs.mounts import TIMEOUT_KEY
+ from vfs.offload import wall_truncation
+ from vfs.paths import (
+     MAX_PATH_LENGTH,
+@@ -145,6 +146,13 @@
+ 
+         return paged_ask
+ 
++    def reaches(self, mount: Mount, *, trash: bool) -> Literal["nothing", "page", "rest"]:
++        """What this page can still ask of ``mount``: nothing past the key, one page of rows, or the rest of it."""
++        local = local_after_trash(self.after, mount.path) if trash else local_after(self.after, mount.path)
++        if local.state == "past":
++            return "nothing"
++        return "page" if self.limit is not None and pages_itself(mount) else "rest"
++
+     async def _asked(
+         self,
+         ask: AskStorage,
+@@ -233,6 +241,7 @@
+ 
+     async def served(self, result: Rows[EntryRow]) -> Rows[EntryRow]:
+         page = self.page(result)
++        self.failed.update(e.source for e in result.errors if e.source is not None and TIMEOUT_KEY in (e.data or {}))
+         errors = [e for e in page.errors if e.severity is not Severity.info or not self._behind(e.source)]
+         if len(errors) != len(page.errors):
+             page = page.model_copy(update={"errors": errors})
+diff -ru a/src/vfs/deadline.py b/src/vfs/deadline.py
+--- a/src/vfs/deadline.py	2026-12-25 04:26:56.526290781 +0000
++++ b/src/vfs/deadline.py	2026-12-25 04:26:56.665720693 +0000
+@@ -83,6 +83,7 @@
+ _READ_BUDGET: Final[ContextVar[ReadBudget | None]] = ContextVar("vfs_read_budget", default=None)
+ _STORED_PATH_BUDGET: Final[ContextVar[int | None]] = ContextVar("vfs_stored_path_budget", default=None)
+ _INTERNAL_READ: Final[ContextVar[bool]] = ContextVar("vfs_internal_read", default=False)
++_LINE_DEADLINE: Final[ContextVar[Deadline | None]] = ContextVar("vfs_line_deadline", default=None)
+ _EXEC_DEPTH: Final[ContextVar[int]] = ContextVar("vfs_exec_depth", default=0)
+ 
+ 
+@@ -91,6 +92,21 @@
+     return _EXEC_DEPTH.get()
+ 
+ 
++def current_line_deadline() -> Deadline | None:
++    """Return the deadline of the line this call runs in, or ``None`` outside a line."""
++    return _LINE_DEADLINE.get()
++
++
++@contextmanager
++def line_deadline(deadline: Deadline) -> Generator[None]:
++    """Make *deadline* the one :func:`current_line_deadline` returns for the duration of this block."""
++    token = _LINE_DEADLINE.set(deadline)
++    try:
++        yield
++    finally:
++        _LINE_DEADLINE.reset(token)
++
++
+ @contextmanager
+ def exec_depth() -> Generator[int]:
+     """Increment the active ``exec`` nesting depth by one for the duration of this block."""
+diff -ru a/src/vfs/listing.py b/src/vfs/listing.py
+--- a/src/vfs/listing.py	2026-12-25 04:26:56.650817558 +0000
++++ b/src/vfs/listing.py	2026-12-25 04:26:56.787678306 +0000
+@@ -19,6 +19,7 @@
+ import heapq
+ from collections import Counter
+ from dataclasses import dataclass, field
++from functools import partial
+ from typing import TYPE_CHECKING, Any, Final, Literal
+ 
+ from vfs.authority import Authority, home_of
+@@ -26,6 +27,7 @@
+ from vfs.deadline import WALL_TIME_BUDGET, Deadline, current_row_ceiling, current_verb_ceilings
+ from vfs.gathering import PathFilters, gather_settled
+ from vfs.models import EntryRow
++from vfs.mounts import LateCalls, ran_over
+ from vfs.offload import wall_truncation
+ from vfs.paths import (
+     HOME_ROOT,
+@@ -51,14 +53,18 @@
+ from vfs.results.kinds import TARGET_KEY, Severity, kind_family
+ from vfs.views import LISTED_VIEW_ROWS, WALL_NARROW_HINT, bare_directory, bare_file
+ 
++Holds = Literal["nothing", "page", "rest"]
++
+ if TYPE_CHECKING:
+-    from collections.abc import Container, Coroutine, Iterable, Mapping, Sequence
++    from collections.abc import Callable, Container, Coroutine, Iterable, Mapping, Sequence
+ 
+     from vfs.mounts import AskStorage, Location, Mount
+     from vfs.ops import Op
+     from vfs.pattern_matching import GlobGates
+     from vfs.results import A
+ 
++    Reach = Callable[[Mount], Holds]
++
+ # The refusals that say what a caller may see. Any other failure says the storage could not answer.
+ _DENIALS: Final = frozenset({ErrorKind.not_found, ErrorKind.permission_denied, ErrorKind.unauthenticated})
+ 
+@@ -113,6 +119,7 @@
+     mounts: Mapping[Path, Mount]
+     homes: bool = False
+     default: Authority | None = None
++    late: LateCalls = field(default_factory=LateCalls)
+     above: frozenset[Path] = field(init=False)
+     held: Mapping[Path, Mapping[Path, Path]] = field(init=False)
+     inside: Mapping[Path, tuple[Mount, ...]] = field(init=False)
+@@ -300,6 +307,7 @@
+         answer: type[A],
+         *,
+         authority: Authority | None = None,
++        timed: bool = False,
+         **kwargs: Any,
+     ) -> A:
+         """Call ``op`` on the storage of ``mount``, and return its result with the kernel's own paths.
+@@ -311,7 +319,8 @@
+         to ``/trash/...``), so a shadowed live row under ``/trash/...`` on the root storage can
+         never collide with a genuine deleted row.
+         """
+-        raw = await ask(mount, op, answer, authority=authority, **kwargs)
++        call = partial(ask, mount, op, answer, authority=authority, **kwargs)
++        raw = await (self.late.bounded(call, mount, op, answer) if timed else call())
+         found = self._without_hidden_local(raw, mount).with_mount(mount.path)
+         return self._past_roads(found, mount, authority) if op in _PATH_READS and not found.success else found
+ 
+@@ -383,6 +392,8 @@
+         authority: Authority | None = None,
+         bare: bool = False,
+         turns: asyncio.Semaphore | None = None,
++        timed: bool = False,
++        reach: Reach | None = None,
+     ) -> Rows[EntryRow]:
+         """Answer ``ls``, ``stat`` or ``tree`` for one path or one batch that ``mount`` holds.
+ 
+@@ -398,7 +409,7 @@
+         """
+         if op == "tree":
+             assert path is not None
+-            return await self.tree(ask, mount, path, max_depth=max_depth, columns=columns, authority=authority, bare=bare)
++            return await self.tree(ask, mount, path, max_depth=max_depth, columns=columns, authority=authority, bare=bare, reach=reach)
+         turns = asyncio.Semaphore(MOUNTED_ROOTS_AT_ONCE) if turns is None else turns
+         held = self.held.get(mount.path, {})
+         trash_held = self.trash_held.get(mount.path, {})
+@@ -414,7 +425,9 @@
+         )
+         target: dict[str, Any] = {"path": path} if path is not None else {"paths": paths}
+         if op == "stat" or not special:
+-            answer = await self.called(ask, mount, op, Rows[EntryRow], columns=columns, authority=authority, **target)
++            answer = await self.called(
++                ask, mount, op, Rows[EntryRow], columns=columns, authority=authority, timed=timed, **target
++            )
+             roads = [held.get(rel) or trash_held.get(rel) or rel.with_mount(mount.path) for rel in targets if rel in special]
+             return _with_roads(answer, roads, mount.path, len(set(targets)) == 1) if roads else answer
+         if path is not None:
+@@ -490,6 +503,7 @@
+         columns: frozenset[str] | None,
+         authority: Authority | None,
+         bare: bool = False,
++        reach: Reach | None = None,
+     ) -> Rows[EntryRow]:
+         """List the subtree at ``rel`` of ``mount`` (live or trash), and of every deeper mount within ``max_depth``.
+ 
+@@ -523,18 +537,39 @@
+         tree_args: dict[str, Any] = {"columns": columns, "authority": authority}
+         slots = asyncio.Semaphore(MOUNTED_ROOTS_AT_ONCE)
+         headless = trash or bare
++        stats: dict[Path, Rows[EntryRow]] = {}
++        trees: dict[Path, Rows[EntryRow]] = {}
++        walked = {deeper.path for deeper, _left in asked}
++
++        async def enter(deeper: Mount, left: int | None) -> Rows[EntryRow]:
++            holds = "rest" if reach is None else reach(deeper)
++            into = deeper.path in walked
++            root = partial(
++                self._in_turn, slots, ask, deeper, "stat", path=ROOT, columns=columns, authority=authority
++            )
++            gated = "stat" in deeper.caps and (not headless or (into and holds == "rest"))
++            if gated:
++                stats[deeper.path] = await root()
++            if not into:
++                return Rows[EntryRow]()
++            if gated and ran_over(stats[deeper.path]):
++                trees[deeper.path] = stats[deeper.path]
++                return Rows[EntryRow]()
++            timed = not gated and holds != "nothing"
++            found = await self._in_turn(
++                slots, ask, deeper, "tree", path=child_root, max_depth=left, timed=timed, **tree_args
++            )
++            trees[deeper.path] = found
++            if timed and ran_over(found) and "stat" in deeper.caps:
++                await root()
++            return Rows[EntryRow]()
++
+         calls: list[Coroutine[Any, Any, Rows[EntryRow]]] = [
+             self.called(ask, mount, "tree", Rows[EntryRow], path=rel, max_depth=max_depth, **tree_args),
+-            *([] if headless else [self._heads(ask, [d for d, _left in reached], columns, authority, slots)]),
+-            *(
+-                self._in_turn(slots, ask, deeper, "tree", path=child_root, max_depth=left, **tree_args)
+-                for deeper, left in asked
+-            ),
++            *(enter(deeper, left) for deeper, left in reached),
+         ]
+-        results = await gather_settled(calls)
+-        own = results[0]
+-        heads = None if headless else results[1]
+-        trees = results[1:] if headless else results[2:]
++        own = (await gather_settled(calls))[0]
++        heads = None if headless else self._shown_heads([deeper for deeper, _left in reached], stats)
+         if not own.success:
+             there = anchor in self.above or anchor == ROOT or (not trash and anchor in self.home_roads(authority))
+             kept = _recovered(own) if there else None
+@@ -542,7 +577,8 @@
+                 return own if trash else self._uncovered(own, mount)
+             own = kept
+         answers = {mount.path: own}
+-        for (deeper, _left), answer in zip(asked, trees, strict=True):
++        for deeper, _left in asked:
++            answer = trees[deeper.path]
+             kept = _recovered(answer) if deeper.path in self.above and not answer.success else None
+             fallback = Path(face_trash_path_of(deeper.path)) if trash else None
+             answers[deeper.path] = _at_mount(answer, deeper, fallback=fallback) if kept is None else kept
+@@ -827,9 +863,9 @@
+             update={"rows": tuple(head.get(row.path, row) for row in page.rows), "errors": errors}
+         )
+ 
+-    async def _in_turn(self, slots: asyncio.Semaphore, ask: AskStorage, mount: Mount, op: Op, **kwargs: Any) -> Rows[EntryRow]:
++    async def _in_turn(self, slots: asyncio.Semaphore, ask: AskStorage, mount: Mount, op: Op, *, timed: bool = True, **kwargs: Any) -> Rows[EntryRow]:
+         async with slots:
+-            return await self.called(ask, mount, op, Rows[EntryRow], **kwargs)
++            return await self.called(ask, mount, op, Rows[EntryRow], timed=timed, **kwargs)
+ 
+     async def _headed(
+         self, ask: AskStorage, found: Rows[EntryRow], columns: frozenset[str] | None, authority: Authority | None
+@@ -841,6 +877,10 @@
+         rows = tuple(head.get(row.path, row) for row in found.rows)
+         return found.model_copy(update={"rows": rows, "errors": [*heads.errors, *found.errors]})
+ 
++    def several(self, roots: tuple[Path, ...], asked: Iterable[Path]) -> bool:
++        """Whether a search that calls the mounts at ``asked`` and probes ``roots`` reaches more than one mount."""
++        return len({*asked, *(mount.path for mount, _rels in self.probed(roots)[0].values())}) > 1
++
+     def probed(self, roots: tuple[Path, ...]) -> tuple[dict[Path, tuple[Mount, list[Path]]], list[ResultError]]:
+         """Group the roots a caller named by the :term:`mount` that holds each, for the probe of a search.
+ 
+@@ -876,6 +916,8 @@
+         kind: str | None,
+         columns: frozenset[str] | None,
+         authority: Authority | None,
++        *,
++        timed: bool = False,
+     ) -> tuple[list[Coroutine[Any, Any, Rows[EntryRow]]], list[ResultError]]:
+         """Build one probe for each :term:`mount` that holds roots the caller named.
+ 
+@@ -885,7 +927,7 @@
+         """
+         grouped, unverifiable = self.probed(roots)
+         coros: list[Coroutine[Any, Any, Rows[EntryRow]]] = [
+-            self._root_probe(ask, mount, rels, gates, kind, columns, authority) for mount, rels in grouped.values()
++            self._root_probe(ask, mount, rels, gates, kind, columns, authority, timed) for mount, rels in grouped.values()
+         ]
+         return coros, unverifiable
+ 
+@@ -898,6 +940,7 @@
+         kind: str | None,
+         columns: frozenset[str] | None,
+         authority: Authority | None,
++        timed: bool,
+     ) -> Rows[EntryRow]:
+         """Check the roots that one :term:`mount` holds, with one ``stat`` of all of them.
+ 
+@@ -911,7 +954,7 @@
+         starts. If the hop does not finish, only the rows it judged are returned, with one warning.
+         """
+         probe = list(dict.fromkeys(rels))
+-        result = await self.listed(ask, mount, "stat", paths=probe, columns=columns, authority=authority)
++        result = await self.listed(ask, mount, "stat", paths=probe, columns=columns, authority=authority, timed=timed)
+         kept: list[EntryRow] = []
+         records: list[ResultError] = []
+         if gates is not None:
+@@ -953,7 +996,10 @@
+             self._in_turn(slots, ask, mount, "stat", path=ROOT, columns=columns, authority=authority)
+             for mount in asked
+         )
+-        answers = {mount.path: answer for mount, answer in zip(asked, stats, strict=True)}
++        return self._shown_heads(mounts, {mount.path: answer for mount, answer in zip(asked, stats, strict=True)})
++
++    @staticmethod
++    def _shown_heads(mounts: Sequence[Mount], answers: Mapping[Path, Rows[EntryRow]]) -> Rows[EntryRow]:
+         rows: list[EntryRow] = []
+         records: list[ResultError] = []
+         for mount in mounts:
+diff -ru a/src/vfs/mounts.py b/src/vfs/mounts.py
+--- a/src/vfs/mounts.py	2026-12-25 04:26:56.534596883 +0000
++++ b/src/vfs/mounts.py	2026-12-25 04:26:56.674679637 +0000
+@@ -18,10 +18,13 @@
+ 
+ from __future__ import annotations
+ 
++import asyncio
++import math
+ from dataclasses import dataclass, field
+ from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol, TypedDict
+ 
+ from vfs.authority import EVERYONE_NAME, Authority
++from vfs.deadline import WALL_TIME_BUDGET, Deadline, current_line_deadline
+ from vfs.exceptions import MountError
+ from vfs.models import Change, EntryRow
+ from vfs.ops import FRONT_METHODS, GRANT_OPS, GRANT_WRITE_OPS, READ_OPS, RUNGS
+@@ -83,6 +86,9 @@
+ # ---------------------------------------------------------------------------
+ 
+ 
++MOUNT_TIMEOUT: Final = 3 * WALL_TIME_BUDGET
++
++
+ class MountPayload(TypedDict):
+     """The JSON form of a :class:`Mount`, which is what :meth:`Mount.to_payload` returns.
+ 
+@@ -102,6 +108,7 @@
+     permissions: PermissionsPayload | None
+     no_overlay: bool
+     owned: bool
++    timeout: float | None
+ 
+ 
+ @dataclass(frozen=True, slots=True)
+@@ -136,6 +143,7 @@
+     deny_ops: frozenset[str] = frozenset()
+     no_overlay: bool = False
+     owned: bool = True
++    timeout: float | None = MOUNT_TIMEOUT
+     declared_caps: frozenset[str] = frozenset()
+     caps: frozenset[str] = field(init=False)
+ 
+@@ -158,6 +166,7 @@
+             permissions=None if self.permissions is None else self.permissions.to_payload(),
+             no_overlay=self.no_overlay,
+             owned=self.owned,
++            timeout=self.timeout,
+         )
+ 
+ 
+@@ -314,6 +323,116 @@
+         raise ValueError(msg)
+ 
+ 
++_LINE_RESERVE: Final = 1.0
++
++TIMEOUT_KEY: Final = "timeout_ms"
++
++
++def validate_timeout(timeout: float | None) -> float | None:
++    """Return ``timeout`` in seconds, or raise ``ValueError`` when it is not a finite number above zero."""
++    if timeout is None:
++        return None
++    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or not math.isfinite(timeout) or timeout <= 0:
++        msg = f"timeout must be a number of seconds above zero, or None for no limit, got {timeout!r}"
++        raise ValueError(msg)
++    return float(timeout)
++
++
++@dataclass(slots=True)
++class _LateMark:
++    storage: StorageBackend
++    timeout: float
++    until: Deadline
++
++
++@dataclass(slots=True)
++class LateCalls:
++    """The timed calls that ran over, until each has ended, and the mounts that are not asked meanwhile."""
++
++    tasks: set[asyncio.Task[Any]] = field(default_factory=set)
++    marks: dict[Path, _LateMark] = field(default_factory=dict)
++
++    async def bounded(self, call: Callable[[], Coroutine[Any, Any, A]], mount: Mount, op: Op, answer: type[A]) -> A:
++        timeout = mount.timeout
++        if timeout is None:
++            return await call()
++        if (left := self._standing(mount)) is not None:
++            return refused(op, _not_asked_error(timeout, left), answer=answer)
++        line = current_line_deadline()
++        spare = math.inf if line is None or line.at is None else line.remaining()
++        within = min(timeout, max(spare - _LINE_RESERVE, spare / 2))
++        task = asyncio.create_task(call())
++        try:
++            done, _ = await asyncio.wait((task,), timeout=within)
++        except asyncio.CancelledError:
++            task.cancel()
++            self._keep(task)
++            await asyncio.wait((task,))
++            raise
++        if done:
++            self._clear(mount)
++            return task.result()
++        task.cancel()
++        self._keep(task)
++        whole = within == timeout
++        if whole and op != "tree":
++            self.marks[mount.path] = _LateMark(mount.storage, timeout, Deadline.after(timeout))
++        return refused(op, _late_error(op, timeout, within), answer=answer)
++
++    def forget(self, path: Path) -> None:
++        self.marks.pop(path, None)
++
++    async def drain(self, within: float) -> None:
++        if self.tasks:
++            await asyncio.wait(tuple(self.tasks), timeout=within)
++
++    def _standing(self, mount: Mount) -> Deadline | None:
++        mark = self.marks.get(mount.path)
++        if mark is None or mark.storage is not mount.storage:
++            return None
++        if not mark.until.expired():
++            return mark.until
++        mark.until = Deadline.after(mark.timeout)
++        return None
++
++    def _clear(self, mount: Mount) -> None:
++        mark = self.marks.get(mount.path)
++        if mark is not None and mark.storage is mount.storage:
++            del self.marks[mount.path]
++
++    def _keep(self, task: asyncio.Task[Any]) -> None:
++        self.tasks.add(task)
++        task.add_done_callback(self._ended)
++
++    def _ended(self, task: asyncio.Task[Any]) -> None:
++        self.tasks.discard(task)
++        if not task.cancelled() and (fault := task.exception()) is not None:
++            task.get_loop().call_exception_handler(
++                {"message": "a call on a mount that had run over its timeout failed", "exception": fault, "task": task}
++            )
++
++
++def ran_over(answer: Outcome) -> bool:
++    """Whether ``answer`` is the kernel's own for a mount whose timeout passed, and not one its storage gave."""
++    return any(TIMEOUT_KEY in (error.data or {}) for error in answer.failures)
++
++
++def _late_error(op: Op, timeout: float, within: float) -> ResultError:
++    limit = "the timeout of this mount" if within == timeout else "the time the line had left for it"
++    detail = f"{op} was not answered within {round(within, 1):g} s, {limit}, and was cancelled"
++    return classified(ErrorKind.timeout, ROOT, retryable=True, detail=detail, data={TIMEOUT_KEY: _ms(timeout)})
++
++
++def _ms(seconds: float) -> int:
++    return max(1, math.ceil(seconds * 1000))
++
++
++def _not_asked_error(timeout: float, until: Deadline) -> ResultError:
++    detail = "not asked: this mount ran over its timeout on an earlier call"
++    ms = _ms(until.remaining())
++    return classified(ErrorKind.backend_unavailable, ROOT, retryable=True, detail=detail, data={TIMEOUT_KEY: _ms(timeout), "retry_after_ms": ms})
++
++
+ @dataclass(slots=True)
+ class Removals:
+     """The mounts whose ``remove_mount`` is still deleting their directory, and a count of removals by path.
+diff -ru a/src/vfs/programs/limits.py b/src/vfs/programs/limits.py
+--- a/src/vfs/programs/limits.py	2026-12-25 04:26:56.535016822 +0000
++++ b/src/vfs/programs/limits.py	2026-12-25 04:26:56.675137711 +0000
+@@ -40,7 +40,7 @@
+ 
+ from wasiverse import Errno, NotDownloaded
+ 
+-from vfs.deadline import Deadline
++from vfs.deadline import Deadline, line_deadline
+ from vfs.result_errors import ErrorKind, classified
+ from vfs.results.execution import exit_status
+ from vfs.shell.host import active_line_budget
+@@ -361,7 +361,8 @@
+     if seconds <= 0:
+         places.release()
+         return RunEnd(End.not_started, None, None, b"", b"")
+-    task = asyncio.create_task(_started(start, budget.keywords(meter, seconds)))
++    with line_deadline(budget.deadline):
++        task = asyncio.create_task(_started(start, budget.keywords(meter, seconds)))
+     places.release_when_done(task)
+     try:
+         await asyncio.wait({task, meter.stopped}, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
+diff -ru a/src/vfs/shell/host.py b/src/vfs/shell/host.py
+--- a/src/vfs/shell/host.py	2026-12-25 04:26:56.542970283 +0000
++++ b/src/vfs/shell/host.py	2026-12-25 04:26:56.676590157 +0000
+@@ -55,7 +55,7 @@
+ 
+ from vfs import decisions
+ from vfs.authority import home_of
+-from vfs.deadline import Deadline, clock_millis, current_exec_depth, exec_depth
++from vfs.deadline import clock_millis, current_exec_depth, Deadline, exec_depth, line_deadline
+ from vfs.native import extension
+ from vfs.offload import call_offloaded, shell_pool
+ from vfs.paths import Path, normalize_path, validate_path
+@@ -634,7 +634,7 @@
+         active = ActiveLineBudget(limits=MappingProxyType(dict(limits)), fuel=fuel, deadline=deadline)
+         budget_token = _LINE_CEILINGS.set(active)
+         try:
+-            with decisions.in_line(via):
++            with decisions.in_line(via), line_deadline(deadline):
+                 return await _driven(
+                     fs,
+                     line,
+@@ -1106,6 +1106,9 @@
+         refusal = self._refusal(result)
+         if refusal is not None:
+             return refusal
++        for record in result.errors:
++            if record.kind in (ErrorKind.timeout, ErrorKind.backend_unavailable):
++                self.keep(record)
+         entries = [
+             (
+                 str(row.path).rsplit("/", 1)[-1],
+diff -ru a/src/vfs/sync.py b/src/vfs/sync.py
+--- a/src/vfs/sync.py	2026-12-25 04:26:56.560070611 +0000
++++ b/src/vfs/sync.py	2026-12-25 04:26:56.697809330 +0000
+@@ -31,6 +31,7 @@
+ import warnings
+ from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar
+ 
++from vfs.mounts import MOUNT_TIMEOUT
+ from vfs.base import AsyncVirtualFileSystem
+ from vfs.call_log import LOG_LIFETIME
+ from vfs.models import Change, EdgeChange, EntryRow, GrepHit
+@@ -158,6 +159,7 @@
+         no_overlay: bool = False,
+         hop_budget: int = 16,
+         close_timeout: float = 10.0,
++        mount_timeout: float | None = MOUNT_TIMEOUT,
+         rerankers: Iterable[Reranker] = (BM25Rerank(),),
+         default_authority: Authority | None = None,
+         policies: Iterable[Policy] = (),
+@@ -184,6 +186,7 @@
+             no_overlay=no_overlay,
+             hop_budget=hop_budget,
+             close_timeout=close_timeout,
++            mount_timeout=mount_timeout,
+             rerankers=rerankers,
+             default_authority=default_authority,
+             policies=policies,
+@@ -265,6 +268,7 @@
+         parents: bool = False,
+         permissions: Permission | PermissionMap | None = None,
+         posture: Posture | None = None,
++        timeout: float | None | Literal["default"] = "default",
+         deny_ops: Iterable[Op] = (),
+         no_overlay: bool = False,
+         owned: bool = True,
+@@ -278,6 +282,7 @@
+             parents=parents,
+             permissions=permissions,
+             posture=posture,
++            timeout=timeout,
+             deny_ops=deny_ops,
+             no_overlay=no_overlay,
+             owned=owned,
+@@ -292,6 +297,7 @@
+         path: str,
+         *,
+         permissions: Permission | PermissionMap | None = None,
++        timeout: float | None | Literal["unchanged"] = "unchanged",
+         deny_ops: Iterable[Op] | None = None,
+         no_overlay: bool | None = None,
+         refresh_caps: bool = False,
+@@ -302,6 +308,7 @@
+             self._fs.update_mount,
+             path,
+             permissions=permissions,
++            timeout=timeout,
+             deny_ops=deny_ops,
+             no_overlay=no_overlay,
+             refresh_caps=refresh_caps,

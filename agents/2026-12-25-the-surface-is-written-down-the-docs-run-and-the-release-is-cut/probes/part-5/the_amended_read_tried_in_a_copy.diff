@@ -1,0 +1,155 @@
+--- first_change/vfs/base.py
++++ amended/vfs/base.py
+@@ -3576,6 +3576,9 @@
+         that ``limit`` or the time budget cut short carries a ``truncated`` warning. A ``method`` that
+         is not one of the four is refused with ``invalid`` before any storage is called.
+         """
++        paths = read_once(paths)
++        edge_types = read_once(edge_types)
++        edge_types_not = read_once(edge_types_not)
+         kwargs: dict[str, Any] = {
+             "method": method,
+             "depth": depth,
+@@ -3585,9 +3588,6 @@
+             "limit": limit,
+             "columns": columns,
+         }
+-        paths = read_once(paths)
+-        edge_types = read_once(edge_types)
+-        edge_types_not = read_once(edge_types_not)
+         call: dict[str, object] = {"path": path, "paths": paths, "authority": authority, **kwargs}
+         wrong = self._gate_params("traverse", **call)
+         if wrong is not None:
+--- first_change/vfs/deadline.py
++++ amended/vfs/deadline.py
+@@ -59,6 +59,7 @@
+     read_bytes: int | None = None
+     batch_items: int | None = None
+     edit_bytes: int | None = None
++    default_data: bool = True
+ 
+ 
+ @dataclass(slots=True)
+@@ -163,6 +164,7 @@
+     read_bytes: int | None = None,
+     batch_items: int | None = None,
+     edit_bytes: int | None = None,
++    default_data: bool = True,
+ ) -> Generator[None]:
+     """Tighten ambient wire ceilings for bounded verbs, lists, reads, and edits."""
+     cur = current_verb_ceilings()
+@@ -175,6 +177,7 @@
+         read_bytes=_tighter(cur.read_bytes, read_bytes),
+         batch_items=_tighter(cur.batch_items, batch_items),
+         edit_bytes=_tighter(cur.edit_bytes, edit_bytes),
++        default_data=cur.default_data and default_data,
+     )
+     token = _VERB_CEILINGS.set(nxt)
+     try:
+--- first_change/vfs/mcp/verb_tool.py
++++ amended/vfs/mcp/verb_tool.py
+@@ -150,6 +150,7 @@
+         read_bytes=WIRE_READ_BYTES,
+         batch_items=WIRE_MAX_BATCH_ITEMS,
+         edit_bytes=WIRE_MAX_RAW_BYTES,
++        default_data=False,
+     )
+ 
+ 
+--- first_change/vfs/session_guard.py
++++ amended/vfs/session_guard.py
+@@ -33,6 +33,7 @@
+ from vfs.kernel_store.turns import TURN_REMOVED
+ from vfs.models import Change, Entry
+ from vfs.pairs import coerce_pairs
++from vfs.params import read_once
+ from vfs.paths import Path, normalize_path
+ from vfs.result_errors import TARGET_KEY, ErrorKind
+ from vfs.results import Rows, changed_since_read, classified, refused
+@@ -387,6 +388,7 @@
+         authority: Authority | None = None,
+     ) -> Rows[Change]:
+         """The file system's ``edit``, each file held to the vid the session holds."""
++        paths = read_once(paths)
+         files = _names([path]) if paths is None else _names(paths)
+         held = await self._held("edit", files, request_key, authority)
+         if not isinstance(held, _Held):
+@@ -420,6 +422,7 @@
+ 
+         A given ``if_vid`` that is not the vid the session holds of ``path`` is refused as changed.
+         """
++        paths = read_once(paths)
+         files = _names([path]) if paths is None else _names(paths)
+         held = await self._held("delete", files, request_key, authority, _given((path, if_vid)))
+         if not isinstance(held, _Held):
+--- first_change/vfs/storage/slicing.py
++++ amended/vfs/storage/slicing.py
+@@ -20,6 +20,8 @@
+ 
+ from typing import TYPE_CHECKING, Any, Final, NamedTuple
+ 
++from vfs.deadline import current_verb_ceilings
++from vfs.models import EntryRow
+ from vfs.ops import ByteRange
+ from vfs.results.kinds import ErrorKind
+ from vfs.storage.protocol import SupportsTraits
+@@ -28,13 +30,16 @@
+     from collections.abc import Iterable, Mapping
+ 
+     from vfs.authority import Authority
+-    from vfs.models import EntryRow
+     from vfs.results import Rows
+     from vfs.storage.protocol import SupportsRead
+ 
+ RANGE_FIELDS: Final[frozenset[str]] = frozenset({"range_start", "range_length", "range_verified"})
+ """The three row fields a ranged read stamps: the served byte interval and whether a whole-source hash matched."""
+ 
++TEXT_COLUMNS: Final[frozenset[str]] = (
++    frozenset(EntryRow.model_fields) - RANGE_FIELDS - {"data", "populated", "can_read", "can_write"}
++)
++
+ # A UTF-8 character's edge moves past at most three continuation bytes.
+ _LOOKAROUND: Final = 3
+ 
+@@ -108,18 +113,18 @@
+         asked.pop("verify")
+     span = asked.pop("range", None)
+     if span is None:
++        if asked.get("columns") is None and "version" not in asked and not current_verb_ceilings().default_data:
++            asked["columns"] = TEXT_COLUMNS
+         return await storage.read(authority=authority, **asked)
+     if isinstance(storage, SupportsTraits) and storage.traits().get("read_range") == "engine":
+         result = await storage.read(authority=authority, range=span, **asked)
+         return _normalize_engine_range(result, checked=checked)
+-    columns = asked.get("columns")
+-    added_source = checked and columns is not None and "source" not in columns
++    columns = TEXT_COLUMNS if asked.get("columns") is None else asked["columns"]
++    asked["columns"] = columns
++    added_source = checked and "source" not in columns
+     if added_source:
+         asked["columns"] = frozenset(columns) | {"source"}
+     whole = await storage.read(authority=authority, **asked)
+-    if columns is None:
+-        rows = tuple(r.model_copy(update={"data": None, "populated": r.populated - {"data"}}) if "data" in r.populated else r for r in whole.rows)
+-        whole = whole.model_copy(update={"rows": rows})
+     return slice_rows(whole, ByteRange(*span), checked=checked, strip_source=added_source)
+ 
+ 
+--- first_change/vfs/tool_context.py
++++ amended/vfs/tool_context.py
+@@ -39,6 +39,7 @@
+ from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
+ from vfs.offload import MEASURE_OFFLOAD_ITEMS, call_offloaded, offload_pool
+ from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, TwoPathOperation
++from vfs.params import read_once
+ from vfs.paths import Path, absolute_from_cwd, resolve_path
+ from vfs.results import (
+     ErrorKind,
+@@ -2268,6 +2269,7 @@
+ 
+ def _join_path_seq(cwd: str, raw: Sequence[str] | None) -> Sequence[str] | None:
+     """Join relative path items in *raw* against *cwd* in one pass without copying all-absolute sequences."""
++    raw = read_once(raw)
+     if raw is None or isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
+         return raw
+     if all(not isinstance(item, str) or item.startswith("/") for item in raw):

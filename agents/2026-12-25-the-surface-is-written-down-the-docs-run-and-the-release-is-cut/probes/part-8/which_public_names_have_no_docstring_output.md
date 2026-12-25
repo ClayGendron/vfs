@@ -1,0 +1,181 @@
+Captured at `0b0dbfda` on 2026-12-25 by `timeout 200 uv run python agents/2026-12-25-the-surface-is-written-down-the-docs-run-and-the-release-is-cut/probes/part-8/which_public_names_have_no_docstring.py`.
+
+- `vfs`: 179 names, 1454 things not met before, with no docstring {'method': 196, 'property': 10, 'name': 3}
+- `vfs.storage`: 72 names, 91 things not met before, with no docstring {'method': 38, 'property': 1, 'name': 2}
+- `vfs.mcp`: 7 names, 23 things not met before, with no docstring {}
+- `vfs.embedding`: 13 names, 0 things not met before, with no docstring {}
+- `vfs.rendering`: 19 names, 0 things not met before, with no docstring {}
+
+seen {'name': 279, 'field': 738, 'property': 78, 'method': 473}; with no docstring {'method': 234, 'property': 11, 'name': 5}
+
+## method
+
+- `AsyncSession` 26: read, stat, versions, ls, tree, write, edit, delete, restore, destroy, accept_body, mkdir, mkedge, rmedge, move, copy, glob, grep, search, traverse, grant, revoke, grants, set_posture, add_member, remove_member
+- `AsyncToolContext` 29: read, stat, versions, ls, tree, write, edit, delete, restore, destroy, accept_body, mkdir, mkedge, rmedge, move, copy, chmod, glob, grep, search, traverse, cli, exec, grant, revoke, grants, set_posture, add_member, remove_member
+- `CredentialStore` 1: get
+- `DatabaseStorage` 18: traits, read, stat, versions, ls, tree, glob, grep, search, write, chmod, edit, accept_body, mkdir, move, copy, mkedge, rmedge
+- `Session` 27: read, stat, versions, ls, tree, write, edit, delete, restore, destroy, accept_body, mkdir, mkedge, rmedge, move, copy, glob, grep, search, traverse, cli, grant, revoke, grants, set_posture, add_member, remove_member
+- `StorageBackend` 1: capabilities
+- `ToolContext` 29: read, stat, versions, ls, tree, write, edit, delete, restore, destroy, accept_body, mkdir, mkedge, rmedge, move, copy, chmod, glob, grep, search, traverse, cli, exec, grant, revoke, grants, set_posture, add_member, remove_member
+- `Versions` 3: merge, with_mount, without_mount
+- `VirtualFileSystem` 35: add_mount, remove_mount, update_mount, mounts, open_mounts, locate, locate_edge, capabilities, read, stat, versions, ls, tree, write, edit, delete, restore, destroy, accept_body, mkdir, mkedge, rmedge, move, copy, glob, grep, search, traverse, cli, grant, revoke, grants, set_posture, add_member, remove_member
+- `embedding.HashEmbeddingProvider` 1: embed_batch
+- `embedding.LangChainEmbeddingProvider` 3: estimate_tokens, embed_query, embed_documents
+- `embedding.LocalEmbeddingProvider` 3: estimate_tokens, embed_query, embed_documents
+- `embedding.Model2VecEmbeddingProvider` 1: embed_batch
+- `embedding.OpenAIEmbeddingProvider` 3: estimate_tokens, embed_query, embed_documents
+- `ranking.RRF` 1: fuse
+- `ranking.Convex` 1: fuse
+- `ranking.InDegree` 1: kernel_args
+- `ranking.Katz` 1: kernel_args
+- `ranking.Linear` 1: apply
+- `ranking.Log1p` 1: apply
+- `ranking.PageRank` 1: kernel_args
+- `ranking.Saturation` 1: apply
+- `ranking.Sigmoid` 1: apply
+- `rendering.DocxRenderer` 1: render
+- `rendering.PdfRenderer` 1: render
+- `rendering.PptxRenderer` 1: render
+- `rendering.XlsxRenderer` 1: render
+- `rerank.BM25Rerank` 1: rerank
+- `rerank.Reranker` 1: rerank
+- `rerank.Statistics` 1: idf
+- `storage.SupportsAcceptBody` 1: accept_body
+- `storage.SupportsAdmits` 1: admits
+- `storage.SupportsClose` 1: close
+- `storage.SupportsExec` 1: exec
+- `storage.SupportsGrants` 6: grant, revoke, grants, set_posture, add_member, remove_member
+- `storage.SupportsHistory` 1: versions
+- `storage.SupportsHolds` 1: holds
+- `storage.SupportsInstallExtensions` 1: install_extensions
+- `storage.SupportsModes` 1: chmod
+- `storage.SupportsMutation` 10: write, edit, delete, restore, destroy, mkdir, move, copy, mkedge, rmedge
+- `storage.SupportsOpenPostures` 1: open_postures
+- `storage.SupportsPatternSearch` 2: glob, grep
+- `storage.SupportsRankedSearch` 1: search
+- `storage.SupportsRead` 4: read, stat, ls, tree
+- `storage.SupportsRebuild` 2: rebuild, refresh
+- `storage.SupportsReplayLookup` 1: lookup_replay
+- `storage.SupportsRungsAt` 1: rungs_at
+- `storage.SupportsTraits` 1: traits
+- `storage.SupportsTraversal` 1: traverse
+
+## property
+
+- `Authority` 2: is_system, is_anonymous
+- `MountError` 1: errors
+- `Principal` 2: is_system, is_anonymous
+- `VirtualFileSystem` 1: closed
+- `ranking.RRF` 1: weights
+- `ranking.Convex` 1: weights
+- `rendering.BundledRenderer` 2: available, version
+- `storage.SupportsRecordPlace` 1: record_place
+
+## name
+
+- `rendering` 3: RENDER_CHARS, RENDER_SECONDS, UNSUPPORTED_GENERATION
+- `storage` 2: TRAIT_KEYS, TraitKey
+
+## Fields named neither by a docstring of their own nor by their class: 420
+
+- `GrepStep` 17: verb, pattern, paths, ext, ext_not, globs, globs_not, case_mode, fixed_strings, word_regexp, invert_match, before_context, after_context, output_mode, max_count, allow_scan, columns
+- `ErrorKind` 16: wrong_kind, not_empty, unauthenticated, policy_denied, read_only, unindexable_pattern, unaddressable, changed, cross_mount, budget_exhausted, truncated, authority_budget, schema_mismatch, program_unavailable, cancelled, internal
+- `SessionChange` 13: turn_number, call_id, kind, path_before, version_before, version_after, mime_before, executable_before, weight_before, distance_before, provenance_before, context_before, undoes
+- `GlobStep` 12: verb, pattern, paths, ext, ext_not, globs_not, case_mode, kind, max_count, after, limit, columns
+- `WriteStep` 11: verb, entries, path, content, data, if_vid, if_vids, if_absent, append, parents, executable
+- `Entry` 10: data, source, render_status, content_hash, lines, size_bytes, owner_id, created_at, updated_at, deleted_at
+- `CopyStep` 9: verb, src, dest, copies, replace, if_vid, if_vids, if_dest_vid, if_dest_vids
+- `EditStep` 9: verb, path, old, new, edits, paths, replace_all, if_vid, if_vids
+- `EntryRow` 9: kind, content, data, render_status, content_hash, mime_type, created_at, updated_at, deleted_at
+- `MoveStep` 9: verb, src, dest, moves, replace, if_vid, if_vids, if_dest_vid, if_dest_vids
+- `SearchStep` 9: verb, query, limit, paths, ext, ext_not, globs, globs_not, columns
+- `HttpTransport` 8: token_verifier, host, port, tools, allow_open, allow_anonymous, actor_for_client, budgets
+- `ExecStep` 7: verb, path, args, arguments, stdin, cwd, env
+- `ReadStep` 7: verb, path, paths, columns, verify, range, version
+- `TraverseStep` 7: verb, path, depth, edge_types_not, minimal, limit, columns
+- `DeleteStep` 6: verb, path, paths, cascade, if_vid, if_vids
+- `LsStep` 6: verb, path, paths, after, limit, columns
+- `MkedgeStep` 6: verb, edges, source, target, edge_type, provenance
+- `RestoreCall` 6: op, path, paths, to, parents, if_vids
+- `RestoreStep` 6: verb, path, paths, parents, if_vid, if_vids
+- `TreeStep` 6: verb, path, max_depth, after, limit, columns
+- `WriteCall` 6: op, entries, if_vids, if_absent, append, parents
+- `DocxRenderer` 6: name, extra, mimes, package, distribution, revision
+- `XlsxRenderer` 6: name, extra, mimes, package, distribution, revision
+- `Beneath` 5: entry_id, path, kind, version, vid
+- `CopyCall` 5: op, operations, replace, if_vids, if_dest_vids
+- `DeleteCall` 5: op, path, paths, cascade, if_vids
+- `Edge` 5: source, target, edge_type, weight, distance
+- `EditCall` 5: op, edits, path, paths, if_vids
+- `MoveCall` 5: op, operations, replace, if_vids, if_dest_vids
+- `RmedgeStep` 5: verb, edges, source, target, edge_type
+- `VersionsStep` 5: verb, path, paths, after, limit
+- `LangChainEmbeddingProvider` 5: max_input_tokens, max_batch_inputs, max_batch_tokens, dimension, model_id
+- `OpenAIEmbeddingProvider` 5: max_input_tokens, max_batch_inputs, max_batch_tokens, dimension, model_id
+- `PdfRenderer` 5: name, extra, mimes, package, distribution
+- `PptxRenderer` 5: name, extra, mimes, package, distribution
+- `AddMemberStep` 4: verb, group, member, path
+- `ChmodCall` 4: op, executable, path, paths
+- `ChmodStep` 4: verb, path, paths, executable
+- `GrantCall` 4: op, path, principal, level
+- `GrantStep` 4: verb, path, principal, level
+- `MkdirCall` 4: op, path, parents, exist_ok
+- `MkdirStep` 4: verb, path, parents, exist_ok
+- `RemoveMemberStep` 4: verb, group, member, path
+- `SessionInfo` 4: owner_id, id, created_at, last_used_at
+- `StatStep` 4: verb, path, paths, columns
+- `Tool` 4: name, is_async, deadline, stdin
+- `StdioTransport` 4: authority, tools, allow_open, budgets
+- `AddMemberCall` 3: op, group, member
+- `EditOperation` 3: old, new, replace_all
+- `MkedgeCall` 3: op, edges, provenance
+- `MountPayload` 3: path, no_overlay, owned
+- `Policy` 3: name, timeout, covers
+- `RemoveMemberCall` 3: op, group, member
+- `RevokeCall` 3: op, path, principal
+- `RevokeStep` 3: verb, path, principal
+- `SessionRef` 3: owner_id, id, audience_key
+- `SetPostureCall` 3: op, path, posture
+- `SetPostureStep` 3: verb, path, posture
+- `Step` 3: authority, via, subtree
+- `LocalEmbeddingProvider` 3: max_input_tokens, max_batch_inputs, max_batch_tokens
+- `Rendering` 3: detail, width, height
+- `Unit` 3: kind, number, label
+- `AcceptBodyCall` 2: op, path
+- `AcceptBodyStep` 2: verb, path
+- `Authority` 2: provenance, source_identity
+- `DatabaseStorage` 2: name, description
+- `DestroyCall` 2: op, path
+- `DestroyStep` 2: verb, path
+- `EdgeLocation` 2: source, target
+- `EntryNow` 2: entry_id, kind
+- `GrantsStep` 2: verb, path
+- `Line` 2: text, cwd
+- `Location` 2: storage_name, storage_type
+- `RmedgeCall` 2: op, edges
+- `SessionLabel` 2: owner_id, id
+- `TwoPathOperation` 2: src, dest
+- `VersionReadTarget` 2: columns, verify
+- `HashEmbeddingProvider` 2: dimension, model_id
+- `Model2VecEmbeddingProvider` 2: dimension, model_id
+- `NativeEmbeddingConfig` 2: operator_class, model_name
+- `PageRank` 2: damping, iterations
+- `BundledRenderer` 2: extra, mimes
+- `RenderLimits` 2: embedded_depth, embedded_count
+- `RenderSource` 2: data, mime
+- `AudienceChange` 1: id
+- `ChangeCursor` 1: turn_number
+- `ChangePage` 1: rows
+- `Decision` 1: allowed
+- `Filing` 1: turn_number
+- `Narrowing` 1: NONE
+- `Outcome` 1: ops
+- `PathNow` 1: entry_id
+- `PermissionsPayload` 1: default
+- `ResultError` 1: retryable
+- `SessionPage` 1: rows
+- `TurnPage` 1: rows
+- `VFSError` 1: result
+- `VersionRow` 1: accepted_as_version
+- `Versions` 1: next_versions
+- `Katz` 1: iterations
