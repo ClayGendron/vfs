@@ -133,9 +133,8 @@ jobs:
           asyncio.run(main(sys.argv[1]))
           EOF
 
-      # Each test has a schema of its own, so four workers share the one server.
       - name: Conformance suite
-        run: uv run pytest -m ${{ matrix.driver && 'postgres_psycopg' || 'postgres' }} --tb=short -n 4
+        run: uv run pytest -m ${{ matrix.driver && 'postgres_psycopg' || 'postgres' }} --tb=short -n 0
 
       # A test past its deadline leaves every thread's stack there.
       - name: Upload the stacks of a hung test

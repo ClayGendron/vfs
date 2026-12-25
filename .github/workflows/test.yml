@@ -10,6 +10,8 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "pyproject.toml"
+      - "README.md"
+      - "LICENSE"
       - "scripts/install_built.sh"
       - "scripts/built_extension.py"
       - ".github/workflows/**"
@@ -91,7 +93,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      # A third of the released build's time. One code unit stays: with 16 a test overflows its stack.
+      # A third of the time; with 16 units a test overflows its stack. The released profile is
+      # tested by `scripts/ci.sh`, and inside the extension on `dev`.
       CARGO_PROFILE_RELEASE_LTO: "off"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
     steps:
@@ -115,8 +118,8 @@ jobs:
   test:
     needs: extension
     runs-on: ubuntu-latest
-    # A backstop for a hang outside any test: a run takes 29 to 37 minutes, and about 48 on the
-    # leg that measures coverage across 15,696 tests, so a limit of 45 cut a healthy run at 97%.
+    # A backstop for a hang outside any test, set well over a healthy run. What sets that run's time
+    # is one worker for each virtual core, and the coverage that Python 3.13 measures.
     timeout-minutes: 60
     env:
       # `uv run` would sync the project first, and so build it again.

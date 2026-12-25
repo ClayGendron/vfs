@@ -1,6 +1,6 @@
 # A pull request's tests finish in five minutes
 
-A draft, written on 2026-12-25. It is not reviewed. Stage 1 is built, and its section stands near the end; stages 2 and 3 are not. It was checked against `dev` at `0b0dbfda`. It serves no roadmap story; it changes how the project is checked and not what vfs does. It rests on [study 01](studies/01-the-suite-is-an-hour-of-processor-work-run-by-two-workers-on-one-machine.md), whose figures it cites by section. Its times are predictions, since no workflow has been run.
+A draft, written on 2026-12-25. It is not reviewed. Stage 1 is built but for its decision 9, and its section stands near the end; stages 2 and 3 are not. It was checked against `dev` at `0b0dbfda`. It serves no roadmap story; it changes how the project is checked and not what vfs does. It rests on [study 01](studies/01-the-suite-is-an-hour-of-processor-work-run-by-two-workers-on-one-machine.md), whose figures it cites by section. Its times are predictions, since no workflow has been run.
 
 ## The outcome wanted
 
@@ -53,7 +53,7 @@ The work lands in three stages. Each is one pull request, is useful alone, and i
 6. **The shell crate's own tests use LTO off and one code unit.** Reason: with 16 units a test overflows its stack, and with one the build and tests take 136 s against 388 s.
 7. **`scripts/install_built.sh` installs without a build.** It runs `uv sync --no-install-project`, puts the library in `src/vfs/`, and puts the package's metadata and path file in the environment from the artifact. It then imports `vfs` and checks the version, and fails if either is wrong.
 8. **The suite runs one worker for each virtual core.** CI passes `-n logical`. `pyproject.toml` keeps `-n auto`, since a laptop is used for other work. The change is kept only if three runs of each show a shorter `Tests` step.
-9. **The Postgres legs run four workers.** `-n 4` replaces `-n 0`. It is kept only if six runs in a row are green. A test that reads server-wide state and fails beside another is put in one `xdist_group`, and is not skipped.
+9. **The Postgres legs run four workers.** `-n 4` replaces `-n 0`. It is kept only if six runs in a row are green. A test that reads server-wide state and fails beside another is put in one `xdist_group`, and is not skipped. Not kept in stage 1: "As built: stage 1" gives the reason and the three conditions.
 10. **One quick job holds lint, format and types.** Reason: all three passed in a checkout with no extension at all, in 3.5 s together, since the type checker reads `src/vfs/_native.pyi`. The five Python legs stop repeating lint and format. The document tests under `tests/lint` import `vfs`, so their job takes the artifact.
 
 ### Stage 2: split what a pull request runs
@@ -88,6 +88,7 @@ The work lands in three stages. Each is one pull request, is useful alone, and i
 - **The queue.** Two pushes at once share 40 slots. In stage 2 the second waits up to about four minutes for some of its shards, and in stage 3 for nearly all of them.
 - **The cache.** One library is 19 MB compressed and one Linux target folder about 350 MB, against a free limit of 10 GB.
 - **The risk in stage 2** is the Postgres shards. If four workers do no more than one, the legs need 15 shards and not 8, and a pull request takes 36 slots.
+- **The Postgres figures of stages 2 and 3 rest on four workers,** which stage 1 did not keep. The gain is now measured: the step took 438 to 647 s on four workers, against about 1,000 s on one, so between 1.5 and 2.4 times the speed. It may be counted only once the three conditions under "As built: stage 1" hold. Until then the legs need the 15 shards.
 
 ## Left as it is
 
@@ -132,7 +133,7 @@ Out:
 ## Not checked
 
 - No workflow was run. Every time in Cost is arithmetic over measured parts.
-- The gain of four workers on a hosted runner was not measured, for the suite or for Postgres.
+- The gain of four workers on a hosted runner was not measured for the suite when the plan was written. For Postgres it has been measured since, under "As built: stage 1".
 - The sizes and times of the Windows and macOS caches were not measured.
 - The unit that holds the plan store's tests was not timed as a unit. In the recording its build is the longest single test, at 47 s.
 
@@ -141,13 +142,13 @@ Out:
 1. **Which Python legs a pull request runs.** Options: 3.13 alone, 3.13 and 3.14, or all five. Taken: 3.13 alone in stage 2, and 3.14 back in stage 3. All five would need 70 jobs, and two waves of the 40-job limit, about 8 to 9 minutes. The price is that about 28 red runs in two weeks move to `dev`.
 2. **Which Postgres legs a pull request runs.** Options: 19 alone, 15 and 19 with psycopg, or all six. Taken: 15, 19 and psycopg. 19 alone would miss 15 of 38 red runs.
 3. **Whether `dev` may be red for a few minutes after a merge.** AGENTS.md holds `dev` green. Taken: yes, with the fix as the next merge. The strict reading keeps every leg on the pull request, and then five minutes is not reached at no cost.
-4. **Whether to require a check before a merge.** Nothing is required today. Taken: require `checks` alone on `dev`, once stage 2 has run for a week. It is a setting of the repository and is changed by its owner.
+4. **Whether to require a check before a merge.** Nothing is required today. Taken: require `checks` alone on `dev`, once stage 2 has run for a week. Until `checks` exists, a required check must include `extension / build`, since the jobs that need it are skipped when it fails. It is a setting of the repository and is changed by its owner.
 5. **Whether to spend money.** Options: none; an organization on the Team plan with 60 jobs at once; or 64-core runners there. Taken: none. A 64-core machine for each of five Python legs is about $3.24 a push and $1,600 a month, and gives about the same time as the shards. It would buy choices 1 and 3 back.
 6. **Whether a slow tail is acceptable.** The 90th percentile of stage 2 is 5.6 minutes. Taken: yes. More shards would shorten it, and leave less room for a second push.
 
 ## As built: stage 1
 
-Built on 2026-12-25 over `dev` at `0b0dbfda`. No workflow has run. Every check that ran on a pull request before still runs on it.
+Built on 2026-12-25 over `dev` at `0b0dbfda`, and changed after [its code review](reviews/2026-12-25-code-review-stage-1.md). The review holds the figures of the first run of pull request 152, on `9abdd5ea`. Every check that ran on a pull request before still runs on it.
 
 ### What each decision became
 
@@ -157,15 +158,15 @@ Built on 2026-12-25 over `dev` at `0b0dbfda`. No workflow has run. Every check t
 4. **Cargo's cache.** A miss restores the registry and the target folder by the platform, the image, the compiler, the profile and `Cargo.lock`. Only a push to `dev` saves it.
 5. **The quick profile.** The workflow sets the two environment variables for a pull request. A push to `dev` or `main`, or a run by hand, builds the released profile and tests it. The job `extension-kept` makes the quick build beside it on `dev`, so that a pull request finds both caches.
 6. **The shell crate's profile** is two environment variables of the job `shell`.
-7. **`scripts/install_built.sh`** syncs the dependencies without the project, and hands over to `scripts/built_extension.py install`. That refuses other inputs, a missing part, or a library that is not the recorded one. It then installs an editable wheel of the metadata, and a fresh interpreter proves the version, the library's path and the protocol.
+7. **`scripts/install_built.sh`** syncs the dependencies without the project, and hands over to `scripts/built_extension.py install`. That refuses other inputs, a missing or an unnamed file, a file that is not the one recorded, and a cut record. It then installs an editable wheel of the metadata, and a fresh interpreter proves the version, the library's path and the protocol.
 8. **`-n logical`** is one line of the `Tests` step in `test.yml`. Deleting it goes back to `-n auto`.
-9. **`-n 4`** is on the `run` line of the `Conformance suite` step in `test-dialects.yml`. `-n 0` goes back.
+9. **Not kept: the Postgres legs run one process, `-n 0`, as on `dev`.** The first run had four workers, and two of its six legs were red, `conformance (postgres 15)` (job 159862187150) and `conformance (postgres 19)` (job 159862187174). Both failed one test, on eight first makes of a session folder. Six green runs in a row were the condition.
 10. **The job `quick`** runs lint, format and types with no extension, and the five Python legs no longer do. It starts at once, and no job waits for it.
 
 ### Departures
 
 - **A script in Python holds the logic of decisions 3 and 7.** The spec names `install_built.sh` alone. One digest read by both the key and the installer cannot disagree with itself, and one file works on three platforms.
-- **The digest names more than the spec does:** `README.md` and `LICENSE`, which are in the metadata, the workflow and the script themselves, and `.cargo` and `rust-toolchain.toml`, which do not exist yet. A change to the README is therefore a miss.
+- **The digest names more than the spec does:** `README.md` and `LICENSE`, which are in the metadata, the workflow and the script themselves, and `.cargo` and `rust-toolchain.toml`, which do not exist yet. A change to the README is therefore a miss, and a push to `dev` that changes either file runs `test.yml`, so that `dev` keeps a library for the new digest.
 - **The version of maturin and of the C compiler is not in the key.** Maturin is resolved when the wheel is built, and the C compiler comes with the image, which is named by its family. Neither can make a library from other code.
 - **A miss always rebuilds the three crates of this repository.** The workflow cleans them first, because cargo judges a source by its date. It costs nothing: a fresh checkout has new dates anyway.
 - **The wheel is built with `uv build --wheel`,** and not by a sync. It is the form that ships.
@@ -173,7 +174,18 @@ Built on 2026-12-25 over `dev` at `0b0dbfda`. No workflow has run. Every check t
 - **`lint.yml` and `test-dialects.yml` also run when the install scripts or `extension.yml` change,** and `test.yml` when the scripts do.
 - **The key's test is in `tests/scripts/test_built_extension.py`,** since `tests/test_shards.py` belongs to stage 2.
 - **`test-dialects.yml` and `test.yml` now hold `permissions: contents: read`.** They named none, and so took the repository's default.
+- **No workflow tests the shell crate natively in its released profile.** `scripts/ci.sh` does, and the released module is tested inside the extension on `dev`.
 - **Two tests in `tests/scripts/test_check_release_tag.py`** read the job `conformance` by its name, because the workflow now has two jobs.
+
+### What brings four Postgres workers back
+
+Three conditions, all of them:
+
+1. **The race of the first makes is closed.** A first make can spend its retries on its rivals' seals of the same root, and a loaded server makes that common. The draft is [a first make answers while rivals seal the same root](../2026-12-25-a-first-make-answers-while-rivals-seal-the-same-root/spec.md).
+2. **The tests take turns at what the whole server shares.** A schema of its own does not keep a test from the others' roles and database grants. `public_connect_revoked` in `tests/support/server_schemas.py` withdraws `CONNECT` from everyone and gives it back, and three tests use it: two in `tests/storage/database/test_engine.py` and one in `tests/kernel_store/test_store.py`. They passed with one process and failed with four workers in 6 runs of 6 on Postgres 16. `server_role` also grants and drops on the one `pg_database` row, and four clients drew "tuple concurrently updated" 95 times in 3,200 statements. Two server-wide advisory locks close both. One is held by `public_connect_revoked` for the whole of its block. The other is held for one statement around each `GRANT` or `REVOKE` on the database and each `DROP OWNED`, in `server_schemas.py` and in the role helpers of `tests/kernel_store/test_store.py` and `test_behind.py`. The three tests must then pass ten times in a row with `-n 4`.
+3. **The remedy of decision 9 is replaced or made to work.** `xdist_group` does nothing under the `--dist worksteal` of `pyproject.toml`: pytest-xdist reads the group under `loadgroup` alone.
+
+The gain waiting there is 438 to 647 s for the step on asyncpg against about 1,000 s, and 193 s against 469 s on psycopg. Six green runs in a row are still asked for after the three.
 
 ### What was left
 
@@ -189,10 +201,10 @@ Built on 2026-12-25 over `dev` at `0b0dbfda`. No workflow has run. Every check t
 - **Refusals:** another commit's inputs, a missing library and a cut library each stopped the install with the older library still in place. A changed protocol number stopped it at the import.
 - **The shell crate:** 368 tests passed with link-time optimisation off and one unit, in 117 s with the build. The corpus score is 3,495 of 3,533.
 - **The quick job's three checks** passed in 3 s in a checkout with no extension.
-- **The new tests:** 39. Each of 19 changes to the script or a workflow turned at least one red.
+- **The new tests:** 56. Each of 41 changes to the script or a workflow, 22 of them after the code review, turned at least one red.
 - **The gate's quick parts:** ruff, the format check and ty are at zero, and 320 tests of `tests/lint`, `tests/documentation`, `tests/scripts`, `test_package.py` and `test_suite_guards.py` pass.
 
-macOS, Windows, the caches, the artifacts and Postgres with four workers were not tried here. The whole suite was not run.
+macOS, Windows, the caches, the artifacts and Postgres with four workers were not tried here; the first run in CI tried all but a cache hit. The whole suite was not run.
 
 ### What the first runs must measure
 
@@ -207,17 +219,17 @@ The first run of the pull request misses every cache. A later push that changes 
 | `test (3.11)` to `test (3.15)` | dependencies and the extension | 211 to 215 s | under 15 s |
 | `test (3.13)` | `Tests`, `-n logical` | 1,931 s | 1,380 to 1,610 s |
 | The other `test` legs | `Tests`, `-n logical` | 1,924 to 2,109 s | 1,370 to 1,760 s |
-| `conformance (postgres 15)` to `(postgres 19)` | `Conformance suite`, `-n 4` | 1,000 to 1,047 s | about 500 s, and no failed test |
-| `conformance (postgres 19, psycopg)` | `Conformance suite`, `-n 4` | 469 s | about 235 s, and no failed test |
+| `conformance (postgres 15)` to `(postgres 19)` | `Conformance suite`, `-n 0` | 1,000 to 1,047 s | unchanged |
+| `conformance (postgres 19, psycopg)` | `Conformance suite`, `-n 0` | 469 s | unchanged |
 | `engines (macos-latest)` | whole job | 390 s | about 75 s |
 | `engines (windows-latest)` | whole job | 746 s | about 100 s |
 | `shell` | whole job | 414 s | about 200 s |
 | `lint` | whole job, after the extension | 242 s | about 45 s |
 | `check` | whole job | 122 s | unchanged |
 | The push | creation to the last check | 50 min | about 30 min |
-| The push | job-minutes | 340 | about 230 |
+| The push | job-minutes | 340 | about 230, and up to 45 more with the Postgres legs on one process |
 
-`-n logical` is kept if three runs of each setting show a shorter `Tests` step. `-n 4` is kept if six runs in a row are green.
+`-n logical` is kept if three runs of each setting show a shorter `Tests` step. The scripts changed after the review, so the next push has a new digest and misses the library once more; the push after it is the first that can hit.
 
 ## One line
 

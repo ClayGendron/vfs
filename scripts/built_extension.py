@@ -28,7 +28,7 @@ import tempfile
 import tomllib
 import zipfile
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -108,7 +108,8 @@ def pack(repo: Path, wheel: Path, folder: Path, inputs: str, profile: str) -> No
                 target = folder / METADATA / inner
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(archive.read(name))
-    record = {"inputs": inputs, "profile": profile, "library": library, "sha256": _sha256(folder / library)}
+    files = {name: _sha256(folder / name) for name in _files(folder)}
+    record = {"inputs": inputs, "profile": profile, "library": library, "files": files}
     (folder / RECORD).write_text(json.dumps(record, indent=2) + "\n")
 
 
@@ -146,15 +147,21 @@ def install(repo: Path, folder: Path) -> None:
 
 
 def place(repo: Path, folder: Path) -> Path:
-    """Put *folder*'s library alone in *repo*'s package, once its record names *repo*'s inputs and its own bytes."""
-    record = json.loads(_held(folder, RECORD).read_text())
+    """Put *folder*'s library alone in *repo*'s package, once its record names *repo*'s inputs and each file."""
+    record = _read_record(folder)
     library = _held(folder, record["library"])
     _held(folder, METADATA)
     inputs = inputs_digest(repo)
     if record["inputs"] != inputs:
         _refuse(f"{library} was built from other inputs: {record['inputs']}, and this checkout holds {inputs}")
-    if _sha256(library) != record["sha256"]:
-        _refuse(f"{library} is not the library its record names")
+    for name, sha256 in record["files"].items():
+        if _sha256(_held(folder, name)) != sha256:
+            _refuse(f"{folder / name} is not the file its record names")
+    if unnamed := sorted(set(_files(folder)) - set(record["files"])):
+        _refuse(f"the record of {folder} does not name {', '.join(unnamed)}")
+    # Read before anything is placed, so a refusal leaves the older library as it was.
+    _field(folder / METADATA / "METADATA", "Version")
+    _field(folder / METADATA / "WHEEL", "Tag")
     package = repo / "src" / "vfs"
     target = package / library.name
     # Moved into place whole: a process that runs on the older library keeps its own copy.
@@ -170,9 +177,7 @@ def place(repo: Path, folder: Path) -> Path:
 def editable_wheel(repo: Path, folder: Path, out: Path) -> Path:
     """Write a wheel of *folder*'s metadata and one path file that names *repo*'s ``src``; it holds no module."""
     metadata = folder / METADATA
-    fields = dict(line.split(": ", 1) for line in (metadata / "WHEEL").read_text().splitlines() if ": " in line)
-    lines = (metadata / "METADATA").read_text(encoding="utf-8").splitlines()
-    version = next(line.removeprefix("Version: ") for line in lines if line.startswith("Version: "))
+    version = _field(metadata / "METADATA", "Version")
     info = f"vfs_py-{version}.dist-info"
     files = {"vfs_py.pth": f"{repo / 'src'}\n".encode()}
     for path in sorted(metadata.rglob("*")):
@@ -180,7 +185,7 @@ def editable_wheel(repo: Path, folder: Path, out: Path) -> Path:
             files[f"{info}/{path.relative_to(metadata).as_posix()}"] = path.read_bytes()
     rows = [f"{name},sha256={_urlsafe(data)},{len(data)}" for name, data in files.items()]
     files[f"{info}/RECORD"] = "\n".join([*rows, f"{info}/RECORD,,", ""]).encode()
-    wheel = out / f"vfs_py-{version}-{fields['Tag']}.whl"
+    wheel = out / f"vfs_py-{version}-{_field(metadata / 'WHEEL', 'Tag')}.whl"
     with zipfile.ZipFile(wheel, "w") as archive:
         for name, data in files.items():
             archive.writestr(name, data)
@@ -201,6 +206,31 @@ def _held(folder: Path, name: str) -> Path:
     if not path.exists():
         _refuse(f"{folder} holds no {name}")
     return path
+
+
+def _files(folder: Path) -> list[str]:
+    """The packed files under *folder* but the record itself, each by its path with forward slashes."""
+    names = (path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file())
+    return sorted(name for name in names if name != RECORD)
+
+
+def _read_record(folder: Path) -> dict[str, Any]:
+    path = _held(folder, RECORD)
+    try:
+        record = json.loads(path.read_text())
+    except ValueError:
+        record = None
+    if not isinstance(record, dict) or not {"inputs", "profile", "library", "files"} <= set(record):
+        _refuse(f"{path} is no whole record of a built extension")
+    return record
+
+
+def _field(path: Path, name: str) -> str:
+    """The value of the header *name* in a metadata file of the wheel."""
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith(f"{name}: "):
+            return line.removeprefix(f"{name}: ")
+    _refuse(f"{path} states no {name}")
 
 
 def _sha256(path: Path) -> str:
