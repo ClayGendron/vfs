@@ -410,6 +410,63 @@ The first run is of `90ad375aa` and the second of `233cf7bf8`. The first had one
 - The counts are those predicted: 1,746 passed on each asyncpg leg, and 1,158 passed with 11 skipped on psycopg, in both runs.
 - All six legs printed the container's own address, and the collector tests passed on 3.14 and 3.15.
 
+### What the cheaper tests exposed
+
+Three runs of the five Python legs on CI had three tests fail that had not failed in about fifty leg runs on the base. All three are races between an assertion and work the product does in the background. None is a fault of the product, and the levers made none of them: each fails with the levers off too (EXECUTED, below).
+
+| Test | What ran beside the assertion | Fix |
+|---|---|---|
+| `test_a_listing_beside_a_hidden_directory_reads_none_of_its_deleted_rows` | a statistics pass that landed before the steps were counted | `233cf7bf8`: counted with no statistics, and a second test counts with them |
+| `test_a_close_cut_short_leaves_the_dispose_to_the_last_session`, in a file | a statistics pass still open at the close | `93549de16`: the pass is awaited after the first write |
+| `test_the_claim_is_committed_before_the_request_is_handed_on` | the call log's flush of the grant's record, which began just after the claim's commit | `ee671707a`: the store is drained before the call |
+
+EXECUTED for the third: a flush held until the claim is committed failed it 11 times in 11 with CI's message, and 0 in 12 after the fix. The assertion is unchanged, and a claim still in its transaction when the call is handed on fails it.
+
+**Which lever moved the timing.** EXECUTED: the three tests as they were before their fixes ran 400 times each for each setting, in two rounds of 200, inside their whole files under four workers. The machine was shared, with a load of 5 to 8. SQLite was 3.55.0.
+
+| Levers | Close cut short | Claim | Hidden directory | Statistics pass ended by the end of the count, round 1 and round 2 |
+|---|---|---|---|---|
+| all | 3 | 0 | 0 | 58 and 64 of 200 |
+| without c, the collector | 0 | 0 | 0 | 60 and 69 |
+| without e, the recorded tables | 0 | 0 | 1 | 47 and 48 |
+| without f, the shared statements | 1 | 0 | 0 | 33 and 14 |
+| without all three | 0 | 1 | 0 | 35 and 40 |
+
+- The failures are too few to name a lever: 3 in 400 against 0 or 1 is within chance.
+- The last column is the finer measure. The pass had ended by the end of the count in 122 of 400 with every lever, 47 without lever f and 75 without all three. Lever f moves it most. The likely reason, not tested, is that a statement compiled once in a process is not compiled again, so the pass and the calls beside it take other times than before. The two rounds of one setting differ too, 33 and 14 for lever f, so the size is rough.
+- Levers a and d were not measured: they act on Postgres alone. Lever b changes the tests' batches, and not these three.
+- The claim's test failed once with the levers off. The race was there before them.
+
+**What else had the same shape.** EXECUTED: the SQLite suite ran with each kind of background work moved, and every test that failed was traced. The plugins are in [spikes/03](spikes/03/README.md).
+
+| What was moved | Tests run | Failed for a race | Failed for the plugin |
+|---|---|---|---|
+| Statistics passes 30 ms late | all 17,537 | 3 | 1 |
+| Each write returns after its statistics pass | all | 1 | 17 |
+| Tools' entries, embeddings, the server pool's opens and closes, and flushes 20 ms late | all | 1 | 3 |
+| Statistics passes held until the test opens a connection or listens | the 248 files that touch an engine, without `test_statistics.py` | 8 | 1 |
+| Flushes held until the test listens to an engine | the files that touch the kernel's store or a session, 11,386 passed or failed | 1 | 0 |
+
+The plugin's own failures are of three kinds. The copy of the tree had no `.git`, which one test of the docs site needs. The embedder's stub answers in a set number of turns of the loop, with no input or output, so a wait of real time there is an order the product cannot give. And a write that returns only after its pass changes what the tests of the pass itself hold.
+
+Fifteen tests were fixed, for five causes. Each was seen red with the work moved and green with the fix.
+
+- **A test opened a connection of its own on a store in memory, which has only one.** A pass still open there fails it with "cannot start a transaction within a transaction". Eleven tests: the plan of a listing page, the triggers that count the closure's writes, the tools' entries, edges to tools and to a server's tools, a copy across mounts, and two ranking pins. Each helper or test now awaits the pass (`3d3364e4c`, `20d825131`, `52ae16c47`). The product's own sessions take turns, and its engine's docstring says that nothing else opens there (READ).
+- **A test moved its clock at the first statement on the edges' table,** and a pass analyzes that table. The pass is awaited before the test listens (`d180542ad`).
+- **A test expected an index in a plan** which SQLite drops once statistics show a table of one row. It runs with no statistics now, and fails without the index (`20d825131`).
+- **A test counted the statements of one write** while the stamps of the read before it could still be flushed on the same engine. They are drained first. A write that looks its stamps up still fails it (`40af03805`).
+- **A test expected four stamps of one path,** one for each turn, and a later stamp replaces one that still waits, by design. A flush 10 ms late failed it every time. Each is drained before the next, and a rewind that keeps the stamps of the turn it names still fails it (`1c979e1da`).
+
+**Three whole runs.** EXECUTED on `1c979e1da`, the SQLite suite with every lever, three workers, Python 3.13 and SQLite 3.55.0: 17,537 passed and 20 skipped each time, with no failure, in 1,839, 1,263 and 1,172 s on a shared machine.
+
+**What was not flushed.**
+
+- Each kind of work was moved to one or two places and not to every one, so a test that fails only for another order would not show.
+- `test_statistics.py` holds its passes itself, and was not run with passes held until it listens.
+- The beat of the index's lease and the tasks inside one call, which the call awaits, were not moved.
+- No Postgres leg ran on these changes, and no Python but 3.13. Postgres has no statistics pass, so the wait for one returns at once there (READ).
+- Three clean runs do not exclude a race as rare as those above: the most common of the three failed 3 times in 400.
+
 ### Found on the way
 
 - [Many tools are added in one call that copies the catalogue once](../2026-12-26-many-tools-are-added-in-one-call-that-copies-the-catalogue-once/spec.md), a draft.
