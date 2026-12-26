@@ -251,3 +251,110 @@ Every rule that a README, `AGENTS.md` or a standards page states is held again; 
 - **H4: fixed.** One test loops over every name on every structured revision and names both. The fault of the finding was planted and fails it.
 - **The kind the three share: answered.** The two other lists of the 76 that rested on coverage, `04-keys-faces` and `04-policy-trash`, ask every case again, and so do 11 small lists outside the 76 that had fewer faults than cases dropped. The large thinned rows stay, and the spec lists the faults planted for each.
 - **L5: fixed.** `as_completed` and `wait` are tells, each with a case of `tests/storage/test_legs.py`, seen red first.
+
+## Second re-read, 2026-12-26
+
+Does not land yet: two of the 23 thinned rows let a fault through that the base catches. `02-traverse-seeds` (H5) and `01-grants-oracle-sqlite` (H6) go back. H2, H3, H4 and L5 are fixed.
+
+Read as a fresh diff: `git diff aa22ca48d..3cfcf9141`. The base is `97974fc51`. Nothing changes under `src/`, `crates/`, `.github/` or `scripts/`. EXECUTED.
+
+### H5. High: a dropped seed is the only test of a rule of the minimal walk
+
+Row `02-traverse-seeds`; `tests/storage/database/test_traverse.py`, `test_the_digraphs_of_every_shape_agree_with_the_oracles`.
+
+- **The fault.** In the articulation search of `src/vfs/storage/backends/database/traverse.py:843`, `low[above] = min(low[above], low[node])` becomes `min(low[above], discovered[node])`: a low point no longer travels up through more than one node. EXECUTED.
+- **At the base** seed 116 alone fails, of 232 tests in the file. EXECUTED.
+- **At `3cfcf9141`** all 61 tests of the file pass. So do 151 tests of the traversal, the topology, the edges, the results, the shell's engines, the conformance contracts and `tests/base`. EXECUTED.
+- **What it would let in.** A node on a cycle is taken for one whose removal cuts the graph, and the minimal walk keeps nodes that it should drop. READ.
+- **Why the list missed it.** The comment on the 18 kept seeds says that they reach every kind of walk and meeting that 200 seeds do. The kinds were measured by coverage and by twelve faults, and the travelling low point is not among them.
+- **Fix.** Restore `range(12, 200)` for the seeds and remove the comment. Adding 116 alone closes this fault, and leaves the other 169 dropped seeds with no proof.
+
+### H6. High: on SQLite no remaining test holds the lower bound of a caller's range beside a name that sorts below `/`
+
+Row `01-grants-oracle-sqlite`; `tests/storage/database/test_grants_read.py:224` and `:590`, the two oracle tests over random worlds, which lost SQLite. Both faults are caught at the base by the `siblings` layout alone, whose names hold bytes that sort around `/`.
+
+- **First fault.** In `_branches` of `src/vfs/storage/backends/database/ranges.py`, the lower bound of an open range is written with a second `/`. A file under a grant whose name begins with a byte below `/`, such as `.env` or `-x`, is then hidden from the caller who holds the grant. At the base `test_a_view_that_reads_grants_admits_what_the_pointwise_oracle_admits[sqlite-siblings]` fails. EXECUTED.
+- **Second fault.** In `_beneath` of `src/vfs/storage/backends/database/rights.py`, the lower bound of the SQLite form is the directory itself in place of the directory and `/`. A row the caller may see at `/d-x` then counts as lying beneath `/d`, and a listing shows the name of the hidden directory `/d`. At the base `test_a_listing_names_the_children_and_the_roads_the_pointwise_oracle_names[sqlite-siblings]` fails. EXECUTED; the consequence in the listing is READ.
+- **At `3cfcf9141`** both pass 176 tests of the grants, ranges, roads, listing bounds and rights files. The first then passes 402 more tests (labels, callers' rights, ranged reads, search, `grep`, homes and grant routing) and 146 SQLite conformance tests that name rights. The second passes 413 more tests and 285 SQLite conformance tests. EXECUTED.
+- **Why it is a leg of its own.** SQLite reads its ranges through `json_each` with bounds of its own, and Postgres through `unnest`, so the Postgres legs that stay do not run these lines. The docstring of the listing test says that the other tests of the file hold SQLite's listings; the second fault shows that they do not. READ.
+- **Fix.** Ask both tests on SQLite again, in both layouts: four tests, about 25 seconds together on a loaded machine. Restore `EITHER_ENGINE`, the assertions on `env_var is None`, and the docstrings.
+
+### The three faults of the first re-read
+
+Each was planted again at `3cfcf9141`. EXECUTED.
+
+| Fault | What fails | What the message names |
+|---|---|---|
+| H2, `set_posture` at `/tmp` | `test_no_right_is_stored_at_or_beneath_tmp[/tmp-set_posture]` alone, of 53 | the parameters |
+| H3, the hint of `exec` on an older revision | `test_tool_annotations_hints_match_op_kind` alone, of 227 | `('exec', '2025-03-26')` |
+| H4, the `cli` schema handed out without a copy | `test_output_schema_returns_independent_object_on_structured_revisions` alone, of 227 | `('cli', '2025-06-18')` |
+
+### The four rows that became loops
+
+A fault for one middle case was planted in each of the four. Each is red and names its case: `('ls', '2025-11-25')`, `('grep', '2025-11-25')`, `('ls', '2025-03-26')` and `ls`. Earlier cases that pass do not hide it. EXECUTED.
+
+A loop stops at its first failing case. The cases after it are not asked in that run, where the parameters of the base would have reported each. No fault goes unseen for it: a fault in several cases shows them one run at a time. This is a cost in diagnosis and not in protection. READ.
+
+### The 23 thinned rows that stay
+
+| Outcome | Rows | Which |
+|---|---|---|
+| cleared by reading | 12 | `03-memory`, `07-language`, `07-occupied`, `01-grants-self`, `01-destination-1000`, `03-edit-equals`, `02-name-glob-20000`, and the five `01p-*` |
+| cleared by a new fault that a remaining test catches | 8 | `03-plan-store`, `06-versions-text`, `06-two-files`, `06-version-lines`, `07-grep-cases`, `02-unrendered`, `03-destroy-rungs`, `04-page-sizes` |
+| lets a fault through only after the change | 2 | `02-traverse-seeds` (H5), `01-grants-oracle-sqlite` (H6) |
+| not reached | 1 | `03q-psycopg` |
+
+**Cleared by reading.**
+
+- `03-memory`: no verb has a branch on the in-memory store. The store is told apart at `core.py:171`, at `engine.py:557` and `:875`, and in the pool arguments of `drivers.py`. What is left is a verb that opens a second session while it holds one, which waits for ever in memory alone. The base called 37 storage verbs in memory, and a recorder on the tests that stay saw all 37 called there. READ, and EXECUTED for the count.
+- `07-language`: of the 226 cases dropped, one sends the vfs host a request, `builtin-printf/time-format-negative-epoch-before-1970`, and it asks for the time, which `test_values_that_are_not_functions_of_the_line` pins. The others never reach the code this test is for. A clock that answers `0` is missed at both commits. EXECUTED.
+- `07-occupied`: the shell's host has no branch on the engine. READ.
+- `01-grants-self`: on SQLite `grants_read` and `listing_read` return nothing (`rights.py:925`, `:1035`), so the test compared SQLite with itself. READ.
+- `01-destination-1000`, `02-name-glob-20000`: a size alone, with a smaller and, for the first, a larger size kept. READ.
+- `03-edit-equals`: `staging.py`, `writes.py` and `write_checks.py` do not ask whether the actor is the system. READ.
+- `01p-loosened`: `hold_postures` (`labels.py:276`) compares one stamp and knows neither the shape of a change nor its direction; the test of the tightening asks each shape. Read, not run.
+- `01p-member`: the fence of `authorized.py` compares the stamps of the caller's names and knows no verb; the test of a revoke asks every verb. Read, not run.
+- `01p-ranged`: `reads.py:220` takes the profile's slice or the whole body, and has no other branch on the engine. Read, not run.
+- `01p-isolation`: plain writes already run at `READ COMMITTED` (`dialects.py:551`), so the variant that went ran the same thing. Read, not run.
+- `01p-synchronous`: a value is judged by membership in a set that `test_dialects.py:82` pins. Read, not run.
+
+**Cleared by a fault.** EXECUTED for each.
+
+- `03-plan-store`: seven faults of the plans, one or more for each of its five tests, are red in `test_statistics.py`, `test_refresh.py`, `test_reads.py` and `tests/models/test_rows.py`. An eighth, the hint for the live index dropped, is missed at both commits.
+- `06-versions-text`, `06-two-files`, `06-version-lines`: the key of one of two files dropped, a text-only revision given a structured answer, and a page of one row given no key are each red. The revision reaches a page at `reply.py:826` alone. The third is red in `tests/mcp/test_inverse.py`, in a wider run.
+- `07-grep-cases`: the 48 cases dropped send no kind of request that a kept case does not, but for the read of an empty file. A fault for that read is red.
+- `02-unrendered`: the hint of the count dropped is red.
+- `03-destroy-rungs`: the middle rung `read` let through is red, by a retention pass. The code compares with `read_write` alone (`trash.py:911`, `:1613`).
+- `04-page-sizes`: the number is used once, in `len(kept) > limit` (`paging.py:77`). A fault at the limit 1,000 is red. A fault that names the dropped number 100 is not; no line of the code tells 100 from the kept numbers, so the row is cleared by the reading.
+
+**Not reached: `03q-psycopg`, about 274 tests on a Postgres server.** Docker was stopped, so nothing of it was run. The five places where vfs branches on the driver were read, and the spec's four faults cover them: `bulk.py`, `replays.py:447`, `dialects.py:977` and `:1015`, `kernel_store/store.py:438` and `:492`, and `url.py`. What a driver decides with no branch in vfs, above all how it types a bound value, cannot be cleared by reading. SQLAlchemy writes a cast for most bound types with either driver, which narrows the risk. READ.
+
+A measure of it: the contracts of the conformance class were run on SQLite with every statement recorded. The contracts that the psycopg leg no longer asks send 554 kinds of statement, and 63 of those are sent by no contract it still asks. They are most of all reads of deleted rows, and reads filtered by a caller's rights. Postgres words some of these otherwise, so the number is an estimate. EXECUTED on SQLite.
+
+**The residual risk once H5 and H6 are answered** is therefore one row not reached: contracts on psycopg alone that the asyncpg leg still asks whole. A fault would have to be in how psycopg handles a statement and spare asyncpg. The 12 rows cleared by reading carry no fault of this re-read for a dropped case.
+
+### The faults
+
+87 faults were planted, in scratch copies of `src/`. EXECUTED.
+
+| Outcome | Faults |
+|---|---|
+| caught at `3cfcf9141` | 58 |
+| missed at both commits in the same files, so not this change's | 25 |
+| missed only after the change: H5, and two for H6 | 3 |
+| missed only after the change, and names a number the code does not know: the limit 100 | 1 |
+
+Of the 25, 16 are of the walk, and some of those leave its answers as they were: an articulation search that is stricter than it need be, and leaves stripped once or twice.
+
+### Checks
+
+- `ruff check`, `ruff format --check` and `ty check` are at zero over `src/` and `tests/`, and the 26 tests of `tests/storage/test_legs.py` pass. EXECUTED.
+- Every check run of pull request #154 at `3cfcf9141` ended in success, but for `extension-kept`, which is skipped: `test` on 3.11 to 3.15, `conformance` on Postgres 15 to 19 and on psycopg, `lint`, `quick`, `shell`, the engines and the extension builds. No known race fired. EXECUTED by reading the check runs.
+- Not run: the whole suite, and any test on a Postgres server.
+
+### Disposition of the second re-read
+
+- **H5: fixed.** `range(12, 200)` is back, under the name the test had, and the comment is gone. The fault of the finding fails `[116]` alone, of 231 tests.
+- **H6: fixed.** Both oracle tests ask SQLite again in both layouts, with their assertions and docstrings as they were. The first fault fails `[sqlite-siblings]` of the view's test alone, and the second `[sqlite-siblings]` of the listing's test alone.
+- **The loops that stopped at the first failure: fixed.** Each of the four asks every case, collects what failed and prints one line for each. A fault in two verbs was planted for each, and each message names both.
+- **`03q-psycopg`: not reached, and accepted as the residual risk.** The spec says so, and what a fault there would have to be.

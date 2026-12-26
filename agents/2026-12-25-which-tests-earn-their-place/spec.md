@@ -4,7 +4,7 @@ Built on 2026-12-26 on top of `97974fc5`, the commit that holds the study. It se
 
 ## The outcome wanted
 
-A test that repeats another is gone from `tests/`, and nothing else changes. The suite collects about 3,300 fewer tests on SQLite, still covers every line of `src/vfs`, and still fails for each fault that the study showed the remaining tests to catch.
+A test that repeats another is gone from `tests/`, and nothing else changes. The suite collects about 3,200 fewer tests on SQLite, still covers every line of `src/vfs`, and still fails for each fault that the study showed the remaining tests to catch.
 
 ## Builds on
 
@@ -20,7 +20,7 @@ A test that repeats another is gone from `tests/`, and nothing else changes. The
 1. **Only a row the study verified is acted on, and coverage alone is not proof.** A row the study verified by coverage alone is left out only where a fault, planted in what its tests held, is caught by a test that stays. Every other such row is put back. A row verified with a condition is acted on where the condition is stated exactly and is a small edit to a test. The judgement of an unverified row is a reading's word alone.
 2. **A moved assertion moves whole.** Where a condition names an assertion that must stay, it joins the test that stays, in the same words where the test allows it.
 3. **A fold runs every case still.** One test loops over the cases and its failure names the case or the seed. Only the set-up of each id is saved.
-4. **A thinned list is not proven by coverage.** Coverage cannot tell two cases of one shared body apart. A list drops a case only where faults were planted for the row and held; every other list asks every case again, by one test that loops or by the parameters it had. A thinned list says in a comment of at most two lines why it holds what it holds.
+4. **A thinned list is not proven by coverage.** Coverage cannot tell two cases of one shared body apart. A list drops a case only where a reading of the code with its line, or a planted fault that a remaining test catches, shows that the case asks nothing of its own. One row has neither, `03q-psycopg`, and As built says what that leaves open. Every other list asks every case again, by one test that loops or by the parameters it had. A thinned list says in a comment of at most two lines why it holds what it holds.
 5. **The in-memory class asks the contract tests marked for it.** The mark is on the contract side, beside the test, and holds the reason: `@asked_again_on(Leg.ONE_CONNECTION, "...")` in `tests/support/legs.py`. A list kept in the leg's file was rejected, since whoever adds a contract test does not open that file.
 6. **A new contract test cannot miss the in-memory class unseen.** A test that sends calls at once, closes a storage, stages a seam or calls the storage while it holds a session of it must carry the mark or `@left_to_the_file("...")`, which says why it is not asked there. `tests/storage/test_legs.py` reads the source of each test, of the contract's methods it calls and of the functions under `tests` it names, to any depth, and fails with the names of those that say neither. Source does not show a fixture, a function reached through a value, a method of another object, a session opened by other means than `session_factory()`, or a difference with no name of its own. A review looks for those, and the module says so.
 7. **The psycopg class uses the same mechanism.** It asks six contracts whole and, of the rest, the tests marked `Leg.SECOND_DRIVER`. The SQLite file class and the asyncpg class ask every contract test, and the same test file holds that.
@@ -34,15 +34,15 @@ Tests and seconds are the study's, by the reading that made the claim, less the 
 | Area | Rows | SQLite tests | SQLite seconds | Largest rows |
 |---|---|---|---|---|
 | The conformance classes | 14 | 1,015 | 246 | the in-memory class, 885 tests and 192 s; the plan-store nodes asked again on SQLite, 44 s |
-| The database, first half | 29 | 44 | 59 | the pointwise grants oracles on SQLite, 29 s; the judgement tables, two tests in one, 16 s |
-| The database, second half | 11 | 181 | 43 | 170 of 188 traverse seeds, 19 s; the refresh's selection reads, 12 s |
+| The database, first half | 28 | 40 | 30 | the judgement tables, two tests in one, 16 s; the read verbs compared on SQLite with themselves, 10 s |
+| The database, second half | 10 | 11 | 24 | the refresh's selection reads, 12 s |
 | The mount and its verbs | 14 | 105 | 16 | the write formula, two tests in one, 9 s |
 | Single modules at the top of `tests/` | 10 | 136 | 7 | the 200 listing seeds in one test |
 | MCP, both sides | 16 | 299 | 104 | text-only revisions of the versions pages, 52 s; two files in one page, 47 s |
 | The shell and the programs | 9 | 383 | 68 | the whole language asked again of a store, 31 s; the greps asked of a library, 20 s |
 | Results, patterns, ranking, models, lint | 12 | 1,239 | 4 | the 1,000 paging seeds in one test |
 
-- **All of it:** 3,339 SQLite tests and 550 recorded seconds; 131 tests and 36 s on asyncpg; 298 tests and 119 s on psycopg.
+- **All of it:** 3,165 SQLite tests and 502 recorded seconds; 131 tests and 36 s on asyncpg; 298 tests and 119 s on psycopg.
 - **A helper that only removed tests used is gone too:** the matching budget of the pattern oracle. The engine's own budget is still tested.
 - **New files:** `tests/support/legs.py`, `tests/support/restarts.py`, `tests/storage/test_legs.py`, and `tests/shell/host_cases.txt`, which names the language cases still asked of a store.
 
@@ -75,7 +75,7 @@ A test that repeats another is gone, and a conformance test asked of the in-memo
 
 ## As built
 
-- **Counts.** SQLite collects 14,174 tests where it collected 17,504. The asyncpg leg collects 1,618 where it collected 1,739, and the psycopg leg 867 where it collected 1,165. The conformance suite asks 16 tests of the in-memory class where it asked 901. `tests/lint` holds 53 tests where it held 61. The drop on SQLite is 3,330 and not 3,339, since a fold leaves one test for its many ids and `tests/storage/test_legs.py` adds 26.
+- **Counts.** SQLite collects 14,348 tests where it collected 17,504. The asyncpg leg collects 1,618 where it collected 1,739, and the psycopg leg 867 where it collected 1,165. The conformance suite asks 16 tests of the in-memory class where it asked 901. `tests/lint` holds 53 tests where it held 61. The drop on SQLite is 3,156 and not 3,165, since a fold leaves one test for its many ids and `tests/storage/test_legs.py` adds 26.
 - **Coverage alone was not proof, and one removal showed it.** The study tried 148 small rows, 49 recorded seconds, by reading the coverage of the tests that stay and planting no fault. The code review found that one of them, a mount beneath `/bin`, had been the only test of its refusal. Each of the 148 was then either proven by a planted fault or put back.
 - **138 of the 148 rows are put back,** 448 tests on SQLite and 29.7 recorded seconds, and five tests on each server driver. Five of these are contract tests, which come back on the file and the servers and carry no mark for the in-memory class. They are the default: a fault that is not quick to plant is not worth the seconds saved.
 - **Ten of the 148 stay out,** 144 tests and 19.5 seconds on SQLite. Each has a fault that a test that stays catches. The table below names them.
@@ -85,30 +85,36 @@ A test that repeats another is gone, and a conformance test asked of the in-memo
 - **The mount beneath `/bin`.** The test of the reserved names at the root now asks for the words of the reserved-name refusal, and the removed test is back. A refusal that lets `/bin` through fails both paths of both tests. A refusal of the names alone, with every path beneath let through, fails `/bin/x` in both.
 - **The lint tests.** Every removed lint test whose rule is stated in `context/` or `AGENTS.md` is back, with its helpers and its allowance, so the pages that say what the lint holds are true as written. Two stay out, since each repeated another lint test. The eight cases of the ladder of layers are one test that names the layer that fails. The test that a review skill writes its file under `context/reviews/` is asked by the test of the reviews' rubric, in the same words.
 - **The faults put back.** 52 faults were put, one at a time, into a copy of the tree with the removals made, before the code review. All were caught: 51 by a failing test, and one, a close whose gate stays open, by the in-memory close test, which hangs. They are the 20 faults of the ledger rows that name a test touched here, the three behind the text-only revisions, the four behind two files in one page, five of the traverse walk, two of the refresh's reads, one of a caller's own grants, six of the shell's host, five of the grants oracles, and six of the in-memory store.
-- **Where only one test catches a fault.** A traverse walk that compares a low point with the wrong sign, leaves out a back edge, or removes the wrong leaf first is caught by one seed each, which is why those three seeds stay. The shared connection and the lock of the in-memory store are each caught by one test of `tests/storage/database/test_oneconnection.py`, and by no conformance test.
+- **Where only one test catches a fault.** A traverse walk that compares a low point with the wrong sign, leaves out a back edge, removes the wrong leaf first, or stops a low point from travelling up is caught by one seed each, which is one reason all 200 seeds stay. The shared connection and the lock of the in-memory store are each caught by one test of `tests/storage/database/test_oneconnection.py`, and by no conformance test.
 - **No fault was tried for two of the largest rows,** the judgement tables and the write formula. The same assertions run in fewer tests. The psycopg class was thinned with no server at hand.
-- **Coverage and the checks.** Before the code review, one run of the whole suite on Python 3.13 with two workers read 100.00% of `src/vfs`, with 13,505 passed and 12 skipped. After the 138 rows were put back, the test files this work touches and the whole of `tests/lint` ran on SQLite with two workers: 9,740 passed and 11 skipped. After the thinned lists were asked in full again, the files changed for that, `tests/lint` and the conformance classes ran on SQLite: 2,551 passed and 5 skipped. The whole suite was not run again, and the coverage gate of the pull request reads it. `ruff check`, `ruff format --check` and `ty check` are at zero over `src/` and `tests/`.
+- **Coverage and the checks.** Before the code review, one run of the whole suite on Python 3.13 with two workers read 100.00% of `src/vfs`, with 13,505 passed and 12 skipped. After the 138 rows were put back, the test files this work touches and the whole of `tests/lint` ran on SQLite with two workers: 9,740 passed and 11 skipped. After the thinned lists were asked in full again, the files changed for that, `tests/lint` and the conformance classes ran on SQLite: 2,551 passed and 5 skipped. After the second re-read, the three files changed for it, `tests/lint` and `tests/storage/test_legs.py` ran: 555 passed. The whole suite was not run again, and the coverage gate of the pull request reads it. `ruff check`, `ruff format --check` and `ty check` are at zero over `src/` and `tests/`.
 
 - **A thinned list was not proven by coverage either, and three showed it.** The re-read of the change planted a fault for one dropped case in each of three lists, and nothing failed: a posture set at `/tmp` itself, the hints of `exec` on one revision, and the schema of `cli` handed out without a copy. Every case of the three is asked again, and each fault now fails the test it should.
-- **16 thinned lists ask every case again,** 434 cases. 12 have their parameters back, 229 tests and 15.4 recorded seconds: `04-tmp-rights`, `04-keys-faces`, `04-policy-trash`, `06-undecodable`, `05-garbage`, `05-claims`, `05-turn-ids`, `05-members`, `01-pool-spellings`, `01-autocommit`, `03-cancel-hosts` and `02-transfer-sqlite`. Four are one loop each, 205 cases in four tests, and a failure names the verb and the revision: `06-hints`, `06-schema-copies`, `06-no-schema` and `06-no-annotations`. The first three rows are the only thinned lists among the 76 with a condition and no fault. The other 13 had some faults, but not one for each case dropped, and cost little.
+- **16 thinned lists ask every case again,** 434 cases. 12 have their parameters back, 229 tests and 15.4 recorded seconds: `04-tmp-rights`, `04-keys-faces`, `04-policy-trash`, `06-undecodable`, `05-garbage`, `05-claims`, `05-turn-ids`, `05-members`, `01-pool-spellings`, `01-autocommit`, `03-cancel-hosts` and `02-transfer-sqlite`. Four are one loop each, 205 cases in four tests. Each asks every case and then lists all that failed, with the verb and, where there are several, the revision: `06-hints`, `06-schema-copies`, `06-no-schema` and `06-no-annotations`. The first three rows are the only thinned lists among the 76 with a condition and no fault. The other 13 had some faults, but not one for each case dropped, and cost little.
 - **The other folds and moved assertions of the 76 stay.** A loop over every case and an assertion that moved whole are proof by construction.
 - **The ledger was replayed for the lists that came back.** Nine of its rows name the tests of the destinations, the pool, autocommit and the two hosts, and their counts are those of the lists as they now stand.
 
-The thinned rows that stay thinned, with the faults planted for each. Each fault is caught by a test that stays, but for those the study lists as caught by no test before or after. No fault was planted for each case dropped:
+- **Two of the large thinned rows let a fault through as well, and are whole again.** The second re-read planted a low point that no longer travels up the walk, and only seed 116 of the full list caught it. It planted two lower bounds of SQLite's own range reads, and only the two oracles over random worlds, asked of SQLite in the layout of sibling names, caught them. `02-traverse-seeds` asks its 200 seeds again, and `01-grants-oracle-sqlite` its four tests. They give back 174 tests and 47.4 recorded seconds. Each of the three faults now fails one test.
+- **One row had no fault aimed at it after the change: `03q-psycopg`,** about 274 tests on a Postgres server. The study's four faults of what the driver decides were caught before, and the places where vfs branches on the driver were read. The asyncpg leg asks every one of these contracts whole. A fault that gets through would have to be in how psycopg handles a statement, above all how it types a bound value, and spare asyncpg.
 
-| Row | The faults planted |
+The 21 thinned rows that stay, as the second re-read sorted them:
+
+| Row | How it was cleared |
 |---|---|
-| `03-memory` | six of the in-memory store: its lock, its turns, its close and its start again |
-| `03q-psycopg` | four of what the driver decides: the last row of a bulk insert, two row counts, an error code |
-| `03-plan-store` | seven, among them the ledger's of the refresh's reads and of the scan statement, D12, V1 and V3 |
-| `06-versions-text`, `06-two-files`, `06-version-lines` | three of the text-only revisions, four of two files in one page |
-| `07-language`, `07-grep-cases`, `07-occupied` | twelve of the shell's host: append, create, replace, remove, touch, a listing's page, a size, a read right and the matcher's answer among them |
-| `01-grants-oracle-sqlite`, `01-grants-self` | seven of the scope, the owner and the page; SQLite reading the grants in place of being sent them |
-| `02-traverse-seeds` | twelve of the walk |
-| `02-unrendered` | the ledger's fault of the rebuild's count |
-| `01-destination-1000` | the ledger's fault of a destination judged at its root alone |
-| `03-edit-equals`, `02-name-glob-20000`, `03-destroy-rungs`, `04-page-sizes` | those of the table below |
-| `01p-loosened`, `01p-member`, `01p-ranged`, `01p-isolation`, `01p-synchronous` | one each on Postgres, by the study |
+| `03-memory` | by reading: no verb has a branch on the in-memory store, and the tests that stay call all 37 verbs it was asked |
+| `07-language` | by reading: one dropped case of 226 sends the host a request, for the time, which another test pins |
+| `07-occupied` | by reading: the shell's host has no branch on the engine |
+| `01-grants-self` | by reading: SQLite reads no grants, so the test compared it with itself |
+| `01-destination-1000`, `02-name-glob-20000` | by reading: a size alone, with a smaller one kept |
+| `03-edit-equals` | by reading: the edit does not ask whether its caller is the system; two faults are in the table below |
+| `01p-loosened`, `01p-member`, `01p-ranged`, `01p-isolation`, `01p-synchronous` | by reading, and not run by the re-read, since they need a Postgres server |
+| `03-plan-store` | by faults: seven of the plans, one or more for each of its five tests |
+| `06-versions-text`, `06-two-files`, `06-version-lines` | by a fault each: a key dropped, a structured answer for a text-only revision, a page of one row with no key |
+| `07-grep-cases` | by a fault: the read of an empty file |
+| `02-unrendered` | by a fault: the hint of the count |
+| `03-destroy-rungs` | by a fault: the middle rung `read` let through |
+| `04-page-sizes` | by a fault at the limit 1,000, and by reading for the dropped limit 100, which no line tells from another |
+| `03q-psycopg` | not reached |
 
 The rows tried by coverage alone that stay out, each with its fault and what fails for it:
 
