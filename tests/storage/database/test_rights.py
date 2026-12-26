@@ -1387,11 +1387,34 @@ class TestHiddenRoadCost:
         Guards a road check that selects the rows at each hidden directory's
         path with no side, which reads each deleted row at that path: about
         four SQLite steps a row, where the pages that hold them add a few.
+        Both worlds are counted with no planner statistics: a pass in the
+        background lands them in the larger world alone, at no set moment.
         """
+        monkeypatch.setattr(EngineHost, "statistics_enabled", property(lambda _host: False))
         costs = []
         for deleted in (0, _DELETED):
             async with _engine_storage(engine, tmp_path / str(deleted)) as storage:
                 await _hidden_world(storage, deleted)
+                costs.append(await _listing_cost(storage, monkeypatch, verb))
+        (answered, statements, returned, steps), (answered_after, statements_after, returned_after, steps_after) = costs
+        assert (answered, statements, returned) == (answered_after, statements_after, returned_after)
+        assert steps_after - steps < _DELETED // 10
+
+    @pytest.mark.parametrize("verb", ["ls", "glob", "tree"])
+    async def test_with_planner_statistics_twice_the_deleted_rows_cost_the_listing_no_more(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, verb: str
+    ) -> None:
+        """Twice the deleted rows at the hidden ``/p`` cost the listing no step more once SQLite plans from statistics.
+
+        Guards the same road check under the plan the statistics choose. That
+        plan may cost a fixed sum more than the plan without them, so two
+        worlds that both hold deleted rows are compared, each after its pass.
+        """
+        costs = []
+        for deleted in (_DELETED // 2, _DELETED):
+            async with _engine_storage("sqlite", tmp_path / str(deleted)) as storage:
+                await _hidden_world(storage, deleted)
+                await storage._host.settle_statistics()
                 costs.append(await _listing_cost(storage, monkeypatch, verb))
         (answered, statements, returned, steps), (answered_after, statements_after, returned_after, steps_after) = costs
         assert (answered, statements, returned) == (answered_after, statements_after, returned_after)
