@@ -379,13 +379,13 @@ async def test_beside_a_held_writer_the_first_listing_waits_the_shipped_bound_an
     fs = AsyncVirtualFileSystem(storage=storage, log=False)
     waits: list[float] = []
     loop, reader = asyncio.get_running_loop(), asyncio.current_task()
-    call_at = loop.call_at
+    call_at, clock, held = loop.call_at, loop.time, loop.time()
 
     def lapse(when: float, callback: Callable[..., object], *args: object, **kwargs: Any) -> asyncio.TimerHandle:
         # Only a timer of the reader's own task: the start it waits on sets some of its own.
         if asyncio.current_task() is reader:
-            waits.append(round(when - loop.time(), 1))
-            when = loop.time()
+            waits.append(round(when - held, 6))
+            when = clock()
         return call_at(when, callback, *args, **kwargs)
 
     unstored = ("/dev", "/f.txt", "/home", "/mcp", "/trash")
@@ -403,6 +403,8 @@ async def test_beside_a_held_writer_the_first_listing_waits_the_shipped_bound_an
         # A read that waited with no bound would hang here: this ends it, so the rival is let go.
         async with asyncio.timeout(60):
             monkeypatch.setattr(loop, "call_at", lapse)
+            # The reader's clock stands still, so a delay read off a timer is the bound and no time that passed.
+            monkeypatch.setattr(loop, "time", lambda: held if asyncio.current_task() is reader else clock())
             rival.execute("BEGIN IMMEDIATE")
             assert (await fs.read("/f.txt", authority=SYSTEM)).one().content == "lantern"
             assert (waits, fs._tools_start) == ([], None)

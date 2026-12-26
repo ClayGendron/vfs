@@ -20,8 +20,8 @@ It is settled, and written where the code is read, whether the two corpus figure
 
 ## The facts
 
-- EXECUTED by the review, on SQLite: the visible set was made to answer every row of the mount and the row predicate made true, over 12 random worlds, before and during a relabel, for five sets of subjects. 1,560 pairs of `ls`, `tree`, `glob`, `grep` and `traverse` answers, and of searches with no hit, were equal. 50 searches over a built index returned the same 281 rows in the same order.
-- EXECUTED in the same probe: the scores changed in 14 of the 50 searches.
+- EXECUTED by the review, on SQLite: the visible set was made to answer every row of the mount and the row predicate made true, over 12 random worlds, before and during a relabel, for five sets of subjects. 1,560 pairs of `ls`, `tree`, `glob`, `grep` and `traverse` answers, and of searches with no hit, were equal. A second probe, over 10 random worlds with a relabel held in each, ran 50 searches over a built index, and they returned the same 281 rows in the same order.
+- EXECUTED in the second probe: the scores changed in 14 of the 50 searches.
 - READ: `_visible_corpus` counts chunks in SQL, joined to the visible set, and judges no row again where the set is one statement (`lexical.py:564` to `:610`). Where the clauses are read apart it does judge each row, by `view.holds`.
 - READ: `_visible_chunks`, which gives each term's document frequency, judges every row by `view.holds` (`lexical.py:630` to `:649`). So the corpus figures alone can move under this fault.
 - READ: the rule that every statistic is taken over the visible set stands already, in [the memo on the index-side cuts](../../context/research/2026-11-13-how-the-index-side-cuts-are-bounded-over-the-visible-set.md), and [the memo on search statistics under permissions](../../context/research/2026-09-28-search-statistics-under-permissions-precedent.md) says what a score that depends on hidden rows gives away.

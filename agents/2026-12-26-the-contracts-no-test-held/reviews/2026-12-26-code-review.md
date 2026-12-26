@@ -115,7 +115,33 @@ The diff ships no code, so it moves no trust boundary. One boundary was traced b
 - L3, kept, and said in the docstring. EXECUTED: SQLite answers the statement with a syntax error at the named columns of its `VALUES`, so only its text can be seen without a server. No node on the engine legs was added.
 - L4, fixed for the held-writer test. It reads the timers the reader's own task sets on the event loop and fires each at once, so it holds the bound and not the call. EXECUTED: green with `asyncio.wait_for` and `shield` in place of `asyncio.wait`; red with the bound at ten minutes, with a plain `read` that waits, and with the note of an outwaited start dropped. A start awaited with no bound at all would hang the test, so a 60-second deadline inside it lets the rival go and fails it; that deadline asserts nothing. The budget test stands, as accepted.
 - L5, fixed. The spec's "Not checked" and "As built" say what ran, and the finding on scores is a draft spec of its own.
+- L6, from the re-read, fixed with the fix text: the reader's clock stands still, so the delay read off a timer is the bound. EXECUTED: red with a bound of ten minutes, of 1.2 s, of nothing and none at all, and with a plain `read` that waits; green with `wait_for` and `shield`, with a 500 ms stall before the timer is read, and 50 times of 50 in a process each.
+- L7, from the re-read, fixed with the fix text: the draft spec states the two probes apart.
 
 ## Verdict
 
 Does not land yet: M1, closed by the one `set_posture` line it gives. No product fault was found, every planted fault turns its test red, and the five CI jobs still running at the last reading must be green before the merge.
+
+## Re-read
+
+2026-12-26, `1e50f5020..bf0b8d625`, two commits, read as a fresh diff by the same reviewer. The tree was clean at the tip and no file under `src/` or `crates/` changes. This section was written after `bf0b8d625` and is not in it.
+
+- M1, confirmed closed. EXECUTED in place: with the seal dropped the test is red, `['/tmp', '/users']` where `['/users']`, and green once restored. Its first fault, `G7-folder-drops-shares`, is still red.
+- L1, confirmed for the lock's wait. EXECUTED: a 35 s stall before the rival lets go passes, where 30 s failed before. The rewrite brings a smaller clock of its own, L6.
+- L2, confirmed. `tree`, `glob`, `search`, `stat` and a second `read` run after the first listing, each with its exact answer, and none waits. Each of the seven is not made the first call; `ls` and `grep` are.
+- L3, confirmed. The docstring says why the text alone is read, and `G11-bump-live` is still red.
+- L4, confirmed for the held-writer test. EXECUTED: green with `asyncio.wait_for` and `shield`, and with `asyncio.timeout`, in place of `asyncio.wait`. Red with a bound of ten minutes, of 1.2 s and of nothing, with no bound at all (`TimeoutError` from the 60 s guard, a minute a case), with a plain `read` that waits, with the note of an outwaited start dropped, and with a rival that holds nothing. The test ran 50 times of 50 in a process each.
+- L5, confirmed.
+
+The rewrite reads no private attribute of the event loop. `call_at`, `time` and `current_task` are public, and the timer reaches `call_at` through `asyncio.wait`, `wait_for` and `timeout` on the standard loop: EXECUTED outside pytest on Python 3.11, 3.12 and 3.13, one reading of 1.0 for each wait. INFERRED for 3.14 and 3.15, which CI runs. A loop written in C, uvloop for one, may take neither the patch nor the path; READ, the repository names no other loop. The 60 s guard asserts nothing, and trips only on a hang or on a body two hundred times slower than the 0.3 s measured.
+
+New findings, neither High nor Medium:
+
+1. **L6. The bound is now a difference of two clock readings** (Tests, `low`), `tests/base/test_bin_entries.py:388`. `round(when - loop.time(), 1)` takes the clock again after asyncio took it, so a stall of 50 ms between the two reads 0.9 and fails a correct source, which is an assertion on elapsed time in small. EXECUTED: a 60 ms stall there is red, `[0.9] == [1.0]`, and 40 ms is green. The largest gap in 20,000 waits was 0.14 ms, so the risk is slight, and no run failed. Fix: hold the reader's clock still. Take `call_at, clock, held = loop.call_at, loop.time, loop.time()`; in `lapse` append `round(when - held, 6)` and set `when = clock()`; and beside the patch of `call_at` add `monkeypatch.setattr(loop, "time", lambda: held if asyncio.current_task() is reader else clock())`. EXECUTED in a copy: a 500 ms stall is green, both equivalent waits are green, and a wait of nothing, a bound of 1.2 s, the dropped note and the idle rival are red.
+2. **L7. The draft spec joins two probes into one** (Contract, `decay`), `agents/2026-12-26-a-partial-callers-corpus-count-has-no-second-check/spec.md:23`. The looseness is this review's own, in the Security section. The 1,560 pairs came from 12 random worlds, before and during a relabel. The 50 searches came from a second probe over 10 other worlds, each with a relabel held, for the same five sets of subjects. Fix text for the last sentence of line 23: "A second probe, over 10 random worlds with a relabel held in each, ran 50 searches over a built index, and they returned the same 281 rows in the same order"; and on line 24, "the same probe" becomes "the second probe".
+
+The draft spec otherwise holds. READ: the line ranges of `_visible_corpus` and `_visible_chunks`, the two tests, the two memos and the draft it names are as it says; document frequency is judged row by row and the two corpus figures are not. What was not executed is labelled READ or INFERRED, its "Not checked" is true, the voice is impersonal, each paragraph is one line, and the three choices are stated with their costs and none is taken.
+
+Checked: `ruff check`, `ruff format --check` and `ty check` over `src/` and `tests/` at zero; `tests/lint` passed; the three touched test files, 246 passed. CI on `bf0b8d625`, read at 03:24 UTC: the lint, build, shell and engine jobs passed, and the five Python and six Postgres jobs were running.
+
+2026-12-26, re-read on `bf0b8d625`: Lands. M1 is closed and no High or Medium stands; L6 and L7 carry their fix text. The Python and Postgres jobs still running must be green before the merge.
