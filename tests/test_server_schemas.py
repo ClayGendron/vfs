@@ -84,11 +84,13 @@ def test_a_name_whose_drop_failed_is_never_given_again(monkeypatch: pytest.Monke
             raise psycopg.OperationalError("the drop did not land")
 
     monkeypatch.setattr(server_schemas, "_send", refuse_the_drop)
-    with pytest.raises(psycopg.OperationalError, match="did not land"), server_schema(ENV_VAR) as (_, stands):
-        pass
-    server_schemas.pytest_runtest_logfinish()
-    with pytest.raises(psycopg.OperationalError, match="did not land"), server_schema(ENV_VAR) as (_, name):
-        assert name != stands
+    given: list[str] = []
+    for _ in range(2):
+        with pytest.raises(psycopg.OperationalError, match="did not land"), server_schema(ENV_VAR) as (_, schema):
+            given.append(schema)
+        server_schemas.pytest_runtest_logfinish()
+    # Compared out here: the failing drop would take the place of an assertion's own error in there.
+    assert len(set(given)) == 2
     assert sent == ["CREATE", "DROP", "CREATE", "DROP"]
 
 
