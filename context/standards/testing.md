@@ -64,7 +64,7 @@ vfs's table names are fixed (`vfs_*`), so the real-engine fixtures give each tes
 Three things are kept from one test to the next, because each was made again for every test at a cost larger than the test. Each is a plugin of `tests/conftest.py`, with tests that fail when it lets one test see another.
 
 - **The names of dropped schemas,** in `tests/support/server_schemas.py`: vfs keeps its tables' model by schema name.
-- **The text that made a family of tables,** in `tests/support/replayed_tables.py`. SQLAlchemy makes the tables itself on an engine a test listens to, so a recorder shows every statement with no opt-out.
+- **The text that made a family of tables,** in `tests/support/replayed_tables.py`. SQLAlchemy makes the tables itself on an engine a test listens to, so a recorder shows every statement with no opt-out. A family that gains, loses or replaces a part is made anew; of an object edited in place only the edits the module's docstring names are seen, so a test that makes any other edit builds a new `MetaData`.
 - **The compiled statements,** in `tests/support/shared_statements.py`, shared by engines whose dialects are equal in every fact. A test that counts what one engine keeps takes the fixture `statements_of_one_engine`.
 
 The collector leaves alone what collection made, and takes a full pass less often. A test about a reference calls `gc.collect()` itself, and it sees everything the test made.

@@ -6,7 +6,20 @@ import os
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from sqlalchemy import DDL, CheckConstraint, Column, Index, Integer, MetaData, String, Table, event, text
+from sqlalchemy import (
+    DDL,
+    CheckConstraint,
+    Column,
+    DefaultClause,
+    Index,
+    Integer,
+    MetaData,
+    Numeric,
+    String,
+    Table,
+    event,
+    text,
+)
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from tests.support import replayed_tables
@@ -144,6 +157,37 @@ def _a_column_of_another_type(metadata: MetaData, table: Table) -> None:
     table.c.name.type = String(99)
 
 
+def _another_server_default(metadata: MetaData, table: Table) -> None:
+    table.c.name.server_default = DefaultClause("z")
+
+
+def _an_index_made_unique(metadata: MetaData, table: Table) -> None:
+    next(iter(table.indexes)).unique = True
+
+
+def _an_index_given_a_condition(metadata: MetaData, table: Table) -> None:
+    next(iter(table.indexes)).dialect_options["sqlite"]["where"] = table.c.id > 0
+
+
+def _another_text_of_a_check(metadata: MetaData, table: Table) -> None:
+    (check,) = (held for held in table.constraints if isinstance(held, CheckConstraint))
+    vars(check.sqltext)["text"] = "id > 5"
+
+
+def _another_value_in_a_server_default(metadata: MetaData, table: Table) -> None:
+    default = table.c.note.server_default
+    assert isinstance(default, DefaultClause)
+    default.arg = "z"
+
+
+def _another_scale(metadata: MetaData, table: Table) -> None:
+    vars(table.c.price.type)["scale"] = 4
+
+
+def _another_collation(metadata: MetaData, table: Table) -> None:
+    vars(table.c.name.type)["collation"] = "NOCASE"
+
+
 def _a_statement_after_the_table(metadata: MetaData, table: Table) -> None:
     event.listen(table, "after_create", DDL("CREATE INDEX ix_listened ON %(table)s (name)"))
 
@@ -157,6 +201,13 @@ def _a_statement_after_the_table(metadata: MetaData, table: Table) -> None:
         _another_constraint,
         _a_column_that_takes_no_null,
         _a_column_of_another_type,
+        _another_server_default,
+        _an_index_made_unique,
+        _an_index_given_a_condition,
+        _another_text_of_a_check,
+        _another_value_in_a_server_default,
+        _another_scale,
+        _another_collation,
         _a_statement_after_the_table,
     ],
     ids=lambda change: change.__name__.strip("_"),
@@ -166,7 +217,15 @@ async def test_a_changed_family_is_never_made_from_its_old_text(
 ) -> None:
     """Guards a key that a change of the tables does not show in: the store then lacks what the code reads."""
     metadata = MetaData()
-    table = Table("t", metadata, Column("id", Integer, primary_key=True), Column("name", String(9)))
+    table = Table(
+        "t",
+        metadata,
+        Column("id", Integer, primary_key=True),
+        Column("name", String(9), index=True),
+        Column("note", String(9), server_default="a"),
+        Column("price", Numeric(9, 2)),
+        CheckConstraint("id > -1", name="ck_t"),
+    )
     before = await _made_in_a_file(tmp_path / "first.db", metadata)
     assert await _made_in_a_file(tmp_path / "second.db", metadata) == before
     assert len(replays) == 1

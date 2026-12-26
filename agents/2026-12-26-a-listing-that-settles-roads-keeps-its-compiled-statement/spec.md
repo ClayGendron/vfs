@@ -18,9 +18,9 @@ A named caller whose grants lie beneath a directory lists it on Postgres for abo
 
 ## What the code does today
 
-- On Postgres, a listing by one named caller whose grants do not cover the directory reads the children and their roads in one statement. Every other listing sends a plain read.
-- That one statement is built from about ten subqueries on each call, and it has no key: `Select._generate_cache_key()` answers `None` for it. SQLAlchemy therefore compiles it on every call.
-- The cause is one element. The levels to walk are a `VALUES` list (`roads.py:197`), and SQLAlchemy 2.0.52 gives no key to a statement that holds one: its cache key's rule for the rows of `VALUES` is "not cacheable right now".
+- READ: on Postgres, a listing by one named caller whose grants do not cover the directory reads the children and their roads in one statement. Every other listing sends a plain read.
+- READ: that one statement is built from about ten subqueries on each call, and it has no key: `Select._generate_cache_key()` answers `None` for it. SQLAlchemy therefore compiles it on every call.
+- READ: the cause is one element. The levels to walk are a `VALUES` list (`roads.py:197`), and SQLAlchemy 2.0.52 gives no key to a statement that holds one: its cache key's rule for the rows of `VALUES` is "not cacheable right now".
 
 ## The facts
 
@@ -34,6 +34,7 @@ EXECUTED on 2026-12-26 on Postgres 19 with asyncpg, on a shared four-core machin
 
 - Under a profiler the slow listing makes 629 proxy columns, spends about a third of its time compiling, about two fifths building the statement, and the rest on its key and its rows.
 - The five statements of the slow listing are four found compiled and one with no key. On SQLite the same listing sends seven, all found, in about the time of the plain one.
+- EXECUTED by [the code review of the cheaper tests](../2026-12-25-a-pull-requests-tests-finish-in-five-minutes/reviews/2026-12-26-code-review-of-the-cheaper-tests.md): on psycopg, too, one statement of the five has no key. The `ls` of a caller with no grant at all, which answers no row, also sends one statement with no key, on both engines.
 - READ: `VALUES` lists are built at 17 places in 14 modules under `src/vfs/storage/backends/database/`, among them the reads of `descent.py`, `history.py`, `rights.py`, `membership.py`, `version_reads.py` and `listings.py`. Each statement that holds one is compiled on every call that sends it. What each costs was not measured.
 - Study 02 says that `ls` on Postgres builds its statement anew for each call. That is so for this listing alone. A listing by the system, or by a caller whose grant covers the directory, found every statement compiled.
 
@@ -57,7 +58,7 @@ A caller whose grants name directories further down meets this listing at the mo
 ## Not checked
 
 - The plan of the statement with a `UNION ALL` in place of `VALUES`. Its answers were not compared either; only its time was taken.
-- psycopg, and any Postgres other than 19.
+- Any Postgres other than 19.
 - The cost at the reference deployment's directory sizes, where the server's part is larger.
 
 ## One line

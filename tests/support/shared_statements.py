@@ -12,7 +12,9 @@ statement's own parts, its tables themselves among them, so a statement
 for another schema or another shape of a table has another key. The
 dialect is one object an engine, and here its facts stand in for it: its
 class, its version, its budgets, its flags and its hooks. Two engines
-share a statement only where every one of those is equal.
+share a statement only where every one of those is equal. A helper object,
+such as the identifier preparer or the type compiler, is told by its class,
+so a test that changes one takes ``statements_of_one_engine``.
 
 A test that counts what one engine keeps takes the fixture
 ``statements_of_one_engine``, and its engines keep SQLAlchemy's own cache.

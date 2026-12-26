@@ -10,10 +10,14 @@ as a plugin, which replaces ``MetaData.create_all`` for the process.
 
     await connection.run_sync(tables.metadata.create_all)   # as every caller writes it
 
-The text is kept with the shape it was made from: the tables, columns,
-indexes, constraints and DDL events themselves. A family changed in any
-of them is made by SQLAlchemy again. A type changed in place is seen by
-its length alone, since a type is replaced and not edited.
+The text is kept with the objects it was made from. A family that gains,
+loses or replaces a table, column, type, index, constraint, server default
+or DDL event is made by SQLAlchemy again. An object edited in place is seen
+by a name, a comment, a column's nullability, a type's length, precision,
+scale or collation, an index's ``unique`` and options, and the text of a
+check constraint or a server default. Nothing else edited in place is seen,
+such as a table's prefixes or what a DDL listener itself holds: a test that
+edits that builds a new ``MetaData``.
 
 SQLAlchemy makes the tables itself wherever a test could tell the
 difference: on an engine that a test listens to, so its list holds every
@@ -48,6 +52,10 @@ _TABLES_PRESENT: Final = {
     " WHERE n.nspname = '{schema}'",
 }
 """For each engine, the statement that lists the relations of a schema: the name is the second column."""
+
+
+_TYPE_FACTS: Final = ("length", "precision", "scale", "collation")
+"""What a type is asked for beside itself, since each can be set on a type a column already has."""
 
 
 class _Kept(NamedTuple):
@@ -113,16 +121,28 @@ def _parts(metadata: MetaData) -> Iterator[Any]:
     for table in metadata.tables.values():
         yield from (table, table.name, table.comment, *table.dialect_kwargs.values())
         for column in table.columns:
-            yield from (column, column.name, column.type, getattr(column.type, "length", None), column.nullable)
-            yield from (column.server_default, column.primary_key, column.autoincrement, column.comment)
+            yield from (column, column.name, column.type, column.nullable)
+            yield from (getattr(column.type, fact, None) for fact in _TYPE_FACTS)
+            yield from (column.primary_key, column.autoincrement, column.comment)
+            yield column.server_default
+            yield from _worded(getattr(column.server_default, "arg", None))
         for held in (table.indexes, table.constraints):
             yield len(held)
             yield from sorted(held, key=id)
+        for index in sorted(table.indexes, key=id):
+            yield from (index.unique, *index.dialect_kwargs, *index.dialect_kwargs.values())
+        for constraint in sorted(table.constraints, key=id):
+            yield from _worded(getattr(constraint, "sqltext", None))
     for holder in (metadata, *metadata.tables.values()):
         dispatch: Any = holder.dispatch
         for listeners in (dispatch.before_create, dispatch.after_create):
             yield len(listeners)
             yield from listeners
+
+
+def _worded(clause: Any) -> tuple[Any, Any]:
+    """A clause and the text it holds, which may be edited in place; a plain string is its own text."""
+    return clause, getattr(clause, "text", None)
 
 
 def _sent_by_sqlalchemy(metadata: MetaData, bind: Connection, checkfirst: Any) -> list[str]:

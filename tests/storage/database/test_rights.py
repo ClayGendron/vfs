@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 import asyncpg
 import pytest
 import pytest_asyncio
-from sqlalchemy import and_, delete, event, insert, select, update
+from sqlalchemy import and_, delete, event, insert, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1415,6 +1415,8 @@ class TestHiddenRoadCost:
             async with _engine_storage("sqlite", tmp_path / str(deleted)) as storage:
                 await _hidden_world(storage, deleted)
                 await storage._host.settle_statistics()
+                # Below STATISTICS_VERSION the engine runs no pass, and the test repeats the one above.
+                assert storage._host.statistics_enabled is False or await _entry_statistics(storage) > 0
                 costs.append(await _listing_cost(storage, monkeypatch, verb))
         (answered, statements, returned, steps), (answered_after, statements_after, returned_after, steps_after) = costs
         assert (answered, statements, returned) == (answered_after, statements_after, returned_after)
@@ -1721,6 +1723,16 @@ async def _hidden_world(storage: DatabaseStorage, deleted: int) -> None:
     assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
     for path, level in (("/", "list"), ("/p", "none"), ("/p/pub", "list")):
         assert (await storage.set_posture(path=Path(path), posture=level, authority=SYSTEM)).success is True
+
+
+async def _entry_statistics(storage: DatabaseStorage) -> int:
+    """How many rows of planner statistics SQLite holds for the entries table; none before the first pass."""
+    async with storage._host.session_factory() as session:
+        held = "SELECT count(*) FROM sqlite_schema WHERE name = 'sqlite_stat1'"
+        if (await session.execute(text(held))).scalar_one() == 0:
+            return 0
+        counted = text("SELECT count(*) FROM sqlite_stat1 WHERE tbl = :entries")
+        return (await session.execute(counted, {"entries": storage._host.tables.entry.name})).scalar_one()
 
 
 async def _listing_cost(storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch, verb: str) -> tuple[Any, ...]:

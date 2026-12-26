@@ -110,6 +110,7 @@ def test_a_key_of_a_new_form_fails_in_words() -> None:
         ("update_returning", False),
         ("paramstyle", "named"),
         ("a_fact_of_a_later_release", ["held", "in", "a", "list"]),
+        ("_a_private_fact", True),
     ],
 )
 async def test_engines_whose_facts_differ_share_no_statement(
@@ -125,6 +126,27 @@ async def test_engines_whose_facts_differ_share_no_statement(
     shared[other, "a statement"] = "compiled for the other"
     assert shared.get((first, "a statement")) == "compiled for the first"
     assert len(store) == 2
+
+
+@pytest.mark.parametrize(
+    ("place", "values"),
+    [
+        pytest.param(1, ("one statement", "another"), id="the-statement"),
+        pytest.param(2, (("id",), ("id", "name")), id="the-columns"),
+        pytest.param(3, (False, True), id="a-schema-is-translated"),
+        pytest.param(4, (False, True), id="for-many-rows"),
+    ],
+)
+async def test_keys_that_differ_in_one_part_keep_two_statements(
+    core: Callable[[], EngineCore], place: int, values: tuple[Any, Any]
+) -> None:
+    """Guards a part of SQLAlchemy's key left out of the store's: one statement would answer for both."""
+    key: list[Any] = [core().engine.sync_engine.dialect, "one statement", ("id",), False, False]
+    keys = [(*key[:place], value, *key[place + 1 :]) for value in values]
+    shared = SharedStatements()
+    for each in keys:
+        shared[each] = f"compiled for {each[place]}"
+    assert [shared[each] for each in keys] == [f"compiled for {value}" for value in values]
 
 
 async def test_a_list_of_facts_is_told_by_what_it_holds(core: Callable[[], EngineCore]) -> None:
