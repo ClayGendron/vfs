@@ -173,14 +173,13 @@ IMPORTS: Final[dict[str, tuple[str, list[str], dict[str, str], int]]] = {
 }
 
 
-@pytest.mark.parametrize("how", IMPORTS)
-async def test_one_stored_file_imports_another(fs: AsyncVirtualFileSystem, how: str) -> None:
-    word, args, files, status = IMPORTS[how]
-    for name, body in files.items():
-        await put(fs, f"/work/{name}", body)
-    ran = await _exec(fs, word, *args)
-    assert (ran.exit_code, ran.stdout) == (status, "42\n" if status == 0 else ""), ran
-    assert ("SyntaxError" in ran.stderr) is (status == 1)
+async def test_one_stored_file_imports_another(fs: AsyncVirtualFileSystem) -> None:
+    for at, (how, (word, args, files, status)) in enumerate(IMPORTS.items()):
+        for name, body in files.items():
+            await put(fs, f"/work/{at}/{name}", body)
+        ran = await _exec(fs, word, *args, cwd=f"/work/{at}")
+        assert (ran.exit_code, ran.stdout) == (status, "42\n" if status == 0 else ""), (how, ran)
+        assert ("SyntaxError" in ran.stderr) is (status == 1), (how, ran)
 
 
 async def test_a_program_read_from_input_imports_from_the_directory_of_the_run(fs: AsyncVirtualFileSystem) -> None:
@@ -203,17 +202,17 @@ async def test_types_are_read_by_the_extension_and_in_bun_code(fs: AsyncVirtualF
         assert (ran.exit_code, ran.stdout) == (status, "42\n" if status == 0 else ""), (word, args)
 
 
-@pytest.mark.parametrize("word", WORDS)
-async def test_a_package_is_never_found(fs: AsyncVirtualFileSystem, word: str) -> None:
+async def test_a_package_is_never_found(fs: AsyncVirtualFileSystem) -> None:
     for stored in ("lodash.js", "node_modules/lodash/index.js"):
         await put(fs, f"/work/{stored}", 'console.log("a stored lodash ran")')
     await put(fs, "/work/s.mjs", 'import "lodash"')
     await put(fs, "/work/s.cjs", 'require("lodash")')
-    for script in ("s.mjs", "s.cjs"):
-        ran = await _exec(fs, word, script)
-        assert (ran.exit_code, ran.stdout, ran.errors) == (1, "", [])
-        assert ran.stderr.startswith("Error: Cannot find module 'lodash'\n")
-        assert not [path for _, path in await _calls(fs) if "lodash" in path]
+    for word in WORDS:
+        for script in ("s.mjs", "s.cjs"):
+            ran = await _exec(fs, word, script)
+            assert (ran.exit_code, ran.stdout, ran.errors) == (1, "", []), (word, script, ran)
+            assert ran.stderr.startswith("Error: Cannot find module 'lodash'\n"), (word, script, ran)
+            assert not [path for _, path in await _calls(fs) if "lodash" in path], (word, script)
 
 
 async def test_a_name_that_matches_two_files_is_refused(fs: AsyncVirtualFileSystem) -> None:
@@ -314,11 +313,11 @@ async def test_the_words_and_the_input_reach_the_program(fs: AsyncVirtualFileSys
         assert json.loads(ran.stdout) == [word, *before, "a b", "--c"]
 
 
-@pytest.mark.parametrize("way", READ_INPUT)
-async def test_a_program_reads_its_input_whole(fs: AsyncVirtualFileSystem, way: str) -> None:
-    code = f"console.log(JSON.stringify({READ_INPUT[way]}))"
-    ran = await fs.cli(f"printf 'a\\nb\\n' | node -e '{code}'", authority=ANN)
-    assert (ran.exit_code, ran.stdout, ran.stderr) == (0, '"a\\nb\\n"\n', "")
+async def test_a_program_reads_its_input_whole(fs: AsyncVirtualFileSystem) -> None:
+    for way, read in READ_INPUT.items():
+        code = f"console.log(JSON.stringify({read}))"
+        ran = await fs.cli(f"printf 'a\\nb\\n' | node -e '{code}'", authority=ANN)
+        assert (ran.exit_code, ran.stdout, ran.stderr) == (0, '"a\\nb\\n"\n', ""), way
 
 
 ENDS: Final[dict[str, tuple[str, int, str, str]]] = {
@@ -338,12 +337,11 @@ ENDS: Final[dict[str, tuple[str, int, str, str]]] = {
 }
 
 
-@pytest.mark.parametrize("end", ENDS)
-async def test_how_a_run_ends(fs: AsyncVirtualFileSystem, end: str) -> None:
-    code, status, printed, said = ENDS[end]
-    ran = await _exec(fs, "node", "-e", code)
-    assert (ran.success, ran.exit_code, ran.stdout, ran.errors) == (True, status, printed, [])
-    assert ran.stderr.startswith(said) and bool(ran.stderr) is bool(said)
+async def test_how_a_run_ends(fs: AsyncVirtualFileSystem) -> None:
+    for end, (code, status, printed, said) in ENDS.items():
+        ran = await _exec(fs, "node", "-e", code)
+        assert (ran.success, ran.exit_code, ran.stdout, ran.errors) == (True, status, printed, []), (end, ran)
+        assert ran.stderr.startswith(said) and bool(ran.stderr) is bool(said), (end, ran)
 
 
 async def test_a_first_line_runs_in_an_es_module_and_not_in_commonjs(fs: AsyncVirtualFileSystem) -> None:
@@ -550,14 +548,14 @@ IGNORED: Final = {
 """Each write whose last argument Node heeds and this program drops."""
 
 
-@pytest.mark.parametrize("option", IGNORED)
-async def test_a_write_takes_no_flag(fs: AsyncVirtualFileSystem, option: str) -> None:
-    """Holds what the page warns of: when wasiverse heeds the option, this goes red and the bullet can go."""
-    await put(fs, "/work/log", "one")
-    await put(fs, "/work/other", "two")
-    ran = await _exec(fs, "node", "-e", f'const fs = require("fs"); {IGNORED[option]}')
-    assert (ran.exit_code, ran.stderr, ran.errors) == (0, "", [])
-    assert await body_of(fs, "/work/log") == "two"
+async def test_a_write_takes_no_flag(fs: AsyncVirtualFileSystem) -> None:
+    """Holds what the page warns of: when wasiverse heeds an option, this goes red and the bullet can go."""
+    for at, (option, code) in enumerate(IGNORED.items()):
+        await put(fs, f"/work/{at}/log", "one")
+        await put(fs, f"/work/{at}/other", "two")
+        ran = await _exec(fs, "node", "-e", f'const fs = require("fs"); {code}', cwd=f"/work/{at}")
+        assert (ran.exit_code, ran.stderr, ran.errors) == (0, "", []), (option, ran)
+        assert await body_of(fs, f"/work/{at}/log") == "two", option
 
 
 async def test_a_write_to_descriptor_1_stores_a_file_of_that_name(fs: AsyncVirtualFileSystem) -> None:

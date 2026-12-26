@@ -119,22 +119,18 @@ def _as_written(body: bytes) -> dict[str, Any]:
 
 AGENT = Authority.of(Principal("agent"))
 
-SAMPLE: int = 10
-"""One language-tier case in this many runs on the vfs host; all of them run on the reference host."""
 
-
-def _sampled() -> list[tuple[str, str, dict[str, Any], bool, bool]]:
+def _language_cases() -> list[tuple[str, str, dict[str, Any], bool, bool]]:
+    """The cases ``host_cases.txt`` names; a name with no case, or a case known to fail, is a KeyError."""
     known = _known_failures()
-    chosen = [case for case in _cases() if case[0] not in known and "# tier: program" not in case[1]]
-    # A line's answer is text: a case whose recorded output is not UTF-8 is held on the reference host alone.
-    chosen = [case for case in chosen if "stdout_base64" not in case[2] and "stderr_base64" not in case[2]]
-    # A caller with no session has no /tmp here, so a case that works there is held on the reference host alone.
-    return [case for case in chosen[::SAMPLE] if "/tmp" not in case[1]]
+    cases = {case[0]: case for case in _cases() if case[0] not in known}
+    lines = (SHELL / "host_cases.txt").read_text().splitlines()
+    return [cases[line] for line in lines if line and not line.startswith("#")]
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    ("name", "source", "record", "seed", "stderr_exact"), _sampled(), ids=[case[0] for case in _sampled()]
+    ("name", "source", "record", "seed", "stderr_exact"), _language_cases(), ids=[case[0] for case in _language_cases()]
 )
 async def test_a_language_case_runs_on_the_vfs_host_as_on_the_reference_host(
     name: str, source: str, record: dict[str, Any], seed: bool, stderr_exact: bool
@@ -227,6 +223,7 @@ async def _read_only_ro() -> AsyncVirtualFileSystem:
         ("echo x > /ro/out.txt; echo $?", "1\n"),
         ("cat > /ro/out.txt <<< hi; echo $?", "1\n"),
         ("{ cat < /dev/stdin > /ro/out.txt; cat; } <<< hi", "hi\n"),
+        ("{ rm /w/keep.txt; echo done; } > /ro/out.txt; echo status=$?", "status=1\n"),
     ],
     ids=[
         "printf-v-sets-nothing",
@@ -234,6 +231,7 @@ async def _read_only_ro() -> AsyncVirtualFileSystem:
         "echo-refused-at-the-end",
         "cat-of-its-own-input",
         "cat-of-dev-stdin-leaves-its-input",
+        "a-group-never-runs",
     ],
 )
 async def test_a_refused_redirection_leaves_its_command_undone(line: str, stdout: str) -> None:
@@ -242,19 +240,6 @@ async def test_a_refused_redirection_leaves_its_command_undone(line: str, stdout
     assert result.stdout == stdout
     assert "/ro/out.txt" in result.stderr
     assert (await fs.stat("/ro/out.txt", authority=SYSTEM)).success is False
-
-
-async def test_a_command_never_runs_before_its_refused_redirection() -> None:
-    fs = AsyncVirtualFileSystem()
-    ok(await fs.write(path="/w/keep.txt", content="kept", parents=True, authority=SYSTEM))
-    ok(await fs.mkdir("/ro", authority=SYSTEM))
-    ok(await fs.set_posture("/", "none", authority=SYSTEM))
-    ok(await fs.set_posture("/bin", "read", authority=SYSTEM))
-    ok(await fs.grant("/w", "ada", "read_write", authority=SYSTEM))
-    ok(await fs.grant("/ro", "ada", "read", authority=SYSTEM))
-    result = await fs.cli("{ rm /w/keep.txt; echo done; } > /ro/out.txt; echo status=$?", authority=ADA)
-    assert result.stdout == "status=1\n"
-    assert "/ro/out.txt" in result.stderr
     assert (await fs.stat("/w/keep.txt", authority=SYSTEM)).success is True
 
 
@@ -648,14 +633,6 @@ async def test_a_line_that_cannot_run_fails_and_changes_nothing(line: str, kind:
     assert result.errors[0].kind == kind
     assert result.exit_code == 2
     assert (await fs.stat("/made.txt", authority=SYSTEM)).success is False
-
-
-async def test_a_budget_that_ends_a_line_is_its_failure() -> None:
-    fs = AsyncVirtualFileSystem()
-    result = await run_line(fs, "while :; do :; done", ADA, limits={"loop_iterations": 50})
-    assert result.success is False
-    assert result.errors[-1].kind == ErrorKind.budget_exhausted
-    assert result.exit_code == 137
 
 
 # ---------------------------------------------------------------------------

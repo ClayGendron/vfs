@@ -138,6 +138,8 @@ async def test_a_line_a_machine_budget_ended_says_so_on_standard_error() -> None
     result = await run_line(fs, "while :; do :; done", ADA, limits={"loop_iterations": 50})
     assert result.exit_code == 137
     assert result.stderr == "bash: the line stopped at its loop_iterations budget of 50\n"
+    assert result.success is False
+    assert result.errors[-1].kind == ErrorKind.budget_exhausted
     assert result.errors[-1].data == {"budget": "loop_iterations", "limit": 50}
 
 

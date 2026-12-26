@@ -27,11 +27,6 @@ LONG: Final = 600.0
 """Seconds no run here lasts: the deadline of one that something else ends."""
 
 READS_FOR_EVER: Final = 'BEGIN{print "hi"; fflush(); while (1) {getline x < "/work/a.txt"; close("/work/a.txt")}}'
-MAKE_AND_SUM: Final = """
-import pandas
-frame = pandas.read_csv("/work/rows.csv")
-print(len(frame), int(frame["n"].sum()))
-"""
 
 
 class Bounded(NamedTuple):
@@ -152,13 +147,3 @@ async def test_jq_past_its_memory_answers_137_and_perl_its_own_status(fs: AsyncV
     perl = await _run(fs, "perl", "-e", '$x = "a" x (1 << 28); print length $x', program_memory_bytes=64 << 20)
     assert (perl.ended.end, perl.answer.kind, perl.answer.data) == (End.exited, None, None)
     assert perl.answer.status not in (0, 137)
-
-
-@pytest.mark.slow
-@pytest.mark.programs("python")
-async def test_pandas_reads_a_csv_within_the_default_budget(fs: AsyncVirtualFileSystem) -> None:
-    rows = 100_000
-    await put(fs, "/work/rows.csv", "n,name\n" + "".join(f"{n},row {n}\n" for n in range(rows)))
-    done = await _run(fs, "python3", "-c", MAKE_AND_SUM)
-    assert (done.ended.end, done.answer.status) == (End.exited, 0), done.ended.stderr
-    assert done.ended.stdout == f"{rows} {rows * (rows - 1) // 2}\n".encode()

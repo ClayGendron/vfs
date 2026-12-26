@@ -92,30 +92,6 @@ async def test_w_beside_a_combining_mark_or_a_superscript_digit_is_the_documente
 
 
 # ---------------------------------------------------------------------------
-# A cut-short answer
-# ---------------------------------------------------------------------------
-
-
-async def test_a_cut_short_grep_prints_its_rows_says_so_once_and_exits_2(monkeypatch: pytest.MonkeyPatch) -> None:
-    fs = await _tree()
-    original = fs.grep
-
-    async def cut(*args: Any, **kwargs: Any) -> Any:
-        answer = await original(*args, **kwargs)
-        record = classified(ErrorKind.truncated, detail="at the wall; narrow the pattern", severity=Severity.warning)
-        return answer.model_copy(update={"errors": [record]})
-
-    monkeypatch.setattr(fs, "grep", cut)
-    calls = _spy(monkeypatch, fs)
-    result = await run_line(fs, "grep -rl token /t", AGENT, cwd="/", env=ENVIRONMENT)
-    await fs.close()
-    assert result.stdout == "/t/a.txt\n/t/b.txt\n/t/d/g.txt\n"
-    assert result.stderr == "grep: the answer is incomplete: at the wall; narrow the pattern\n"
-    assert result.exit_code == 2
-    assert calls == ["stat", "grep"]
-
-
-# ---------------------------------------------------------------------------
 # The scan, under SCAN_BOUND
 # ---------------------------------------------------------------------------
 

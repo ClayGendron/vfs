@@ -571,44 +571,42 @@ def test_every_error_kind_is_in_the_errno_table() -> None:
         assert errno_of(ResultError(kind=kind, message="refused"), "/work/a") is errno
 
 
-@pytest.mark.parametrize(
-    ("kind", "errno"),
-    [
-        (ErrorKind.not_found, Errno.ENOENT),
-        (ErrorKind.wrong_kind, Errno.ENOTDIR),
-        (ErrorKind.unauthenticated, Errno.EACCES),
-        (ErrorKind.permission_denied, Errno.EACCES),
-        (ErrorKind.policy_denied, Errno.EACCES),
-        (ErrorKind.invalid, Errno.EINVAL),
-        (ErrorKind.unindexable_pattern, Errno.EINVAL),
-        (ErrorKind.syntax, Errno.EINVAL),
-        (ErrorKind.unaddressable, Errno.ENAMETOOLONG),
-        (ErrorKind.unsupported, Errno.ENOTSUP),
-        (ErrorKind.unrecognized, Errno.ENOSYS),
-        (ErrorKind.conflict, Errno.ESTALE),
-        (ErrorKind.changed, Errno.ESTALE),
-        (ErrorKind.timeout, Errno.ETIMEDOUT),
-        (ErrorKind.cancelled, Errno.ECANCELED),
-        (ErrorKind.budget_exhausted, Errno.EIO),
-        (ErrorKind.truncated, Errno.EIO),
-        (ErrorKind.authority_budget, Errno.EIO),
-        (ErrorKind.unavailable, Errno.EIO),
-        (ErrorKind.backend_unavailable, Errno.EIO),
-        (ErrorKind.schema_mismatch, Errno.EIO),
-        (ErrorKind.integrity, Errno.EIO),
-        (ErrorKind.program_unavailable, Errno.EIO),
-        (ErrorKind.internal, Errno.EIO),
-        (ErrorKind.replayed, Errno.EIO),
-        (ErrorKind.exists, Errno.EEXIST),
-        (ErrorKind.not_empty, Errno.ENOTEMPTY),
-        (ErrorKind.read_only, Errno.EROFS),
-        (ErrorKind.busy, Errno.EBUSY),
-        (ErrorKind.cross_mount, Errno.EXDEV),
-        (ErrorKind.in_doubt, Errno.EIO),
-    ],
-)
-def test_each_kind_answers_its_errno(kind: ErrorKind, errno: Errno) -> None:
-    assert errno_of(classified(kind, detail="refused"), "/work/a") is errno
+def test_each_kind_answers_its_errno() -> None:
+    expected = {
+        ErrorKind.not_found: Errno.ENOENT,
+        ErrorKind.wrong_kind: Errno.ENOTDIR,
+        ErrorKind.unauthenticated: Errno.EACCES,
+        ErrorKind.permission_denied: Errno.EACCES,
+        ErrorKind.policy_denied: Errno.EACCES,
+        ErrorKind.invalid: Errno.EINVAL,
+        ErrorKind.unindexable_pattern: Errno.EINVAL,
+        ErrorKind.syntax: Errno.EINVAL,
+        ErrorKind.unaddressable: Errno.ENAMETOOLONG,
+        ErrorKind.unsupported: Errno.ENOTSUP,
+        ErrorKind.unrecognized: Errno.ENOSYS,
+        ErrorKind.conflict: Errno.ESTALE,
+        ErrorKind.changed: Errno.ESTALE,
+        ErrorKind.timeout: Errno.ETIMEDOUT,
+        ErrorKind.cancelled: Errno.ECANCELED,
+        ErrorKind.budget_exhausted: Errno.EIO,
+        ErrorKind.truncated: Errno.EIO,
+        ErrorKind.authority_budget: Errno.EIO,
+        ErrorKind.unavailable: Errno.EIO,
+        ErrorKind.backend_unavailable: Errno.EIO,
+        ErrorKind.schema_mismatch: Errno.EIO,
+        ErrorKind.integrity: Errno.EIO,
+        ErrorKind.program_unavailable: Errno.EIO,
+        ErrorKind.internal: Errno.EIO,
+        ErrorKind.replayed: Errno.EIO,
+        ErrorKind.exists: Errno.EEXIST,
+        ErrorKind.not_empty: Errno.ENOTEMPTY,
+        ErrorKind.read_only: Errno.EROFS,
+        ErrorKind.busy: Errno.EBUSY,
+        ErrorKind.cross_mount: Errno.EXDEV,
+        ErrorKind.in_doubt: Errno.EIO,
+    }
+    answered = {kind: errno_of(classified(kind, detail="refused"), "/work/a") for kind in ErrorKind}
+    assert answered == expected
 
 
 def test_a_directory_refused_for_its_kind_is_eisdir() -> None:
