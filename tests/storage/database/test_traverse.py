@@ -434,11 +434,9 @@ async def test_the_walk_and_the_meeting_agree_with_the_oracles(seed: int) -> Non
     await _agree(seed)
 
 
-# With the twelve above, these reach every kind of walk and meeting that 200 seeds do; 13, 28 and 39 alone
-# catch a low point compared with the wrong sign, a back edge left out and the wrong leaf removed first.
 @pytest.mark.slow
-@pytest.mark.parametrize("seed", [13, 14, 15, 21, 23, 24, 25, 26, 28, 30, 31, 35, 37, 39, 44, 46, 58, 174])
-async def test_the_digraphs_of_every_shape_agree_with_the_oracles(seed: int) -> None:
+@pytest.mark.parametrize("seed", range(12, 200))
+async def test_two_hundred_random_digraphs_agree_with_the_oracles(seed: int) -> None:
     await _agree(seed)
 
 

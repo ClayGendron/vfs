@@ -222,15 +222,15 @@ async def test_a_statement_reads_exactly_what_the_callers_rows_cover(env_var: st
 
 
 @pytest.mark.parametrize("layout", [BASE, SIBLINGS], ids=["base", "siblings"])
-@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+@pytest.mark.parametrize("env_var", EITHER_ENGINE)
 async def test_a_view_that_reads_grants_admits_what_the_pointwise_oracle_admits(
-    env_var: str, layout: Layout, monkeypatch: pytest.MonkeyPatch
+    env_var: str | None, layout: Layout, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Guards the statements that read the grants admitting a row the rows, the labels and the owners do not.
 
     Random worlds share one mount, each beneath its own directory with its own principals, so every caller is
-    judged beside the rows of the others. Every caller of one subject is made to read its grants, whatever it
-    holds; SQLite reads none, so it has nothing to ask here. Its filter and its visible set, under each
+    judged beside the rows of the others. On a server every caller of one subject is made to read its grants,
+    whatever it holds; on SQLite every caller is sent its pieces. Its filter and its visible set, under each
     scope, must name exactly the paths the oracle admits.
     """
     monkeypatch.setattr(rights_module, "SENT_RANGES", -1)
@@ -266,7 +266,7 @@ async def test_a_view_that_reads_grants_admits_what_the_pointwise_oracle_admits(
                             assert await _paths(session, stmt) == beneath, (world.grants, subjects, rung, scope)
         # No world's root row is the mount's, so no caller holds the whole mount: a server reads for every one.
         views = PLACED * len(USERS) * len(GRANTABLE_LEVELS)
-        assert (reading, sent) == (views, 0)
+        assert (reading, sent) == ((0, views) if env_var is None else (views, 0))
 
 
 # ---------------------------------------------------------------------------
@@ -588,9 +588,9 @@ async def test_a_revoke_committed_after_the_rights_resolved_leaves_the_call_on_i
 
 
 @pytest.mark.parametrize("layout", [BASE, SIBLINGS], ids=["base", "siblings"])
-@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+@pytest.mark.parametrize("env_var", EITHER_ENGINE)
 async def test_a_listing_names_the_children_and_the_roads_the_pointwise_oracle_names(
-    env_var: str, layout: Layout
+    env_var: str | None, layout: Layout
 ) -> None:
     """Guards a listing that shows a hidden directory no row leads through, or drops one a row does.
 
@@ -598,9 +598,8 @@ async def test_a_listing_names_the_children_and_the_roads_the_pointwise_oracle_n
     their own, of others and of nobody, and in one layout names whose bytes sort around ``/``. A third of
     them lose a directory and what lies beneath it and a third a file: the rows stay as trash, and a grant
     there names no live path. Every caller lists every live directory of its world and the mount's root.
-    A listing in a world that lost nothing sends no statement after the one that reads the children: only a
-    trashed row standing first beneath a hidden directory leaves its road to a later one. SQLite is not asked:
-    the other tests of this file hold its listings.
+    On a server a listing in a world that lost nothing sends no statement after the one that reads the
+    children: only a trashed row standing first beneath a hidden directory leaves its road to a later one.
     In one world in four, some of each kind, every directory is listed again two rows a page, which names
     the same children in the same order.
     """
@@ -631,14 +630,14 @@ async def test_a_listing_names_the_children_and_the_roads_the_pointwise_oracle_n
                         continue
                     assert [(str(row.path), row.populated == LIST_FIELDS) for row in listed.rows] == expected, context
                     listings += 1
-                    if number % 3 == 0:
+                    if env_var is not None and number % 3 == 0:
                         assert _sent_after_the_children(sent) == 0, context
                         settled += len(_listing_statements(sent))
                     if number % 4 == 0:
                         paged = await _pages(storage, directory, who, limit=2)
                         named = [(str(row.path), row.populated == LIST_FIELDS) for row in paged.rows]
                         assert named == expected, context
-                        assert paged.road_checks == 0 or number % 3 != 0, context
+                        assert paged.road_checks == 0 or env_var is None or number % 3 != 0, context
             # The mount's root holds every world: a caller sees its own top and the tops everyone may list.
             subject = f"{top[1:]}{USERS[0]}"
             shown = await storage.ls(path=Path("/"), authority=Authority.of(Principal(subject)))
@@ -651,7 +650,7 @@ async def test_a_listing_names_the_children_and_the_roads_the_pointwise_oracle_n
             if number % 4 == 0:
                 paged = await _pages(storage, "/", Authority.of(Principal(subject)), limit=5)
                 assert [(str(row.path), row.populated == LIST_FIELDS) for row in paged.rows] == tops, (subject, top)
-        assert listings > PLACED and settled > PLACED // 3
+        assert listings > PLACED and (settled > PLACED // 3) == (env_var is not None)
 
 
 @pytest.mark.parametrize("env_var", EITHER_ENGINE)
