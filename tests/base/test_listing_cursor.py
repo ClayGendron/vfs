@@ -436,6 +436,24 @@ async def test_a_session_and_the_synchronous_face_page_alike() -> None:
     assert found.paths == ("/d/f00002.txt",)
 
 
+@pytest.mark.parametrize("op", LISTING_OPS)
+def test_the_synchronous_faces_page_a_listing_by_its_key(op: str) -> None:
+    """Guards a synchronous face that drops ``after`` or ``limit``: its pages repeat, or its first is the whole."""
+    asked = "/d/*" if op == "glob" else "/d"
+    with VirtualFileSystem(storage=InMemoryStorage()) as fs:
+        ok(fs.write(files("/d", 5), parents=True, authority=SYSTEM))
+        for call in (
+            functools.partial(getattr(fs, op), authority=SYSTEM),
+            getattr(fs.session(authority=SYSTEM), op),
+        ):
+            first = ok(call(asked, limit=2))
+            assert (first.paths, first.next_after) == (("/d/f00000.txt", "/d/f00001.txt"), "/d/f00001.txt")
+            second = ok(call(asked, after=first.next_after, limit=2))
+            assert second.paths == ("/d/f00002.txt", "/d/f00003.txt")
+            last = ok(call(asked, after=second.next_after))
+            assert (last.paths, last.next_after) == (("/d/f00004.txt",), None)
+
+
 @pytest.mark.parametrize("storage", STORAGES)
 @pytest.mark.parametrize("limit", [1, 2])
 async def test_shadowed_parent_rows_never_leak_in_next_after_or_lose_following_rows(
