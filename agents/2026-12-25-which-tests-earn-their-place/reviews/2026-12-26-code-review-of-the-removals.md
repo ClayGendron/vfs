@@ -186,3 +186,68 @@ Records: none beyond H1.
 ## Verdict
 
 Does not land yet: H1 leaves the refusal of a mount beneath `/bin` held by no test, and one line in `tests/base/test_mounts.py` puts it back. M1 and M2 each need the check widened or the words made true. The rest of the removal stands: every removed id is in a row the study allows or lives on in a test that stays, and 82 of 95 new faults are caught, 11 more being missed before the change as well.
+
+## Re-read
+
+Dated 2026-12-26. Read: `git diff e2428c702..HEAD` at `aa22ca48d`, and the whole difference of `tests/` from `97974fc51`. No file under `src/`, `crates/`, `.github/` or `scripts/` differs from `97974fc51`. EXECUTED.
+
+Does not land yet: H1 and the three other findings the first review called for a fix are closed, but three thinned lists each let one planted fault through that the full list caught. Asking the dropped cases again in those three tests closes them.
+
+### New findings
+
+The rank follows the rule set for this re-read: a fault that survives only after the change is High. H2 alone touches a rights boundary. H3 and H4 have a small effect, and all three need a fault that singles out one case in a body that all the cases share. `src/` is right today for each.
+
+- **H2 (High). Row `04-tmp-rights`: `tests/base/test_session_folder.py`, `test_no_right_is_stored_at_or_beneath_tmp`.** The full list asked four operations at five paths; the thinned list asks 8 of the 20 pairs, and `set_posture` at `/tmp` itself is not one. A gate at `src/vfs/base.py:5105` that lets that pair through stores a posture over every session's folder. It passes 909 tests of `tests/base`, the sync face, the session folders and the storage's rights, and 316 tests chosen across `tests/` by the words posture, chmod and tmp; `[/tmp-set_posture]` fails at `97974fc51`. EXECUTED. Fix: ask every operation at every path again, 12 cases.
+- **H3 (High). Row `06-hints`: `tests/mcp/test_schemas.py`, `test_tool_annotations_hints_match_op_kind`.** Only `search` is asked on a revision other than `2025-06-18`. An `exec` tool described on another revision as neither destructive nor open to the world passes all 1,271 tests of `tests/mcp`; `[exec-2025-03-26]` fails at `97974fc51`. EXECUTED. The study's condition was met as written: the condition is what was too weak. Fix: one test that loops over the verbs on each revision and names both.
+- **H4 (High). Row `06-schema-copies`: `tests/mcp/test_schemas.py:209`, `test_output_schema_returns_independent_object_on_structured_revisions`.** Only `chmod` on `2025-06-18` is asked. A schema for `cli` that is handed out without a copy passes all 1,271 tests of `tests/mcp`; `[cli-2025-06-18]` fails at `97974fc51`. EXECUTED. A caller that changes it then changes the schema of every later tool. Fix: one test that loops over every name and structured revision and names both.
+- **L5 (Low). `tests/support/legs.py:50`.** `asyncio.as_completed([...])` over two calls of a storage is not a tell, and the docstring does not say so. No contract uses it or `asyncio.wait` today. EXECUTED. Fix: add `as_completed` and `wait` to `ONE_CONNECTION_TELLS`.
+
+### The High
+
+A refusal that lets `/bin` and all beneath it through, one that lets only what is beneath through, and one that lets only `/bin` itself through each fail `test_add_mount_refuses_every_reserved_root_name_with_zero_statements`. Closed. EXECUTED.
+
+### The ten rows that stay out
+
+All ten were replayed as 23 faults, one to three a row, and every one is red. Row 10, the contracts of the psycopg class, was replayed by dropping its first and its last contract in a scratch tree. EXECUTED.
+
+### The 76 rows with a condition and no fault
+
+- **Proof by construction: a fold that loops over every case.** `04-fork-refused`, `04-trash-address`, `05-listing-seeds`, `07-errno`, `08-kinds-words` and their like ask every case they asked before and name it in the assertion. A loop stops at its first failing case, which the message names. READ.
+- **Proof by construction: an assertion that moved.** `01-judgements`, `01-profile-constants`, `04-rmdir-evidence`, `06-manual` and their like carry the assertion into the test that stays, word for word or stronger. The diff shows each. READ.
+- **Resting on coverage: a case kept in a thinned list.** Coverage cannot tell two cases of one shared body apart, so one case is taken to stand for the rest. `04-tmp-rights`, `04-keys-faces` and `04-policy-trash` are of this kind, and so are rows outside the 76, such as `05-garbage`, `05-members`, `06-hints` and `06-schema-copies`. This is the kind that H2, H3 and H4 come from.
+
+115 new faults were planted for the thinned and conditional rows: 50 in the rules of `src/vfs/params.py`, and 65 named for a row. About 30 of the 76 rows have at least one. Limits, reserved names, identities, rights, error kinds, older formats, pages and deadlines are among them. A fault that passed its targeted files at `aa22ca48d` was run at `97974fc51` in the same files, and one that failed there was run at `aa22ca48d` in a wider set. EXECUTED.
+
+| Outcome | Faults |
+|---|---|
+| caught at `aa22ca48d` | 105 |
+| missed at both commits, so not this change's | 7 |
+| missed only after the change: H2, H3, H4 | 3 |
+
+The 7 missed at both commits: the refusal of an empty or repeated entry in `edge_types_not` and one missing-parameter message, in `params.py`; a version bump that would touch a deleted row; a walk that the deadline cut and that does not say so on one path; an empty later page from an MCP server; a trash address under a deep mount, in a policy step; and `grep` reading on past its deadline. They were run in targeted files alone, so another file may hold one.
+
+For the 76 rows only: H2 is the one row where a fault survives. The rows with no fault planted are of the first two kinds or were read.
+
+### The legs check
+
+A helper two modules away, by name and through its module, a `gather` over a comprehension and a `create_task` in a comprehension are each named. A contract's method called through `getattr`, and a method of another object, are not, and the module's docstring says that source does not show them. EXECUTED.
+
+Both departures from the fix text are sound. A session waits for ever in memory only when the storage is called inside it, which is what is now named. `first_touch` starts a storage again only after a close, and a close is named. READ.
+
+### Lint
+
+Every rule that a README, `AGENTS.md` or a standards page states is held again; none was found that is not. A breach of each of nine rules was planted in a scratch tree and nine tests failed; a tenth, the missing unwrap script, stops the run at collection. The two tests that stay out live on in the test each was folded into. EXECUTED.
+
+### Checks
+
+- `ruff check`, `ruff format --check` and `ty check` are at zero over `src/` and `tests/`. EXECUTED.
+- Every check run at `aa22ca48d` ended in success, but for `extension-kept`, which is skipped: `test` on 3.11 to 3.15, `conformance` on Postgres 15 to 19 and on psycopg, `lint`, `quick`, `shell`, the engines and the extension builds. None of the three known races fired. EXECUTED by reading the check runs.
+- Not run: the whole suite, and any test on a Postgres server. The Postgres-only paths were read.
+
+### Disposition of the re-read
+
+- **H2: fixed.** All 20 pairs of an operation and a path are asked. The fault of the finding was planted: `[/tmp-set_posture]` alone fails.
+- **H3: fixed.** One test loops over every verb on every annotated revision and names both. The fault of the finding was planted and fails it.
+- **H4: fixed.** One test loops over every name on every structured revision and names both. The fault of the finding was planted and fails it.
+- **The kind the three share: answered.** The two other lists of the 76 that rested on coverage, `04-keys-faces` and `04-policy-trash`, ask every case again, and so do 11 small lists outside the 76 that had fewer faults than cases dropped. The large thinned rows stay, and the spec lists the faults planted for each.
+- **L5: fixed.** `as_completed` and `wait` are tells, each with a case of `tests/storage/test_legs.py`, seen red first.
