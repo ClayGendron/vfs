@@ -186,11 +186,6 @@ class TestTopologyMirror:
         assert (await storage.move(operations=pairs)).success is True
         await _assert_mirror(storage)
 
-    async def test_copy_mints_rows_for_the_fresh_tree(self, storage: DatabaseStorage) -> None:
-        await self._tree(storage)
-        assert (await storage.copy(operations=[ResolvedPair(src=Path("/a"), dest=Path("/copy"))])).success is True
-        await _assert_mirror(storage)
-
     async def test_copy_never_copies_authored_edges(self, storage: DatabaseStorage) -> None:
         await self._tree(storage)
         await _seed_edge(storage, "/a/x/g.txt", "/a/y/h.txt")

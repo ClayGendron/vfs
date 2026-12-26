@@ -471,8 +471,18 @@ class TestReferee:
             await storage.close()
 
 
-@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
-@pytest.mark.parametrize("granted", [10, 100])
+# SQLite sends one statement whatever the caller holds; on a server the grants decide how many are sent.
+@pytest.mark.parametrize(
+    ("env_var", "granted"),
+    [
+        pytest.param(None, 100, id="sqlite-100"),
+        *(
+            pytest.param(*leg.values, granted, id=f"{leg.id}-{granted}", marks=leg.marks)
+            for leg in ENGINE_LEGS
+            for granted in (10, 100)
+        ),
+    ],
+)
 async def test_a_partial_callers_wide_vector_read_takes_its_engines_shape_without_an_ancestor_walk(
     tmp_path: Any, granted: int, env_var: str | None
 ) -> None:

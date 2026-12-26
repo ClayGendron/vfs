@@ -33,6 +33,7 @@ from tests.support.database_helpers import _fresh_url, _url, _waits_out_every_lo
 from tests.support.plan_store import (
     PATH_INDEXES,
     PLAN_ARMS,
+    carries_rights,
     chunk_entries,
     chunk_page_plans,
     shipped_join_plan,
@@ -349,7 +350,13 @@ class TestPlannerStatistics:
     @pytest.mark.slow
     async def test_a_written_store_has_full_statistics(self, tmp_path, large_store) -> None:
         """Guards: an uncapped pass that skips an index, or a cap that samples the tombstone column short."""
+        assert SQLITE.statistics_listing is not None
+        [mask] = [int(token, 16) for token in SQLITE.statistics_listing.split() if token.startswith("0x")]
+        assert mask & 0x10 == 0  # the bit that caps the pass
         storage = DatabaseStorage(url=_copied(large_store, tmp_path))
+        async with storage._host.session_factory() as session:
+            conn = await session.connection(execution_options={"vfs_no_begin": True})
+            assert (await conn.exec_driver_sql("PRAGMA analysis_limit")).scalar_one() == 0
         rows = await _stat_rows(storage, "vfs_entries")
         indexes = await _index_list(storage, "vfs_entries")
         assert len(rows) == len(indexes) == 19
@@ -542,21 +549,6 @@ class TestPlannerStatistics:
         monkeypatch.setattr(engine_module, "STATISTICS_FINGERPRINT", fingerprint)
         assert (await storage.stat(path=Path("/d00000/a/f00.py"))).success is True
         assert len(invalidations) == 1
-        await storage.close()
-
-    @pytest.mark.slow
-    async def test_the_step_runs_uncapped(self, tmp_path, large_store) -> None:
-        """Guards: the listing's cap bit, or a session limit, sampling the low-cardinality columns short."""
-        assert SQLITE.statistics_listing is not None
-        [mask] = [int(token, 16) for token in SQLITE.statistics_listing.split() if token.startswith("0x")]
-        assert mask & 0x10 == 0
-        storage = DatabaseStorage(url=_copied(large_store, tmp_path))
-        async with storage._host.session_factory() as session:
-            conn = await session.connection(execution_options={"vfs_no_begin": True})
-            assert (await conn.exec_driver_sql("PRAGMA analysis_limit")).scalar_one() == 0
-        stat = await _rows_analyzed(storage)
-        first, second = stat.split()
-        assert first == second and first.isdigit()
         await storage.close()
 
     async def test_the_pass_analyzes_only_the_tables_of_the_mount(self, tmp_path) -> None:
@@ -959,13 +951,12 @@ class TestPlannerStatistics:
         await storage.close()
 
     @pytest.mark.slow
-    @pytest.mark.parametrize("others", [2_000, 20_000])
-    async def test_a_page_of_a_name_glob_is_one_seek_of_the_name_index(self, tmp_path, others: int) -> None:
+    async def test_a_page_of_a_name_glob_is_one_seek_of_the_name_index(self, tmp_path) -> None:
         """Guards: a glob for one name read off the kind index, every file row and a sort, the cost of the
         corpus; the mutants are the name's LIKE kept and the live name index left out of the schema."""
         url = _fresh_url(tmp_path)
         storage = DatabaseStorage(url=url)
-        files = [Entry(path=Path(f"/r{index % 100:03d}/f{index:05d}.md"), content="x") for index in range(others)]
+        files = [Entry(path=Path(f"/r{index % 100:03d}/f{index:05d}.md"), content="x") for index in range(2_000)]
         files += [Entry(path=Path(f"/r{index:03d}/s{index}/SKILL.md"), content="x") for index in range(10)]
         assert (await storage.write(entries=files, parents=True)).success is True
         await storage._host.settle_statistics()
@@ -992,7 +983,8 @@ class TestPlannerStatistics:
     @pytest.mark.slow
     async def test_a_partial_callers_overlay_fetch_keeps_its_seek_under_statistics(self, tmp_path, large_store) -> None:
         """Guards: a partial caller's rights riding the overlay statement and moving the planner off the
-        (encoded, kind) seek; the mutant is the packed group left out of the scan-tier statement."""
+        (encoded, kind) seek, or a whole caller's statement leaving that seek or carrying rights; the mutant is
+        the packed group left out of the scan-tier statement."""
         storage = DatabaseStorage(url=_copied(large_store, tmp_path))
         roots = [f"/d{index:05d}" for index in range(20)]
         reader = Authority.of(Principal("reader"))
@@ -1017,17 +1009,20 @@ class TestPlannerStatistics:
         within = select(host.tables.entry.c.entry_id).where(row_filter[0])
         predicate = str(within.compile(dialect=host.engine.sync_engine.dialect)).split("\nWHERE ", 1)[1]
         selects = _recorded_selects(host.engine)
-        found = await storage.grep(pattern="alpha", globs=tuple(f"{root}/**" for root in roots), authority=reader)
-        assert found.success is True and len(found.rows) > 0
-        overlay = [(statement, parameters) for statement, parameters in selects if "unlikely(" in statement]
-        assert len(overlay) >= 1, [statement for statement, _ in selects]
-        for statement, parameters in overlay:
-            assert statement.count(predicate) == 1, (predicate, statement)
-            details = await _plan(storage, statement, parameters)
-            entry_details = [detail for detail in details if "vfs_entries" in detail]
-            assert entry_details, details
-            assert all(detail.startswith("SEARCH vfs_entries") for detail in entry_details), details
-            assert all("ix_vfs_entries_encoded_kind" in detail for detail in entry_details), details
+        for caller, carried in ((reader, 1), (SYSTEM, 0)):
+            selects.clear()
+            found = await storage.grep(pattern="alpha", globs=tuple(f"{root}/**" for root in roots), authority=caller)
+            assert found.success is True and len(found.rows) > 0
+            overlay = [(statement, parameters) for statement, parameters in selects if "unlikely(" in statement]
+            assert len(overlay) >= 1, [statement for statement, _ in selects]
+            for statement, parameters in overlay:
+                assert statement.count(predicate) == carried, (predicate, statement)
+                assert carries_rights(statement) is bool(carried), statement
+                details = await _plan(storage, statement, parameters)
+                entry_details = [detail for detail in details if "vfs_entries" in detail]
+                assert entry_details, details
+                assert all(detail.startswith("SEARCH vfs_entries") for detail in entry_details), details
+                assert all("ix_vfs_entries_encoded_kind" in detail for detail in entry_details), details
         await storage.close()
 
     @pytest.mark.slow

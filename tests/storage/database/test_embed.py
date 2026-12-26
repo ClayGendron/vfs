@@ -36,7 +36,6 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from vfs.results import EmbeddingReport
-    from vfs.storage.backends.database.dialects import DialectProfile
 
 CORPUS = {
     "/a.txt": "alpha bravo charlie\n",
@@ -588,18 +587,6 @@ async def _refusal_rows(storage: DatabaseStorage) -> list[tuple[str, str, int, i
 
 
 class TestRefusals:
-    async def test_a_batch_refused_for_its_size_is_split_until_it_fits(self, tmp_path: Any) -> None:
-        provider = ScriptedProvider(token_of=len, real_batch_tokens=300, max_batch_tokens=300, max_batch_inputs=64)
-        files = {f"/alice/{i}.txt": "漢" * 30 + f"{i:02d}" for i in range(40)}
-        files.update({f"/bob/{i}.txt": f"bob file {i}" for i in range(10)})
-        storage = await _fresh(tmp_path, files, embedder=provider)
-        result = await storage.rebuild()
-        assert result.errors == []
-        assert (_embedding(result).unembedded, _embedding(result).refused) == (0, 0)
-        assert all(v is not None for v in (await _vectors(storage)).values())
-        assert embed_module.EMBED_CANARY not in _sent(provider)
-        await storage.close()
-
     async def test_a_text_refused_alone_is_set_aside_and_never_resent(self, tmp_path: Any) -> None:
         provider = ScriptedProvider(token_of=_non_ascii, real_input_tokens=50)
         files = {"/w/long.md": CJK + "\n", **{f"/w/{i}.txt": f"plain file {i}\n" for i in range(9)}}
@@ -746,11 +733,17 @@ class TestRefusals:
         storage = await _fresh(tmp_path, files, embedder=provider, embed_concurrency=1)
         # A split that held its slot would wait on itself forever, until the run's deadline ends the test.
         result = await storage.rebuild()
-        assert result.errors == [] and _embedding(result).unembedded == 0
+        assert result.errors == []
+        assert (_embedding(result).unembedded, _embedding(result).refused) == (0, 0)
+        assert all(vector is not None for vector in (await _vectors(storage)).values())
+        # A batch refused for its size says nothing of the service, so no canary asks after it.
+        assert embed_module.EMBED_CANARY not in _sent(provider)
         await storage.close()
 
-    @pytest.mark.parametrize("status", [400, 413, 422])
-    @pytest.mark.parametrize("shape", ["exception", "response"])
+    # The place is read first and the status after it, so one status is enough for the second place.
+    @pytest.mark.parametrize(
+        ("shape", "status"), [("exception", 400), ("exception", 413), ("exception", 422), ("response", 400)]
+    )
     async def test_an_input_refusal_is_read_from_either_place(self, tmp_path: Any, status: int, shape: str) -> None:
         def refusal() -> Exception:
             return InputRefusedError(status) if shape == "exception" else ResponseStatusError(status)
@@ -884,10 +877,7 @@ class TestEmbedDialectPaths:
         assert "CAST(" in gen_sql
 
     @pytest.mark.parametrize("native_cfg", [NativeEmbeddingConfig(dimension=4), None], ids=["pgvector", "bytea"])
-    @pytest.mark.parametrize("profile", [POSTGRESQL, SQLITE], ids=["postgres", "sqlite"])
-    async def test_a_page_of_vectors_binds_one_vector_to_a_row(
-        self, native_cfg: NativeEmbeddingConfig | None, profile: DialectProfile
-    ) -> None:
+    async def test_a_page_of_vectors_binds_one_vector_to_a_row(self, native_cfg: NativeEmbeddingConfig | None) -> None:
         """Guards: a page of vectors packed into one statement, a message and a memory peak that grow with the page.
 
         At 4,096 rows of 1,536 dimensions that was one 133.8 MB message, refused whole under a statement timeout.
@@ -914,7 +904,7 @@ class TestEmbedDialectPaths:
             None,
             refused=(),
             key=("m", -1, -1),
-            profile=profile,
+            profile=POSTGRESQL,
             membership_budget=100,
         )
         [(stmt, params)] = executed

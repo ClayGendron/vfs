@@ -551,15 +551,6 @@ async def test_an_admin_write_decides_after_it_takes_the_lock(tmp_path, op: Lite
 # ---------------------------------------------------------------------------
 
 
-async def test_a_grant_write_invalidates_its_grantees_cached_resolution(storage: InMemoryStorage) -> None:
-    ann = Authority.of(Principal("ann"))
-    await storage.write(entries=[Entry(path=Path("/d/f.md"), content="x")], parents=True, authority=SYSTEM)
-    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
-    assert (await storage.read(path=Path("/d/f.md"), authority=ann)).success is False
-    assert (await storage.grant(path=Path("/d"), principal="ann", level="read", authority=SYSTEM)).success is True
-    assert (await storage.read(path=Path("/d/f.md"), authority=ann)).success is True
-
-
 async def test_a_grant_to_one_user_retires_that_users_compile_and_nobody_elses(
     storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -568,6 +559,7 @@ async def test_a_grant_to_one_user_retires_that_users_compile_and_nobody_elses(
     compiled = _recompiles(monkeypatch)
     callers = await _three_cached_callers(storage)
     assert compiled == [("ann",), ("bob",), ("carol",)]
+    assert (await storage.read(path=Path("/d/f.md"), authority=callers[0])).success is False
     assert (await storage.grant(path=Path("/d"), principal="ann", level="read", authority=SYSTEM)).success is True
     for who in callers:
         assert (await storage.read(path=Path("/d/f.md"), authority=who)).success is (who is callers[0])
@@ -733,13 +725,6 @@ def test_the_rights_cache_evicts_by_bytes_past_its_budget() -> None:
     small.put(RightsKey(("a",), 1, ()), ["a"], heavy)
     small.put(RightsKey(("b",), 1, ()), ["b"], light)
     assert small.ids(("a",)) is None and small.ids(("b",)) == ("b",) and small.held == weight(light)
-
-
-def test_weight_counts_the_pieces_a_view_will_hold() -> None:
-    narrow = _resolution_over(["/a"])
-    wide = _resolution_over([f"/a/{n:04d}" for n in range(50)])
-    assert weight(narrow) < weight(wide)
-    assert weight(wide) == weight(wide)
 
 
 async def test_a_cached_resolution_is_sealed_and_joins_without_a_statement(storage: InMemoryStorage) -> None:

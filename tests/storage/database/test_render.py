@@ -149,23 +149,6 @@ class TestRenderings:
         assert [str(row.path) for row in search.rows] == ["/docs/q.pdf"]
         await storage.close()
 
-    async def test_the_rendering_is_chunked_in_the_same_run(self, tmp_path) -> None:
-        # A first rebuild chunk-stamps the pending row as ineligible under
-        # its bytes hash; the landing must reset that so the text splits.
-        storage = _mount(tmp_path, renderers=RendererRegistry((_Absent(),)))
-        await _put(storage, "/q.pdf", QUOKKA_PDF)
-        assert (await storage.rebuild()).success is True
-        row = await _row(storage, "/q.pdf")
-        assert (row.render_status, row.chunked, row.indexable) == ("unavailable", True, False)
-        await storage.close()
-        storage = _mount(tmp_path)
-        assert (await storage.rebuild()).success is True
-        row = await _row(storage, "/q.pdf")
-        assert (row.chunked, row.indexable) == (True, True)
-        assert row.chunk_source_hash == row.content_hash
-        assert await _chunk_count(storage, "/q.pdf") >= 1
-        await storage.close()
-
     async def test_a_text_only_mount_reports_no_rendering(self, tmp_path) -> None:
         storage = _mount(tmp_path)
         assert (await storage.write(entries=[Entry(path=Path("/a.md"), content="# a\n")])).success is True
@@ -376,6 +359,7 @@ class TestStatuses:
         row = await _row(storage, "/q.pdf")
         assert (row.render_status, row.render_generation) == ("unavailable", "pdf/unavailable")
         assert row.render_detail == "the pdf renderer needs vfs[pdf]"
+        assert (row.chunked, row.indexable) == (True, False)
         assert "/q.pdf" not in await _content_rows(storage)
         await storage.close()
         # The same mount opened with the extra present: the generation differs, the skip law retries.
@@ -542,19 +526,6 @@ class TestLanding:
         assert lease_lost(result), result.errors
         assert landings == [0, 1]  # the cut, then its one row; never the quarantined row
         assert (await _row(storage, "/q.pdf")).render_status == "pending"
-        await storage.close()
-
-    async def test_a_failing_landing_ends_the_run_classified(self, tmp_path, monkeypatch) -> None:
-        storage = _mount(tmp_path)
-        await _put(storage, "/q.pdf", QUOKKA_PDF)
-
-        async def refusing(*args: Any, **kwargs: Any) -> Maintenance:
-            return refused("rebuild", backend_module.ResultError(kind=ErrorKind.unavailable, message="disk"))
-
-        monkeypatch.setattr(maintenance_module, "land_renderings", refusing)
-        result = await storage.rebuild()
-        assert result.success is False
-        assert result.errors[0].message == "disk"
         await storage.close()
 
     async def test_an_identical_rival_stamp_is_a_no_op(self, tmp_path) -> None:

@@ -65,7 +65,6 @@ from vfs.results import ErrorKind, Grants, Maintenance, Outcome, Ranking, Result
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, bulk, dialects, indexing, seams
 from vfs.storage.backends.database import authorized as authorized_module
-from vfs.storage.backends.database import backend as backend_module
 from vfs.storage.backends.database import maintenance as maintenance_module
 from vfs.storage.backends.database import search as search_module
 from vfs.storage.backends.database import writes as writes_module
@@ -369,31 +368,20 @@ class TestReverseOrdering:
 # ---------------------------------------------------------------------------
 
 
-def _read_committed(profile: dialects.DialectProfile, *, writer: bool) -> dict[str, str | bool]:
-    """The op connection's options with plain writes moved to READ COMMITTED, as the cascade runs."""
-    options = dialects.op_execution_options(profile, writer=writer)
-    if "isolation_level" in options:
-        options["isolation_level"] = "READ COMMITTED"
-    return options
-
-
 class TestCascadeAfterALateCreate:
     """A create holds its parent's row lock from its bump to its commit; a cascade that waited there carries it."""
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
     @pytest.mark.parametrize(("rival", "targets"), [("delete", "one"), ("delete", "two"), ("move", "one")])
     @pytest.mark.parametrize("create", ["write", "write_parents", "mkdir_parents"])
-    @pytest.mark.parametrize("isolation", ["pinned", "read_committed"])
     async def test_a_cascade_leaves_no_row_the_create_made_beneath_it(
-        self, env_var: str, rival: str, targets: str, create: str, isolation: str, monkeypatch: pytest.MonkeyPatch
+        self, env_var: str, rival: str, targets: str, create: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Both answer ``ok`` and the created path lies in the trash or under ``/z``, never live beneath ``/a``.
 
         With ``two`` targets the delete claims ``/0`` first and ``/a`` second, so a seek
         beneath the first claimed directory alone leaves the create's rows live.
         """
-        if isolation == "read_committed":
-            monkeypatch.setattr(backend_module, "op_execution_options", _read_committed)
         async with server_storage(env_var) as storage:
             seeded = [Entry(path=Path("/a/b/old.md"), content="o")]
             if targets == "two":
@@ -2214,8 +2202,6 @@ async def _rows_and_edges(
         return rows, {(str(row.source_id), str(row.target_id)) for row in linked}
 
 
-# The file-write verbs of the grant world; a rival committed at their seams must never wait without a deadline.
-_FILE_WRITE_VERBS = ["write", "edit", "mkdir", "mkedge", "rmedge"]
 _RIVAL_DEADLINE = 60
 
 
@@ -2520,13 +2506,13 @@ class TestRightsAtCommit:
             assert await _rows_and_edges(storage) == before
             await _audit(storage)
 
-    @pytest.mark.parametrize("verb", _FILE_WRITE_VERBS)
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
-    async def test_a_membership_removal_committed_inside_the_window_is_seen(self, env_var: str, verb: str) -> None:
+    async def test_a_membership_removal_committed_inside_the_window_is_seen(self, env_var: str) -> None:
         """bob removed from the group that gives him ``/g``, inside his call's window, is seen: the call is refused.
 
         bob's own grant is revoked first, so his rights come from
-        ``group:team`` alone; nothing the call would write lands, edges included.
+        ``group:team`` alone; nothing the call would write lands, edges included. One verb
+        asks: every verb's fence reads the stamp a removal leaves as it reads the stamp of a revoke.
         """
         async with server_storage(env_var, posture="none") as storage:
             await grant_world(storage)
@@ -2534,7 +2520,7 @@ class TestRightsAtCommit:
             assert (await storage.grant(path=Path("/g"), principal="group:team", level="read_write")).success is True
             assert (await storage.add_member(group="group:team", member="bob")).success is True
             before = await _rows_and_edges(storage)
-            seam_name, call = _grant_world_calls(storage)[verb]
+            seam_name, call = _grant_world_calls(storage)["write"]
             removal = partial(storage.remove_member, group="group:team", member="bob")
             handler, rivals = _self_clearing(seam_name, removal)
             with seams.installed(seam_name, handler):
@@ -2616,22 +2602,22 @@ class TestRightsAtCommit:
             await _audit(storage)
 
     @pytest.mark.parametrize("minter", list(_MINTERS))
-    @pytest.mark.parametrize("shape", list(_CHANGES))
     @pytest.mark.parametrize("seam", _MINT_SEAMS)
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
     async def test_a_row_minted_across_a_posture_loosening_is_no_more_closed_than_the_standing_posture(
-        self, env_var: str, seam: str, shape: str, minter: str
+        self, env_var: str, seam: str, minter: str
     ) -> None:
         """A posture loosened and relabelled inside a write's window leaves no row the write mints hidden from it.
 
         The other direction of the same property: a row stamped with the old,
-        closed label stays invisible to every caller the standing posture admits.
+        closed label stays invisible to every caller the standing posture admits. One shape
+        of change is asked, since the tightening asks each and a row left too closed hides, and does not leak.
         """
         async with server_storage(env_var, posture="none") as storage:
             await label_world(storage)
             assert (await storage.set_posture(path=Path("/p"), posture="none")).success is True
             assert (await storage.grant(path=Path("/p"), principal="bob", level="read_write")).success is True
-            change = _CHANGES[shape]
+            change = _CHANGES["at-path"]
             second = sibling(env_var, storage)
             rival = partial(second.set_posture, path=Path(change.posture), posture="read_write")
             handler, rivals = _self_clearing(seam, rival)

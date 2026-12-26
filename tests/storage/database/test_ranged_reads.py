@@ -39,6 +39,13 @@ if TYPE_CHECKING:
 TEXT = "aé€😀" * 7 + "z" * 7
 RAW = bytes(range(256)) * 64
 EITHER_ENGINE = [pytest.param(None, id="sqlite"), *ENGINE_LEGS]
+# What Python does with a body read whole, and what is refused before a statement, turn on no engine.
+ON_ONE_ENGINE = EITHER_ENGINE[:1]
+SLICED_AND_NOT = [
+    pytest.param(None, True, id="sqlite-engine"),
+    pytest.param(None, False, id="sqlite-generic"),
+    *(pytest.param(*leg.values, True, id=f"{leg.id}-engine", marks=leg.marks) for leg in ENGINE_LEGS),
+]
 # Every lead, continuation and end case of TEXT: inside each width, across the tail, past the end.
 CASES = [(0, 1), (1, 1), (2, 1), (3, 2), (6, 1), (7, 3), (9, 1), (10, 4), (12, 0), (68, 9), (76, 5), (77, 1), (99, 4)]
 
@@ -107,8 +114,7 @@ def moved(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return counted
 
 
-@pytest.mark.parametrize("env_var", EITHER_ENGINE)
-@pytest.mark.parametrize("sliced", [True, False], ids=["engine", "generic"])
+@pytest.mark.parametrize(("env_var", "sliced"), SLICED_AND_NOT)
 async def test_a_text_range_serves_the_whole_characters_it_touches(env_var: str | None, sliced: bool, tmp_path) -> None:
     async with _mounted(env_var, tmp_path, sliced=sliced) as root:
         for offset, length in CASES:
@@ -119,8 +125,7 @@ async def test_a_text_range_serves_the_whole_characters_it_touches(env_var: str 
             assert row.size_bytes == len(TEXT.encode())
 
 
-@pytest.mark.parametrize("env_var", EITHER_ENGINE)
-@pytest.mark.parametrize("sliced", [True, False], ids=["engine", "generic"])
+@pytest.mark.parametrize(("env_var", "sliced"), SLICED_AND_NOT)
 async def test_a_data_range_serves_the_raw_bytes(env_var: str | None, sliced: bool, tmp_path) -> None:
     async with _mounted(env_var, tmp_path, sliced=sliced) as root:
         for offset, length in [(0, 4096), (1000, 3), (16380, 100), (20000, 5), (5, 0)]:
@@ -151,7 +156,7 @@ async def test_an_engine_range_moves_only_its_window_in_the_same_statements(
         assert not any("substr" in sql for sql in whole) and any("substr" in sql for sql in ranged)
 
 
-@pytest.mark.parametrize("env_var", EITHER_ENGINE)
+@pytest.mark.parametrize("env_var", ON_ONE_ENGINE)
 async def test_the_generic_floor_reads_whole_and_cuts(env_var: str | None, tmp_path, moved: list[int]) -> None:
     async with _mounted(env_var, tmp_path, sliced=False) as root:
         storage = _storage_of(root)
@@ -266,8 +271,7 @@ async def test_a_missing_body_is_refused_alike_on_every_path(env_var: str | None
             assert [r.rows for r in (whole, native, derived)] == [(), (), ()]
 
 
-@pytest.mark.parametrize("env_var", EITHER_ENGINE)
-@pytest.mark.parametrize("sliced", [True, False], ids=["engine", "generic"])
+@pytest.mark.parametrize(("env_var", "sliced"), SLICED_AND_NOT)
 async def test_ranged_body_masks_and_render_notes(env_var: str | None, sliced: bool, tmp_path) -> None:
     async with _mounted(env_var, tmp_path, sliced=sliced) as root:
         storage = _storage_of(root)
@@ -291,7 +295,7 @@ async def test_ranged_body_masks_and_render_notes(env_var: str | None, sliced: b
         assert not RANGE_FIELDS & plain.populated
 
 
-@pytest.mark.parametrize("env_var", EITHER_ENGINE)
+@pytest.mark.parametrize("env_var", ON_ONE_ENGINE)
 @pytest.mark.parametrize("sliced", [True, False], ids=["engine", "generic"])
 async def test_a_bad_range_never_touches_the_database(env_var: str | None, sliced: bool, tmp_path) -> None:
     async with _mounted(env_var, tmp_path, sliced=sliced) as root:
@@ -304,7 +308,7 @@ async def test_a_bad_range_never_touches_the_database(env_var: str | None, slice
         assert list(statements) == []
 
 
-@pytest.mark.parametrize("env_var", EITHER_ENGINE)
+@pytest.mark.parametrize("env_var", ON_ONE_ENGINE)
 async def test_a_direct_generic_ranged_read_refuses_a_damaged_body(env_var: str | None, tmp_path) -> None:
     async with _mounted(env_var, tmp_path, sliced=False) as root:
         storage = _storage_of(root)
@@ -313,8 +317,7 @@ async def test_a_direct_generic_ranged_read_refuses_a_damaged_body(env_var: str 
         assert result.rows == () and [e.kind for e in result.errors] == [ErrorKind.integrity]
 
 
-@pytest.mark.parametrize("env_var", EITHER_ENGINE)
-@pytest.mark.parametrize("sliced", [True, False], ids=["engine", "generic"])
+@pytest.mark.parametrize(("env_var", "sliced"), SLICED_AND_NOT)
 async def test_paging_from_the_served_end_rebuilds_the_source(env_var: str | None, sliced: bool, tmp_path) -> None:
     async with _mounted(env_var, tmp_path, sliced=sliced) as root:
         for length in (1, 5, 64):
@@ -331,7 +334,7 @@ async def test_paging_from_the_served_end_rebuilds_the_source(env_var: str | Non
             assert calls <= -(-len(TEXT.encode()) // length) + 1
 
 
-@pytest.mark.parametrize("env_var", EITHER_ENGINE)
+@pytest.mark.parametrize("env_var", ON_ONE_ENGINE)
 async def test_a_reduced_budget_chunks_a_ranged_batch_as_a_whole_read(env_var: str | None, tmp_path) -> None:
     async with _mounted(env_var, tmp_path) as root:
         storage = _storage_of(root)

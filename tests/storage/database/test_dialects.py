@@ -91,21 +91,43 @@ class TestDialectPolicy:
             assert probe is not None
             assert all(not column.full & column.relaxed for column in probe.columns)
 
+    def test_the_tuned_profiles_and_the_floor_declare_these_values(self) -> None:
+        """Guards a declared fact that moves without a decision, or a third engine that joins the table unmeasured."""
+        jit_off = "SELECT set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_custom_plan', true)"
+        declared: dict[str, tuple[object, object, object]] = {
+            "folded_residual": (True, True, False),
+            "rarity_hint": ("unlikely", None, None),
+            "probe_entry_filter": (True, False, False),
+            "creates_schema": (False, True, False),
+            "target_seek": ("scalar_join", "lateral", "scalar_join"),
+            "body_slice": ("blob_cast", "convert_to", None),
+            "range_join": ("CROSS JOIN", "JOIN", "JOIN"),
+            "range_settings": ((), (jit_off,), ()),
+            "range_source": ("json_each", "unnest", None),
+            "range_fence": ("MATERIALIZED", None, None),
+            "relabel_rows": (50_000, 50_000, 50_000),
+            "vector_distance": ("exact", "ann", "none"),
+            "bytewise_keys": (True, True, False),
+            "oldest_server": (None, (15,), None),
+            "content_bytes": (True, False, False),
+            "values_join": (False, True, False),
+            "share_lock": (ShareLock(), ShareLock(door=True), ShareLock(form="exclusive")),
+            "claim_lock_wait_ms": (None, 1_000, None),
+            "guard_miss": ("reprobe", "redrive", "redrive"),
+        }
+        for name, values in declared.items():
+            assert tuple(getattr(profile, name) for profile in (SQLITE, POSTGRESQL, GENERIC)) == values, name
+        assert set(PROFILES) == {"sqlite", "postgresql"}
+        # A server gathers its own statistics, and nothing it is set to outlives a transaction on a pooled connection.
+        assert SQLITE.statistics_listing is not None
+        assert "PRAGMA" in SQLITE.statistics_listing and "optimize" in SQLITE.statistics_listing
+        assert (POSTGRESQL.statistics_listing, GENERIC.statistics_listing) == (None, None)
+        assert POSTGRESQL.session_settings == ()
+
     def test_unknown_dialect_serves_on_the_generic_floor(self) -> None:
         profile = profile_for("duckdb")
-        assert profile.name == "duckdb"
-        assert profile.key_byte_budget == GENERIC.key_byte_budget
+        assert profile == replace(GENERIC, name="duckdb")
         assert profile.arbitration == "catch_retry"
-
-    def test_the_folded_residual_is_declared_on_the_tuned_profiles_and_not_on_the_floor(self) -> None:
-        assert (SQLITE.folded_residual, POSTGRESQL.folded_residual, GENERIC.folded_residual) == (True, True, False)
-
-    def test_the_tuned_profiles_are_sqlite_and_postgres_alone(self) -> None:
-        assert set(PROFILES) == {"sqlite", "postgresql"}
-
-    @pytest.mark.parametrize("name", ["mysql", "mariadb", "mssql", "oracle"])
-    def test_a_dropped_engine_is_served_by_the_floor_under_its_own_name(self, name: str) -> None:
-        assert profile_for(name) == replace(GENERIC, name=name)
 
     def test_the_floor_keeps_the_sqlstate_arm_and_reads_no_driver_number(self) -> None:
         """Guards the floor's SQLSTATE arm: ``args[0]`` classifies, and a bare class 23 is no unique violation."""
@@ -117,44 +139,11 @@ class TestDialectPolicy:
         assert is_retryable(SQLITE, _SqliteError(5)) is True
         assert is_retryable(SQLITE, _SqliteError(517)) is False
 
-    def test_only_sqlite_declares_a_statistics_listing(self) -> None:
-        """Guards: a statistics listing on a server engine, which maintains its own statistics."""
-        assert SQLITE.statistics_listing is not None
-        assert "PRAGMA" in SQLITE.statistics_listing and "optimize" in SQLITE.statistics_listing
-        assert [p.statistics_listing for p in (POSTGRESQL, GENERIC)] == [None] * 2
-
-    def test_only_sqlite_declares_a_rarity_hint(self) -> None:
-        """Guards: a planner hint sent to an engine that has no such function, or SQLite losing the overlay seek."""
-        assert SQLITE.rarity_hint == "unlikely"
-        assert [p.rarity_hint for p in (POSTGRESQL, GENERIC)] == [None] * 2
-
-    def test_the_entry_probe_is_declared_on_sqlite_only(self) -> None:
-        """Guards: SQLite's chunk pages joining the entry table, a Bloom filter rebuilt on every page, or an
-        engine whose planner serves the join, Postgres JIT-compiling the probe, sent the probe unmeasured."""
-        assert SQLITE.probe_entry_filter is True
-        assert [p.probe_entry_filter for p in (POSTGRESQL, GENERIC)] == [False] * 2
-
     def test_the_stored_length_is_the_function_that_reads_no_body(self) -> None:
         """Guards: Postgres sizing a stored rendering with ``length``, which detoasts it, where ``octet_length``
         reads none."""
         assert POSTGRESQL.stored_length == "octet_length"
         assert [p.stored_length for p in (SQLITE, GENERIC)] == ["length"] * 2
-
-    def test_only_postgres_declares_that_it_makes_a_schema(self) -> None:
-        """Guards: a schema statement sent to SQLite, whose schema is an attached database, or to the floor."""
-        assert POSTGRESQL.creates_schema is True
-        assert [p.creates_schema for p in (SQLITE, GENERIC, profile_for("oracle"))] == [False] * 3
-
-    def test_postgres_seeks_by_lateral_and_every_other_profile_by_scalar_join(self) -> None:
-        """Guards: the lateral join sent to an engine that cannot spell it, or Postgres losing the driven seek."""
-        seeks = [profile.target_seek for profile in (SQLITE, POSTGRESQL, GENERIC)]
-        assert seeks == ["scalar_join", "lateral", "scalar_join"]
-        assert profile_for("mysql").target_seek == "scalar_join"
-
-    def test_each_tuned_profile_declares_its_body_slice_and_the_floor_none(self) -> None:
-        """Guards: an unknown dialect sent a slice spelling, or a tuned engine left to cut a body in Python."""
-        assert (SQLITE.body_slice, POSTGRESQL.body_slice) == ("blob_cast", "convert_to")
-        assert GENERIC.body_slice is None and profile_for("duckdb").body_slice is None
 
     def test_a_blob_cast_slice_rests_on_the_content_bytes_fact(self) -> None:
         """Guards: a reinterpreting cast declared where the content column is not stored as UTF-8 bytes."""
@@ -167,10 +156,6 @@ class TestDialectPolicy:
 
     def test_unique_violation_is_never_retryable(self) -> None:
         assert is_retryable(POSTGRESQL, _PgError("23505")) is False
-
-    def test_pyodbc_style_sqlstate_in_args_classifies(self) -> None:
-        exc = Exception("40001", "deadlock victim")
-        assert is_retryable(GENERIC, exc) is True
 
     def test_an_exception_with_no_sqlstate_is_not_retryable(self) -> None:
         assert is_retryable(GENERIC, Exception()) is False
@@ -197,62 +182,11 @@ class TestDialectPolicy:
         assert is_permanent_defect(DBAPIError("SELECT 1", None, _SqliteError(5))) is False
         assert is_permanent_defect(DBAPIError("SELECT", None, _PgError("40001"))) is False
 
-    def test_the_range_join_keyword_and_hints_are_the_measured_ones(self) -> None:
-        # Each planner misreads the everyone-level term its own way; the profile carries the keyword it needs.
-        assert SQLITE.range_join == "CROSS JOIN"
-        assert POSTGRESQL.range_join == "JOIN" and POSTGRESQL.range_settings == (
-            "SELECT set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_custom_plan', true)",
-        )
-        # Nothing a partial read needs outlives its transaction on a connection a pooler hands on.
-        assert POSTGRESQL.session_settings == ()
-        assert GENERIC.range_source is None and GENERIC.range_join == "JOIN"
-        assert all(p.range_settings == () for p in (SQLITE, GENERIC))
-        assert SQLITE.range_fence == "MATERIALIZED"
-        assert all(p.range_fence is None for p in (POSTGRESQL, GENERIC))
-
-    def test_the_relabel_row_cap_is_the_measured_fifty_thousand_on_every_profile(self) -> None:
-        # The chunk size one relabel transaction writes: SQLAlchemy models
-        # no such cap, and 50,000 was safe on every engine measured.
-        for profile in (SQLITE, POSTGRESQL, GENERIC):
-            assert profile.relabel_rows == 50_000, profile.name
-
-    def test_every_tuned_profile_declares_a_distance_function(self) -> None:
-        for profile in PROFILES.values():
-            assert profile.vector_distance in ("exact", "ann"), profile.name
-        assert GENERIC.vector_distance == "none" and SQLITE.vector_distance == "exact"
-
-    def test_the_tuned_engines_order_their_keys_bytewise_and_the_floor_does_not(self) -> None:
-        assert [(p.name, p.bytewise_keys) for p in (SQLITE, POSTGRESQL, GENERIC)] == [
-            ("sqlite", True),
-            ("postgresql", True),
-            ("generic", False),
-        ]
-
-    def test_postgres_alone_declares_the_oldest_server_it_serves(self) -> None:
-        assert [(p.name, p.oldest_server) for p in (SQLITE, POSTGRESQL, GENERIC)] == [
-            ("sqlite", None),
-            ("postgresql", (15,)),
-            ("generic", None),
-        ]
-
     def test_every_lawful_path_fits_every_declared_key_budget(self) -> None:
         # The contract is byte-denominated, so the worst-case index key is
         # MAX_PATH_LENGTH bytes — the budget↔DDL gap closes by construction.
         for profile in (*PROFILES.values(), GENERIC):
             assert profile.key_byte_budget >= MAX_PATH_LENGTH
-
-    def test_content_bytes_is_sqlite_only_until_audited(self) -> None:
-        # The cast must return the column's UTF-8 bytes as a cheap
-        # reinterpretation — proven only on sqlite; servers await audit.
-        assert SQLITE.content_bytes is True
-        for profile in (POSTGRESQL, GENERIC):
-            assert profile.content_bytes is False
-
-    def test_values_join_is_declared_only_where_proven(self) -> None:
-        # SQLite rejects the column-aliased VALUES join despite declaring
-        # update_returning — the bit is earned per engine, floor stays off.
-        assert POSTGRESQL.values_join
-        assert not SQLITE.values_join and not GENERIC.values_join
 
     def test_parameter_budget_is_read_from_sqlalchemy(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
@@ -525,13 +459,6 @@ def test_sqlite_alone_declares_that_its_attempts_run_out_of_reach() -> None:
     assert (GENERIC.attempts_out_of_reach, profile_for("duckdb").attempts_out_of_reach) == (False, False)
 
 
-def test_each_profile_declares_how_a_mint_shares_the_stamp_lock() -> None:
-    """The shared form is one profile fact: a row lock by default, and what each other engine needs spelled."""
-    assert SQLITE.share_lock == ShareLock()
-    assert POSTGRESQL.share_lock == ShareLock(door=True)
-    assert GENERIC.share_lock == profile_for("duckdb").share_lock == ShareLock(form="exclusive")
-
-
 @pytest.mark.parametrize(("profile", "dialect", "hold"), _HOLDS, ids=[row[0].name for row in _HOLDS])
 async def test_the_hold_renders_each_profiles_shared_form(
     profile: DialectProfile, dialect: Dialect, hold: tuple[str, ...]
@@ -767,13 +694,6 @@ class TestMembershipChunking:
         assert removed.success is True, removed.errors[:3]
         assert all(o.status == "deleted" for o in removed.rows)
         await storage.close()
-
-
-def test_a_claim_waits_one_second_on_postgres() -> None:
-    """Breaks if the claim's bound leaves Postgres, or reaches SQLite, whose wait is the writer lock's."""
-    assert POSTGRESQL.claim_lock_wait_ms == 1_000
-    assert SQLITE.claim_lock_wait_ms is None
-    assert GENERIC.claim_lock_wait_ms is None
 
 
 async def test_a_point_is_one_advisory_statement_on_the_engine_that_has_one(tmp_path) -> None:

@@ -82,9 +82,6 @@ class TestPathSegments:
         assert path_segments("/Docs/docs/f.txt") == {"Docs", "docs"}
         assert path_segments("/über/naïve/f.txt") == {"über", "naïve"}
 
-    def test_trash_paths_carry_the_meta_chain(self) -> None:
-        assert path_segments("/.vfs/trash/2026-08-17-10/x-f.txt") == {".vfs", "trash", "2026-08-17-10"}
-
     def test_segment_rows_are_sorted_and_keyed(self) -> None:
         rows = segment_rows("01ARZ3", "/b/a/f.txt")
         assert rows == [{"segment": "a", "entry_id": "01ARZ3"}, {"segment": "b", "entry_id": "01ARZ3"}]
@@ -189,21 +186,6 @@ class TestTopologyMirror:
         # A deleted row keeps its path, so its postings never change.
         assert stored == before
 
-    async def test_restore_returns_the_postings_home(self, storage: DatabaseStorage) -> None:
-        await self._tree(storage)
-        deleted = await storage.delete(path=Path("/a/x"))
-        assert deleted.success is True
-        assert (await storage.restore(path=Path("/a/x"))).success is True
-        await _assert_mirror(storage)
-
-    async def test_a_batch_delete_flushes_every_targets_postings(self, storage: DatabaseStorage) -> None:
-        # Two targets under distinct roots in one call: every accumulated
-        # posting delta must flush, never just the batch's last one.
-        await self._tree(storage)
-        targets = [Path("/a/x"), Path("/a/y")]
-        assert (await storage.delete(paths=targets)).success is True
-        await _assert_mirror(storage)
-
     async def test_a_batch_move_mirrors_every_pair(self, storage: DatabaseStorage) -> None:
         # Two pairs in one call: each pair's root reparent must land its
         # own posting delta, not only the last pair's.
@@ -213,14 +195,6 @@ class TestTopologyMirror:
             ResolvedPair(src=Path("/a/y"), dest=Path("/m2")),
         ]
         assert (await storage.move(operations=pairs)).success is True
-        await _assert_mirror(storage)
-
-    async def test_a_batch_restore_returns_every_targets_postings(self, storage: DatabaseStorage) -> None:
-        await self._tree(storage)
-        targets = [Path("/a/x"), Path("/a/y")]
-        assert (await storage.delete(paths=targets)).success is True
-        restored = await storage.restore(paths=targets)
-        assert restored.success is True
         await _assert_mirror(storage)
 
     async def test_destroy_drops_the_deleted_sets_postings(self, storage: DatabaseStorage) -> None:

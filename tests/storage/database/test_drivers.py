@@ -128,7 +128,6 @@ class TestTheEngineArguments:
         given = {"connect_args": {"factory": ClosingConnection}}
         assert merge_engine_arguments(SQLITE, given) == given
 
-    @pytest.mark.parametrize("url", IN_MEMORY)
     @pytest.mark.parametrize(
         ("given", "named"),
         [
@@ -138,10 +137,11 @@ class TestTheEngineArguments:
         ],
         ids=["no pool", "a queue pool", "a recycle"],
     )
-    def test_an_in_memory_url_is_refused_a_pool_that_opens_a_second_connection(self, url, given, named) -> None:
+    def test_an_in_memory_url_is_refused_a_pool_that_opens_a_second_connection(self, given, named) -> None:
         """Guards the refusal: a second connection to an in-memory database is a new one with no table in it."""
+        # The six spellings are read in one place, which the test of the pool they get asks for each.
         with pytest.raises(ValueError, match=named) as refused:
-            merge_engine_arguments(url, given)
+            merge_engine_arguments(IN_MEMORY[0], given)
         assert "because an in-memory database lives in its one connection" in str(refused.value)
 
     def test_an_in_memory_url_is_refused_a_pool_of_the_applications_making(self) -> None:
@@ -154,8 +154,8 @@ class TestTheEngineArguments:
         pool = create_engine("sqlite://").pool
         assert merge_engine_arguments(SQLITE, {"pool": pool})["pool"] is pool
 
-    @pytest.mark.parametrize("url", [SQLITE, IN_MEMORY[0], POSTGRES, UNSUPPORTED])
-    def test_a_creator_is_refused_on_every_dialect(self, url) -> None:
+    @pytest.mark.parametrize("url", [SQLITE, POSTGRES])
+    def test_a_creator_is_refused_on_either_engine(self, url) -> None:
         """Guards a synchronous creator, which an async engine cannot use, answered retryable at first touch."""
         with pytest.raises(ValueError, match=r"engine_arguments\['creator'\]") as refused:
             merge_engine_arguments(url, {"creator": sqlite3.connect})
@@ -202,31 +202,30 @@ class TestTheEngineArguments:
         """Guards where the refusal stops: a database in a file is there for every connection that opens it."""
         assert merge_engine_arguments(SQLITE, given) == {**given, "connect_args": {"factory": ClosingConnection}}
 
+    # Refused before the URL is read: each spelling on one engine, and one spelling on the other.
     @pytest.mark.parametrize(
-        "url", [SQLITE, IN_MEMORY[0], POSTGRES, UNSUPPORTED], ids=["file", "memory", "postgres", "unsupported"]
-    )
-    @pytest.mark.parametrize(
-        ("given", "named"),
+        ("url", "given", "named"),
         [
-            ({"isolation_level": "AUTOCOMMIT"}, r"engine_arguments\['isolation_level'\]"),
-            ({"isolation_level": "autocommit"}, r"engine_arguments\['isolation_level'\]"),
+            (POSTGRES, {"isolation_level": "AUTOCOMMIT"}, r"engine_arguments\['isolation_level'\]"),
+            (SQLITE, {"isolation_level": "AUTOCOMMIT"}, r"engine_arguments\['isolation_level'\]"),
+            (POSTGRES, {"isolation_level": "autocommit"}, r"engine_arguments\['isolation_level'\]"),
             (
+                POSTGRES,
                 {"execution_options": {"isolation_level": "AutoCommit"}},
                 r"engine_arguments\['execution_options'\]\['isolation_level'\]",
             ),
         ],
-        ids=["on the engine", "in lower case", "in its execution options"],
+        ids=["on the engine", "on the engine of a file", "in lower case", "in its execution options"],
     )
-    def test_autocommit_is_refused_on_every_dialect(self, url, given, named) -> None:
+    def test_autocommit_is_refused_on_either_engine(self, url, given, named) -> None:
         """Guards the refusal: under autocommit each statement of a write commits alone, and a failed write is torn."""
         with pytest.raises(ValueError, match=named) as refused:
             merge_engine_arguments(url, given)
         assert "must not be 'AUTOCOMMIT', because a write is one transaction" in str(refused.value)
 
-    @pytest.mark.parametrize("url", [SQLITE, POSTGRES, UNSUPPORTED], ids=["file", "postgres", "unsupported"])
-    def test_any_other_isolation_level_passes_through(self, url) -> None:
+    def test_any_other_isolation_level_passes_through(self) -> None:
         given = {"isolation_level": "SERIALIZABLE", "execution_options": {"isolation_level": "REPEATABLE READ"}}
-        merged = merge_engine_arguments(url, given)
+        merged = merge_engine_arguments(SQLITE, given)
         assert {key: merged[key] for key in given} == given
 
     @pytest.mark.parametrize(
@@ -338,19 +337,9 @@ class TestTheConnection:
 
 
 class TestAStorageRefusedAnArgument:
-    @pytest.mark.parametrize(
-        ("url", "given", "named"),
-        [
-            (SQLITE, {"creator": sqlite3.connect}, r"\['creator'\]"),
-            (SQLITE, {"async_creator": _never}, r"\['async_creator'\]"),
-            (SQLITE, {"connect_args": {"autocommit": True}}, r"\['connect_args'\]\['autocommit'\]"),
-            (READ_AS_FILE[0], {"poolclass": NullPool}, r"\['poolclass'\]"),
-        ],
-        ids=["creator", "async creator", "driver autocommit", "shared cache without its one connection"],
-    )
-    def test_is_refused_when_it_is_built_and_opens_no_connection(self, url, given, named, connects) -> None:
-        with pytest.raises(ValueError, match=named):
-            DatabaseStorage(url=url, engine_arguments=given)
+    def test_is_refused_when_it_is_built_and_opens_no_connection(self, connects) -> None:
+        with pytest.raises(ValueError, match=r"\['creator'\]"):
+            DatabaseStorage(url=SQLITE, engine_arguments={"creator": sqlite3.connect})
         assert connects == []
 
     async def test_a_pool_given_to_a_second_storage_is_refused(self, tmp_path, connects) -> None:

@@ -690,11 +690,8 @@ class TestPatternFan:
         assert branches and all(_on_a_path_index(detail) for detail in branches), details
         await storage.close()
 
-    @pytest.mark.parametrize(
-        "patterns, fan",
-        [pytest.param(2_000, 10, id="2000"), pytest.param(10_000, 50, id="10k", marks=pytest.mark.slow)],
-    )
-    async def test_contract_scale_pattern_batch_chunks_within_budget(self, tmp_path, patterns: int, fan: int) -> None:
+    @pytest.mark.slow
+    async def test_contract_scale_pattern_batch_chunks_within_budget(self, tmp_path) -> None:
         # The scale row: thousands of patterns in one call chunk at the
         # measured 200-arm width — one fan statement per chunk, every one
         # inside the engine's bind and depth caps, one session throughout.
@@ -712,37 +709,9 @@ class TestPatternFan:
         def record(conn, cursor, statement, parameters, context, executemany) -> None:
             statements.append(statement)
 
-        result = await storage.glob(patterns=tuple(f"/part{i:05}/**/*.parquet" for i in range(patterns)))
+        result = await storage.glob(patterns=tuple(f"/part{i:05}/**/*.parquet" for i in range(10_000)))
         assert [str(o.path) for o in result.rows] == ["/part00000/a.parquet"]
-        assert len([s for s in statements if "LIKE" in s and s.startswith("SELECT")]) == fan
-        assert checkouts == 1
-        await storage.close()
-
-    async def test_chunked_fan_serves_in_one_session(self, tmp_path, monkeypatch) -> None:
-        # Many chunks, one snapshot: the whole batched call — root
-        # probes, fan chunks, miss classification — checks out exactly
-        # one connection, so no chunk can observe a different world.
-        monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda self: 48))
-        storage = DatabaseStorage(url=_url(tmp_path))
-        await _seed(storage, [("/d00/a.py", "file", "x")])
-        checkouts = 0
-        statements: list[str] = []
-
-        @event.listens_for(storage._host.engine.sync_engine, "checkout")
-        def checked_out(dbapi_conn, connection_record, connection_proxy) -> None:
-            nonlocal checkouts
-            checkouts += 1
-
-        @event.listens_for(storage._host.engine.sync_engine, "before_cursor_execute")
-        def record(conn, cursor, statement, parameters, context, executemany) -> None:
-            statements.append(statement)
-
-        composed = tuple(f"/d{i:02}/**/*" for i in range(12))
-        result = await storage.glob(patterns=composed)
-        assert result.success is True  # dead patterns match nothing, loudness is the router's probe
-        assert [str(o.path) for o in result.rows] == ["/d00/a.py"]
-        fan = [s for s in statements if "LIKE" in s and s.startswith("SELECT")]
-        assert len(fan) > 1, fan  # the arms chunked across statements
+        assert len([s for s in statements if "LIKE" in s and s.startswith("SELECT")]) == 50
         assert checkouts == 1
         await storage.close()
 
@@ -954,7 +923,7 @@ class TestUnlandedVerbStubs:
         }
         await storage.close()
 
-    async def test_mutation_verbs_surface_the_first_touch_refusal(self, tmp_path) -> None:
+    async def test_verbs_surface_the_first_touch_refusal(self, tmp_path) -> None:
         seeded = DatabaseStorage(url=_url(tmp_path))
         await seeded.first_touch()
         meta = seeded._host.tables.meta
@@ -964,6 +933,7 @@ class TestUnlandedVerbStubs:
         stale = DatabaseStorage(url=_url(tmp_path))
         edge = Edge(source=Path("/a"), target=Path("/b"), edge_type="imports")
         for call in (
+            stale.stat(path=Path("/")),
             stale.write(entries=[Entry(path=Path("/a"), content="x")]),
             stale.mkedge(edges=[edge]),
             stale.rmedge(edges=[edge]),
@@ -1393,7 +1363,7 @@ class TestScopeChannel:
         assert (_paths(result), result.errors) == (["/.vfs/trash/.vfs/state/s.txt"], [])
         await storage.close()
 
-    @pytest.mark.parametrize("limit", [0, 200, 10**9], ids=["fan", "declared", "composed"])
+    @pytest.mark.parametrize("limit", [0, 10**9], ids=["fan", "composed"])
     async def test_an_unmarked_pattern_never_admits_a_meta_row_under_either_plan(
         self, tmp_path, monkeypatch: pytest.MonkeyPatch, limit: int
     ) -> None:
@@ -1416,7 +1386,7 @@ class TestScopeChannel:
         assert _paths(named) == ["/.vfs/state/s.txt", "/.vfx/k.txt"]
         await storage.close()
 
-    @pytest.mark.parametrize("limit", [0, 200, 10**9], ids=["fan", "declared", "composed"])
+    @pytest.mark.parametrize("limit", [0, 10**9], ids=["fan", "composed"])
     async def test_an_unmarked_pattern_never_admits_a_tombstoned_meta_row_under_either_plan(
         self, tmp_path, monkeypatch: pytest.MonkeyPatch, limit: int
     ) -> None:

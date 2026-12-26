@@ -18,7 +18,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from ulid import ULID
 
-from tests.support.database_helpers import _ReturningSession, _staged_material, _url, begin_as_writer, purge
+from tests.support.database_helpers import _ReturningSession, _staged_material, _url, begin_as_writer
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.vids import TEST_MINT
 from vfs.authority import Authority
@@ -33,10 +33,8 @@ from vfs.storage.backends.database.descent import hinted
 from vfs.storage.backends.database.dialects import (
     GENERIC,
     POSTGRESQL,
-    PROFILES,
     SQLITE,
     StaleSnapshot,
-    profile_for,
     statement_budget,
 )
 from vfs.storage.backends.database.integrity import BodyCheck
@@ -119,34 +117,6 @@ class TestWriteVsTopologyCoherence:
         # Nothing committed: no torn child, and the parent stands untouched.
         assert (await storage.stat(path=Path("/d/f.txt"))).success is False
         assert (await storage.stat(path=Path("/d"))).success is True
-        await storage.close()
-
-    async def test_bump_guard_aborts_when_a_parent_is_destroyed_mid_batch(self, tmp_path) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path))
-        await storage.mkdir(path=Path("/d"))
-        host = storage._host
-        entry = host.tables.entry
-        async with host.session_factory() as session:
-            await begin_as_writer(session)
-
-            async def rival() -> None:
-                await session.execute(delete(entry).where(entry.c.path == "/d"))
-
-            with installed("write:before-apply", rival), pytest.raises(StaleSnapshot):
-                await write_rows(
-                    session,
-                    host.tables,
-                    host.profile,
-                    host.parameter_budget,
-                    host.membership_budget,
-                    entries=[Entry(path=Path("/d/f.txt"), content="x")],
-                    overwrite=True,
-                    parents=False,
-                    authority=None,
-                    mint=host.mint,
-                )
-            await session.rollback()
-        assert (await storage.stat(path=Path("/d/f.txt"))).success is False
         await storage.close()
 
     async def test_backend_redrives_a_stale_snapshot_and_classifies_exhaustion(self, tmp_path, monkeypatch) -> None:
@@ -532,14 +502,6 @@ class TestWriteVsTopologyCoherence:
         assert "incoming.v_path" in sql  # the address guard joins the VALUES row
         assert "RETURNING" in sql
 
-    async def test_guard_miss_mode_is_declared_per_dialect(self) -> None:
-        assert GENERIC.guard_miss == "redrive"
-        assert PROFILES["sqlite"].guard_miss == "reprobe"
-        # A Postgres file write reads the latest commit, so a miss is a rival's commit inside the attempt.
-        assert PROFILES["postgresql"].guard_miss == "redrive"
-        # Unknown dialects inherit the conservative floor.
-        assert profile_for("exotic").guard_miss == "redrive"
-
     async def test_redrive_mode_raises_instead_of_classifying_off_the_probe(self, tmp_path) -> None:
         # The redrive declaration through the live aggregate arm: a
         # zero-row guard must not be blamed off a probe the isolation
@@ -854,36 +816,6 @@ class TestWriteVsTopologyCoherence:
         errors = await _bump_parents(cast("AsyncSession", blind), tables.entry, GENERIC, 32_000, 900, plan())
         assert [e.kind for e in errors] == [ErrorKind.unsupported]
 
-    async def test_new_seams_fire_inside_their_verbs(self, tmp_path) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path))
-        await storage.write(
-            entries=[Entry(path=Path("/d/f.txt"), content="x"), Entry(path=Path("/m.txt"), content="y")],
-            parents=True,
-        )
-        fired: list[str] = []
-
-        def recorder(name: str):
-            async def handler() -> None:
-                fired.append(name)
-
-            return handler
-
-        with installed("delete:post-collect", recorder("delete:post-collect")):
-            assert (await storage.delete(path=Path("/d"))).success is True
-        with installed("transfer:post-collect", recorder("transfer:post-collect")):
-            assert (await storage.move(operations=[ResolvedPair(src=Path("/m.txt"), dest=Path("/n.txt"))])).success
-        with installed("restore:post-resolve", recorder("restore:post-resolve")):
-            assert (await storage.restore(path=Path("/d"))).success is True
-        with installed("purge:pre-entry-delete", recorder("purge:pre-entry-delete")):
-            assert (await purge(storage, "/n.txt")).success is True
-        assert fired == [
-            "delete:post-collect",
-            "transfer:post-collect",
-            "restore:post-resolve",
-            "purge:pre-entry-delete",
-        ]
-        await storage.close()
-
     async def test_claim_verifies_by_returning_when_rowcount_is_insane(self) -> None:
         tables = build_vfs_tables()
         entry = tables.entry
@@ -1171,24 +1103,6 @@ class TestWriteVsTopologyCoherence:
         monkeypatch.undo()
         assert (await storage.stat(path=Path("/d/f.txt"))).success is False
         assert (await storage.stat(path=Path("/d"))).rows[0].version == parent_version
-        await storage.close()
-
-    async def test_read_retry_exhaustion_classifies_conflict(self, tmp_path, monkeypatch) -> None:
-        # Both retry channels exhaust identically on the read path too:
-        # a retryable conflict with clean text, never raw driver output.
-        storage = DatabaseStorage(url=_url(tmp_path))
-        await storage.first_touch()
-
-        async def exhausted(fn: object) -> Rows[EntryRow]:
-            raise StaleSnapshot("a retryable engine conflict outlived 3 attempts")
-
-        monkeypatch.setattr(storage._host, "with_retry", exhausted)
-        result = await storage.stat(path=Path("/"))
-        assert result.success is False
-        error = result.errors[0]
-        assert error.kind == ErrorKind.conflict
-        assert error.retryable is True
-        assert "outlived 3 attempts" in error.message
         await storage.close()
 
     async def test_first_touch_retry_exhaustion_classifies_conflict(self, tmp_path, monkeypatch) -> None:

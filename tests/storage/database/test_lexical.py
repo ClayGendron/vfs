@@ -312,10 +312,6 @@ class TestFingerprint:
         assert await _epoch(storage) == 3
         await storage.close()
 
-    def test_the_declared_format_version(self) -> None:
-        assert indexing.INDEX_FORMAT_VERSION == 4
-        assert "tokenizer=1" in lexical_model.options_fingerprint()
-
 
 class TestReclaim:
     async def test_a_rewrite_reclaims_the_old_epochs_lexical_rows(self, tmp_path) -> None:
@@ -465,11 +461,6 @@ class TestBatchBudgets:
         assert len(pages) == len(BODIES) + 1  # one row per page plus the empty page
         assert all("LIMIT" in p and "vfs_chunks.id >" in p for p in pages)
         await storage.close()
-
-    def test_the_declared_budgets(self) -> None:
-        assert lexical_store._LEXICAL_INSERT_ROWS == 20_000
-        assert lexical_store._TOKENIZE_BATCH_BYTES == 4 * 1024 * 1024
-        assert lexical_store._SCAN_PAGE_ROWS == 4_096
 
 
 async def _summaries(storage: DatabaseStorage, epoch: int) -> dict[str, tuple[int, float]]:

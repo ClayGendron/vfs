@@ -242,6 +242,11 @@ async def test_a_file_beneath_tmp_awaits_no_index_after_a_pass_and_its_session_s
         for number in range(8):
             await written(storage, f"{FOLDER}/report-{number}.md", REPORT)
         await written(storage, "/tmp/ann/s2/report.md", REPORT)
+        # Before any pass has run, each session finds its own text and no other's.
+        unpassed = await storage.grep(pattern=SECRET, authority=IN_S1)
+        assert [str(row.path) for row in unpassed.rows] == [f"{FOLDER}/report-{number}.md" for number in range(8)]
+        beside = await storage.grep(pattern=SECRET, authority=IN_S2)
+        assert [str(row.path) for row in beside.rows] == ["/tmp/ann/s2/report.md"]
         await passed(storage)
 
         host = storage._host
@@ -275,18 +280,6 @@ async def test_a_grep_through_no_session_visits_no_passed_file_beneath_tmp() -> 
             assert (await storage.grep(pattern=SECRET, authority=ANN)).success
             counts.append(len(log.verbs()))
     assert counts[0] == counts[1]
-
-
-async def test_grep_finds_a_sessions_own_text() -> None:
-    async with keeper_on(None) as storage:
-        await written(storage, f"{FOLDER}/report.md", REPORT)
-        await written(storage, "/tmp/ann/s2/report.md", REPORT)
-
-        own = await storage.grep(pattern=SECRET, authority=IN_S1)
-        other = await storage.grep(pattern=SECRET, authority=IN_S2)
-
-        assert [str(row.path) for row in own.rows] == [f"{FOLDER}/report.md"]
-        assert [str(row.path) for row in other.rows] == ["/tmp/ann/s2/report.md"]
 
 
 # ---------------------------------------------------------------------------

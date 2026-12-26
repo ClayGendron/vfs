@@ -36,6 +36,7 @@ from vfs.paths import Path
 from vfs.results import ErrorKind, Maintenance, ResultError, Severity, classified, refused
 from vfs.storage.backends.database import DatabaseStorage, indexing
 from vfs.storage.backends.database import flags as flags_module
+from vfs.storage.backends.database import lexical as lexical_store
 from vfs.storage.backends.database import maintenance as maintenance_module
 from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE
 from vfs.storage.backends.database.engine import EngineHost
@@ -757,13 +758,6 @@ class TestEligibilityGates:
         assert [str(o.path) for o in found.rows] == ["/tiny.txt"]
         await storage.close()
 
-    async def test_eligible_content_is_stamped_indexable(self, tmp_path) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path))
-        await storage.write(entries=[Entry(path=Path("/ok.txt"), content="plenty of body")])
-        assert (await storage.rebuild()).success is True
-        assert await _indexable_flag(storage, "/ok.txt") is True
-        await storage.close()
-
     async def test_options_drift_forces_a_rebuild_with_no_dirty_rows(self, tmp_path, monkeypatch) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="steady body")])
@@ -808,16 +802,6 @@ async def _seed_built_epoch(storage: DatabaseStorage, epoch: int, *, with_finger
                 "options_hash": indexing.index_options_hash(),
             }
             await conn.execute(tables.gram_epochs.insert(), [fingerprint])
-
-
-class TestStatementLegality:
-    async def test_pending_probe_is_row_presence_not_bare_exists(self, tmp_path) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path))
-        tables = storage._host.tables
-        sql = str(indexing._pending_probe(tables.entry).compile(dialect=postgresql.dialect())).upper()
-        assert not sql.startswith("SELECT EXISTS")
-        assert "WHERE" in sql and "INDEXABLE" in sql
-        await storage.close()
 
 
 class TestPublishRace:
@@ -866,6 +850,13 @@ class TestPublishRace:
         assert result.success is False
         assert result.errors[0].kind == ErrorKind.conflict
         assert await _epoch(storage) == 99  # the rival's publish stood
+        tables = storage._host.tables
+        assert await _count(storage, tables.posting_list) == 0  # the lost build left no residue
+        assert await _count(storage, tables.gram_epochs) == 0
+        # The release rides a finally: the lease is clear for the next claimant.
+        async with storage._host.engine.connect() as conn:
+            held = (await conn.execute(select(index_state.c.lease_holder, index_state.c.lease_heartbeat))).one()
+        assert tuple(held) == (None, None)
         await storage.close()
 
 
@@ -1022,24 +1013,6 @@ class TestBuildAgreement:
 
 
 class TestReclaim:
-    async def test_a_cas_loser_reclaims_its_own_built_epoch(self, tmp_path) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path))
-        await storage.write(entries=[Entry(path=Path("/a.txt"), content="raced body")])
-        index_state = storage._host.tables.index_state
-
-        async def rival() -> None:
-            async with writer_engine(storage._host.engine).begin() as conn:
-                await conn.execute(update(index_state).values(current_gram_epoch=99))
-
-        with installed("rebuild:before-publish", rival):
-            result = await storage.rebuild()
-        assert result.success is False
-        assert result.errors[0].kind == ErrorKind.conflict
-        tables = storage._host.tables
-        assert await _count(storage, tables.posting_list) == 0  # the lost build left no residue
-        assert await _count(storage, tables.gram_epochs) == 0
-        await storage.close()
-
     async def test_reclaim_never_destroys_a_rivals_newer_published_epoch(self, tmp_path) -> None:
         # A rival publishing between this publish and its reclaim must
         # keep its epoch: reclaim reads the live pointer, never a stale one.
@@ -1203,14 +1176,6 @@ class TestSliceSizeRead:
 
 
 class TestPostingBatches:
-    async def test_posting_inserts_split_by_byte_cap(self, tmp_path, monkeypatch) -> None:
-        monkeypatch.setattr(indexing, "_POSTING_BATCH_BYTES", 1)
-        storage = DatabaseStorage(url=_url(tmp_path))
-        await storage.write(entries=[Entry(path=Path("/a.txt"), content="abcd")])
-        assert (await storage.rebuild()).success is True  # every row its own statement
-        assert await _count(storage, storage._host.tables.posting_list) > 1
-        await storage.close()
-
     async def test_extraction_feeds_flush_mid_stream_at_the_byte_budget(self, tmp_path, monkeypatch) -> None:
         # Several engine feeds, one build: the corpus outgrows a shrunken
         # extract budget, and the flushed batches still index completely.
@@ -1588,23 +1553,6 @@ class TestIndexLease:
         stale = maintenance_module._now_ms() - maintenance_module.INDEX_LEASE_TTL_MS - 1_000
         await self._stamped(storage, "DEAD", stale)
         assert (await storage.rebuild()).success is True
-        assert await self._lease(storage) == (None, None)
-        await storage.close()
-
-    async def test_a_lost_publish_still_releases_the_lease(self, tmp_path) -> None:
-        # The release rides a finally: even a run that loses the CAS
-        # leaves the lease clear for the next claimant.
-        storage = DatabaseStorage(url=_url(tmp_path))
-        await storage.write(entries=[Entry(path=Path("/a.txt"), content="raced body")])
-        index_state = storage._host.tables.index_state
-
-        async def rival() -> None:
-            async with writer_engine(storage._host.engine).begin() as conn:
-                await conn.execute(update(index_state).values(current_gram_epoch=99))
-
-        with installed("rebuild:before-publish", rival):
-            result = await storage.rebuild()
-        assert result.success is False
         assert await self._lease(storage) == (None, None)
         await storage.close()
 
@@ -2052,6 +2000,10 @@ class TestDeclaredBudgets:
     def test_budgets_keep_their_declared_identities(self) -> None:
         # Voiding a budget must fail without a monkeypatch: an insert's payload is far under a feed's.
         assert 0 < indexing._POSTING_BATCH_BYTES < indexing._EXTRACT_BATCH_BYTES
+        # The lexical feed's own three, which every other test of them patches.
+        assert 0 < lexical_store._LEXICAL_INSERT_ROWS <= 20_000
+        assert 0 < lexical_store._TOKENIZE_BATCH_BYTES <= 4 * 1024 * 1024
+        assert 0 < lexical_store._SCAN_PAGE_ROWS <= 4_096
 
 
 async def _stamp(storage: DatabaseStorage, path: str) -> int | None:

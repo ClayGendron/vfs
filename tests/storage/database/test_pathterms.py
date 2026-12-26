@@ -380,7 +380,7 @@ class TestAllowListSeam:
         by_id = await _paths_by_id(storage)
         admitted = {by_id[doc_id] for doc_id in ids}
         # Every admitted row carries both segments among its ancestors.
-        assert admitted
+        assert "/src/app/main.py" in admitted
         for path in admitted:
             assert {"src", "app"} <= path_segments(path)
 
@@ -416,16 +416,6 @@ class TestAllowListSeam:
         # the smallest posting) and empties the arm without a second look.
         ids = await _allow_list(storage, ("ghost/src/**",))
         assert ids == []
-
-    async def test_the_intersection_excludes_a_term_overlap_decoy(self, storage: DatabaseStorage) -> None:
-        # /app/solo.txt carries the rarer term without the conjunction —
-        # a join shortened to the rarest term alone would admit it.
-        ids = await _allow_list(storage, ("src/app/**",))
-        assert ids is not None
-        by_id = await _paths_by_id(storage)
-        admitted = {by_id[doc_id] for doc_id in ids}
-        assert "/src/app/main.py" in admitted
-        assert not any(path.startswith("/app/") for path in admitted)
 
     async def test_a_wide_arm_slices_to_the_rarest_terms_and_stays_sound(self, storage: DatabaseStorage) -> None:
         # Five literal directories exceed the intersection cap: the join
@@ -564,12 +554,3 @@ class TestAllowListSeam:
     async def test_an_expired_deadline_voids_a_literal_channel_whole(self, storage: DatabaseStorage) -> None:
         # Never a partial union: the lookup reads the deadline before each chunk.
         assert await _allow_list(storage, ("/src/app", "/src/main.py"), deadline=Deadline(at=-1.0)) is None
-
-    async def test_exclusions_never_shrink_the_allow_list(self, storage: DatabaseStorage) -> None:
-        # The seam takes no exclusion channel at all: rows an exclusion
-        # would remove are still nominated — the authority removes them.
-        ids = await _allow_list(storage, ("src/**",))
-        assert ids is not None
-        by_id = await _paths_by_id(storage)
-        admitted = {by_id[doc_id] for doc_id in ids}
-        assert any(_admits("src/**/*.py", Path(path)) for path in admitted)

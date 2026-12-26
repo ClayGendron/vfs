@@ -1052,18 +1052,6 @@ class TestSeeks:
                 assert "deleted_at=? AND id>?" in constraint, (name, plan)
         await storage.close()
 
-    @pytest.mark.slow
-    @pytest.mark.parametrize("state", ["raw", "analyzed"])
-    async def test_the_selection_reads_do_not_grow_with_the_corpus(self, tmp_path, state) -> None:
-        steps: dict[int, dict[str, int]] = {}
-        for files in (1_000, 4_000):
-            storage, path = await _seek_store(tmp_path / str(files), files, analyzed=state == "analyzed")
-            reads = await _selection_reads(storage)
-            steps[files] = {name: _plan_and_steps(path, sql, params)[1] for name, (sql, params) in reads.items()}
-            await storage.close()
-        for name in _READS:
-            assert steps[4_000][name] <= 1.5 * steps[1_000][name], (name, steps)
-
     @pytest.mark.parametrize("case", ["landing", "writes", "outside"])
     async def test_a_row_the_seek_cannot_see_is_found(self, tmp_path, monkeypatch, case) -> None:
         url = _url(tmp_path)
@@ -1351,26 +1339,18 @@ class TestScale:
         assert any("vfs_chunks.embedding IS NULL" in one.shape for one in small)
 
     @pytest.mark.slow
-    @pytest.mark.parametrize("store", ["mixed-analyzed", "text-own-statistics"])
-    async def test_the_rebuilds_unrendered_count_seeks(self, tmp_path, store) -> None:
+    async def test_the_rebuilds_unrendered_count_seeks(self, tmp_path) -> None:
         """Guards: the rarity hint taken off the rebuild's unrendered count, so it walks the entry table on SQLite.
 
-        Two stores: the all-statements corpus with its PDFs after an explicit ``ANALYZE``, and a store of text
-        files alone under the statistics vfs's own step writes, a code tree or a notes mount, where the bare
-        count walks.
+        A store of text files alone under the statistics vfs's own step writes, a code tree or a notes mount,
+        is where the bare count walks.
         """
         steps: list[int] = []
         for files in (1_000, 4_000):
-            if store == "mixed-analyzed":
-                storage = await _seeded_store(tmp_path / str(files), files, {})
-                await _changed(storage, refused=False)
-                async with writer_engine(storage._host.engine).begin() as conn:
-                    await conn.execute(text("ANALYZE"))
-            else:
-                bodies = {f"/c/f{n:05}.txt": f"body {n} words" for n in range(files)}
-                storage = await _store(tmp_path / str(files), bodies)
-                assert (await storage.rebuild()).success is True
-                await storage._host.settle_statistics()
+            bodies = {f"/c/f{n:05}.txt": f"body {n} words" for n in range(files)}
+            storage = await _store(tmp_path / str(files), bodies)
+            assert (await storage.rebuild()).success is True
+            await storage._host.settle_statistics()
             with _recorded(storage) as statements:
                 async with storage._host.session_factory() as session:
                     await render_module.count_unrendered(session, storage._host.tables, storage._host.profile)

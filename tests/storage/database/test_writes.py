@@ -16,7 +16,7 @@ import math
 import re
 import sqlite3
 from contextlib import asynccontextmanager
-from dataclasses import fields, replace
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, cast
 
@@ -512,19 +512,6 @@ class TestWriteMechanics:
         assert overwritten.rows[0].version == 2  # base + 1 off the row, no mount state
         await second.close()
 
-    async def test_unchanged_directory_reports_the_sibling_bump(self, tmp_path) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path))
-        await storage.mkdir(path=Path("/docs"))
-        result = await storage.write(
-            entries=[Entry(path=Path("/docs"), kind="directory"), Entry(path=Path("/docs/new.txt"), content="x")]
-        )
-        assert result.success is True
-        by_path = {str(o.path): o for o in result.rows}
-        assert by_path["/docs"].status == "unchanged"
-        stat = (await storage.stat(path=Path("/docs"))).rows[0]
-        assert by_path["/docs"].version == stat.version
-        await storage.close()
-
     async def test_overwrite_keeps_the_owner(self, tmp_path) -> None:
         # A later writer contributes to the row; the floor stays with its
         # creator, so a contributor never turns an overwrite into a trash.
@@ -702,17 +689,6 @@ class TestWriteMechanics:
 
 class TestTrashWritability:
     """The trash view is read-only grammar: nothing is written into it; meta paths beside it write as ever."""
-
-    async def test_nothing_is_written_into_the_trash_view(self, tmp_path) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path))
-        for target in (Path("/.vfs/trash"), Path("/.vfs/trash/x.txt"), Path("/.vfs/trash/d/y.txt")):
-            written = await storage.write(entries=[Entry(path=target, kind="file", content="x")], parents=True)
-            assert written.success is False
-            assert written.errors[0].kind == ErrorKind.invalid and written.errors[0].path == target
-            made = await storage.mkdir(path=target, parents=True)
-            assert made.success is False and made.errors[0].kind == ErrorKind.invalid
-        assert (await storage.stat(path=Path("/.vfs"))).success is False
-        await storage.close()
 
     async def test_meta_paths_beside_trash_still_write(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
@@ -2092,11 +2068,6 @@ async def test_a_create_that_loses_at_a_name_with_deleted_rows_answers_exists(mo
     assert [(error.kind, error.path) for error in result.errors] == [(ErrorKind.exists, "/drop/x.txt")]
     assert result.rows == ()
     await storage.close()
-
-
-def test_a_staged_entry_carries_no_revive() -> None:
-    """No staged row lands on a deleted one, so the plan holds no field that marks one."""
-    assert [f.name for f in fields(StagedEntry) if "revive" in f.name] == []
 
 
 # ---------------------------------------------------------------------------

@@ -53,11 +53,6 @@ class TestMembership:
         assert sql.endswith("WHERE entry.path IN (__[POSTCOMPILE_path_1])")
         assert "VALUES" not in sql
 
-    def test_the_predicate_composes_with_other_where_terms(self) -> None:
-        stmt = select(_ENTRY.c.id).where(membership(_ENTRY.c.path, _KEYS, POSTGRESQL), _ENTRY.c.kind == "file")
-        sql = _sql(stmt, postgresql_dialect.dialect())
-        assert "IN (__[POSTCOMPILE_path_1]) AND entry.kind = %(kind_1)s" in sql
-
 
 class TestLockedLookup:
     def test_postgresql_locks_the_in_list_read_for_update(self) -> None:

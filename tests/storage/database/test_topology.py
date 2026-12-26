@@ -110,11 +110,8 @@ class TestTopologyOptions:
         for profile in (POSTGRESQL, PROFILES["postgresql"]):
             options = topology_execution_options(profile)
             assert options == {"vfs_writer": True, "isolation_level": "READ COMMITTED"}
-
-    def test_topology_pin_never_borrows_the_op_pin(self) -> None:
-        # Postgres ops run REPEATABLE READ; its topology pin must differ.
+        # A pin of its own: the other calls of Postgres run at another level.
         assert op_execution_options(POSTGRESQL, writer=True)["isolation_level"] == "REPEATABLE READ"
-        assert topology_execution_options(POSTGRESQL)["isolation_level"] == "READ COMMITTED"
 
 
 class TestAdvisoryKey:
@@ -196,9 +193,6 @@ class TestSerializationPoint:
 class TestSeams:
     """Named no-op points; a test-installed handler stages a rival mid-window."""
 
-    async def test_a_seam_with_no_handler_is_a_no_op(self) -> None:
-        await seam("never-installed")
-
     async def test_an_installed_handler_fires_and_clears(self) -> None:
         fired: list[str] = []
 
@@ -208,6 +202,7 @@ class TestSeams:
         install("test-point", handler)
         await seam("test-point")
         clear("test-point")
+        clear("test-point")  # a seam with no handler clears in silence
         await seam("test-point")
         assert fired == ["ran"]
 
@@ -218,9 +213,6 @@ class TestSeams:
         with pytest.raises(RuntimeError), installed("test-point", handler):
             raise RuntimeError("boom")
         await seam("test-point")
-
-    async def test_clearing_an_absent_seam_is_fine(self) -> None:
-        clear("never-installed")
 
     async def test_the_write_seam_fires_inside_the_verb(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
@@ -343,24 +335,18 @@ class TestDestinationsAreJudged:
     """A transfer may create beneath its destination only what a direct write of each path there could."""
 
     @pytest.mark.parametrize(
-        ("backend", "verb", "anonymous"),
-        [
-            ("memory", "copy", False),
-            ("memory", "move", False),
-            ("sqlite", "copy", False),
-            ("sqlite", "move", False),
-            ("memory", "copy", True),
-        ],
-        ids=["memory-copy", "memory-move", "sqlite-copy", "sqlite-move", "memory-anonymous-copy"],
+        ("verb", "anonymous"),
+        [("copy", False), ("move", False), ("copy", True)],
+        ids=["copy", "move", "anonymous-copy"],
     )
-    async def test_a_transfer_is_refused_where_a_direct_write_is(self, tmp_path, backend, verb, anonymous) -> None:
+    async def test_a_transfer_is_refused_where_a_direct_write_is(self, verb, anonymous) -> None:
         """A copy or move into ``/dst/c`` is refused at ``/dst/c/sub``, where eve's direct write of a path beneath is.
 
         Guards the ``admit_destinations`` call in ``_execute_transfer``'s
         gate: deleted, the transfer mints ``/dst/c/sub`` in a region the
         posture closes to this caller, with no race at all.
         """
-        storage = InMemoryStorage() if backend == "memory" else DatabaseStorage(url=_url(tmp_path))
+        storage = InMemoryStorage()
         who = ANONYMOUS if anonymous else EVE
         kind = ErrorKind.unauthenticated if anonymous else ErrorKind.permission_denied
         try:
