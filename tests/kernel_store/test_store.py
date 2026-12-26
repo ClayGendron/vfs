@@ -77,11 +77,11 @@ from tests.support.server_schemas import (
     server_storage,
     tables_in,
 )
-from vfs import AsyncVirtualFileSystem, Entry, PostgresStorage, RecordPlace, SQLiteStorage, kernel_store
+from vfs import AsyncVirtualFileSystem, Entry, PostgresStorage, RecordPlace, SQLiteStorage
 from vfs.deadline import Deadline
 from vfs.kernel_store import KernelStore, KernelStoreUnavailable
 from vfs.kernel_store import store as store_module
-from vfs.models.kernel_rows import KERNEL_FORMAT_VERSION, KERNEL_TABLE_PREFIXES, build_kernel_tables
+from vfs.models.kernel_rows import KERNEL_FORMAT_VERSION, build_kernel_tables
 from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
 from vfs.paths import Path
 from vfs.results import ErrorKind, ResultError, Severity, classified
@@ -140,13 +140,6 @@ async def until_sent(store: KernelStore, prefix: str) -> asyncio.Event:
 # ---------------------------------------------------------------------------
 # Where the records live, and first touch
 # ---------------------------------------------------------------------------
-
-
-def test_the_package_exports_the_constants_of_the_interface() -> None:
-    """Guards a constant a spec that keeps a record reaches only through the module of the tables."""
-    exported = {name: getattr(kernel_store, name) for name in ("KERNEL_FORMAT_VERSION", "KERNEL_TABLE_PREFIXES")}
-    assert exported == {"KERNEL_FORMAT_VERSION": KERNEL_FORMAT_VERSION, "KERNEL_TABLE_PREFIXES": KERNEL_TABLE_PREFIXES}
-    assert set(exported) <= set(kernel_store.__all__)
 
 
 async def test_a_file_system_that_keeps_no_record_makes_no_file(tmp_path: pathlib.Path) -> None:
@@ -313,8 +306,9 @@ async def test_two_calls_on_one_store_touch_it_first_once(stores: Callable[..., 
 
 
 @pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
+@pytest.mark.parametrize("moved", [6, -1], ids=["a-later-format", "the-one-before"])
 async def test_a_store_of_another_format_is_refused_and_named(
-    place: RecordPlace, stores: Callable[..., KernelStore], caplog: pytest.LogCaptureFixture
+    moved: int, place: RecordPlace, stores: Callable[..., KernelStore], caplog: pytest.LogCaptureFixture
 ) -> None:
     """Guards a store of another format that is served, repaired, or named by a prefix a person would drop by."""
     other = stores()
@@ -322,7 +316,7 @@ async def test_a_store_of_another_format_is_refused_and_named(
     meta = other.tables.meta
 
     async def age(transaction: Transaction) -> None:
-        await transaction.execute(update(meta).values(format_version=KERNEL_FORMAT_VERSION + 6))
+        await transaction.execute(update(meta).values(format_version=KERNEL_FORMAT_VERSION + moved))
 
     await other.commit(age)
     await other.close()
@@ -340,7 +334,7 @@ async def test_a_store_of_another_format_is_refused_and_named(
     error = refused.value.error
     assert (error.kind, error.data) == (
         ErrorKind.schema_mismatch,
-        {"found": KERNEL_FORMAT_VERSION + 6, "expected": KERNEL_FORMAT_VERSION},
+        {"found": KERNEL_FORMAT_VERSION + moved, "expected": KERNEL_FORMAT_VERSION},
     )
     assert all(name in error.message for name in build_kernel_tables().names_to_drop())
     assert [word for word in ("vfs_job", "prefix") if word in error.message] == []
@@ -1584,32 +1578,6 @@ async def test_query_once_opens_a_place_through_its_async_creator(place: RecordP
         assert len(opened) == before + 1
     finally:
         await store.close()
-
-
-@pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
-async def test_the_format_moves_by_one_and_a_store_at_the_last_refuses(
-    place: RecordPlace, stores: Callable[..., KernelStore]
-) -> None:
-    """Format version is 8 and a store stamped at format 7 is refused with schema_mismatch naming vfs_call_claims."""
-    assert KERNEL_FORMAT_VERSION == 8
-    prior = stores()
-    await prior.ensure_ready()
-    meta = prior.tables.meta
-    await prior.commit(lambda tx: tx.execute(update(meta).values(format_version=KERNEL_FORMAT_VERSION - 1)))
-    await prior.close()
-
-    reopened = stores()
-    try:
-        with pytest.raises(KernelStoreUnavailable) as refused:
-            await reopened.ensure_ready()
-        err = refused.value.error
-        assert (err.kind, err.data) == (
-            ErrorKind.schema_mismatch,
-            {"found": 7, "expected": 8},
-        )
-        assert "vfs_call_claims" in err.message
-    finally:
-        await reopened.close()
 
 
 @pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)

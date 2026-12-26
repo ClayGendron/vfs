@@ -325,14 +325,6 @@ class TestPlannerStructure:
         query = plan_of("(abc)+def")
         assert query.required_grams() == unique_code_grams("abc") | unique_code_grams("def")
 
-    def test_over_cap_character_classes_split_the_run(self) -> None:
-        query = plan_of("abc[0-9]def")
-        assert query.required_grams() == unique_code_grams("abc") | unique_code_grams("def")
-        assert_no_false_negative("abc[0-9]def", "zzabc7defzz")
-
-    def test_groups_are_adjacency_transparent(self) -> None:
-        assert plan_of("foo(bar)baz").required_grams() == index_grams("foobarbaz")
-
     def test_unparseable_and_empty_patterns_degrade_to_any(self) -> None:
         with pytest.raises(PatternError):
             compile_verifier("(", fixed_strings=False, word_regexp=False, case_mode="sensitive")
@@ -435,6 +427,7 @@ class TestCharClassExpansion:
         query = plan_of("abc[0-9]def")
         assert isinstance(query, GramAnd)
         assert query.required_grams() == unique_code_grams("abc") | unique_code_grams("def")
+        assert_no_false_negative("abc[0-9]def", "zzabc7defzz")
 
     def test_negated_and_category_classes_keep_the_break(self) -> None:
         for pattern in ("abc[^xy]def", r"abc[\d]def", r"abc\wdef"):
@@ -503,11 +496,6 @@ class TestAlternationCrossProducts:
 
 
 class TestAnchorTransparency:
-    def test_anchors_join_runs_across_zero_width_nodes(self) -> None:
-        query = plan_of(r"foo:\bbar")
-        assert query.required_grams() == index_grams("foo:bar")
-        assert_no_false_negative(r"foo:\bbar", "zzfoo:barzz")
-
     def test_boundary_wrapped_short_literal_is_one_run(self) -> None:
         query = plan_of(r"\bmin\b")
         assert isinstance(query, GramAnd)

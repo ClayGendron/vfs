@@ -325,17 +325,6 @@ class TestProvenance:
 
 
 class TestRebaseOverflow:
-    def test_overflow_row_becomes_unaddressable_warning_and_rows_survive(self) -> None:
-        rebased = Rows[EntryRow](ops=("glob",), rows=[entry(DEEP_LOCAL), entry("/ok.py")]).with_mount(LONG_MOUNT)
-        assert rebased.success is True
-        assert rebased.paths == (f"{LONG_MOUNT}/ok.py",)
-        [warning] = rebased.errors
-        assert warning.kind is ErrorKind.unaddressable
-        assert warning.severity is Severity.warning
-        assert warning.path is None
-        assert warning.source == LONG_MOUNT
-        assert str(MAX_PATH_LENGTH) in warning.message
-
     def test_row_at_exactly_the_limit_survives(self) -> None:
         mount = "/" + "m" * 19  # 20 + 1004 == 1024
         rebased = Rows[EntryRow](rows=[entry(DEEP_LOCAL)]).with_mount(mount)

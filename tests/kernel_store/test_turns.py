@@ -328,7 +328,8 @@ async def test_a_page_after_a_removed_turn_holds_the_turns_above_it(stores: Call
     assert (await turns_page(store, ref, after=page.next_after, limit=3)).rows == tuple(started[4:])
 
 
-@on_sqlite
+# No statement is sent, so where the store keeps its rows cannot matter.
+@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
 @pytest.mark.parametrize(
     ("argument", "value", "detail"),
     [

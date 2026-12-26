@@ -150,6 +150,9 @@ def test_the_call_tables_keep_all_columns_types_and_five_indexes() -> None:
         "ix_vfs_calls_actor": ["actor", "started_at"],
         "ix_vfs_calls_session": ["session_owner_id", "session_id", "turn_id"],
     }
+    [by_session] = [index for index in calls.indexes if index.name == "ix_vfs_calls_session"]
+    for dialect in (sqlite.dialect(), postgresql.dialect()):
+        assert "WHERE session_id IS NOT NULL" in str(CreateIndex(by_session).compile(dialect=dialect))
 
     assert [c.name for c in subjects.columns] == ["call_id", "principal_id", "started_at"]
     assert [c.name for c in subjects.primary_key.columns] == ["call_id", "principal_id"]
@@ -395,21 +398,3 @@ def test_the_family_holds_the_turn_table_its_key_its_constraint_and_its_partial_
     assert "session_key INTEGER NOT NULL" in on_sqlite and "number BIGINT NOT NULL" in on_postgres
     assert 'turn_id VARCHAR(255) COLLATE "C"' in on_postgres
     assert "SERIAL" not in on_postgres and "IDENTITY" not in on_postgres and "AUTOINCREMENT" not in on_sqlite
-
-
-def test_the_call_table_holds_the_two_columns_and_the_session_index() -> None:
-    """Guards a call's row that cannot name its session's owner or its turn's number, or an index on every call."""
-    calls = build_kernel_tables().calls
-
-    names = [c.name for c in calls.columns]
-    assert len(names) == 38
-    at = names.index("session_id")
-    assert names[at - 1 : at + 3] == ["session_owner_id", "session_id", "turn_id", "turn_number"]
-    owner, number = calls.c.session_owner_id, calls.c.turn_number
-    assert isinstance(owner.type, BytewiseString) and owner.type.length == MAX_PRINCIPAL_ID_LENGTH
-    assert isinstance(number.type, BigInteger)
-    assert owner.nullable is True and number.nullable is True
-    [index] = [index for index in calls.indexes if index.name == "ix_vfs_calls_session"]
-    assert [c.name for c in index.columns] == ["session_owner_id", "session_id", "turn_id"]
-    for dialect in (sqlite.dialect(), postgresql.dialect()):
-        assert "WHERE session_id IS NOT NULL" in str(CreateIndex(index).compile(dialect=dialect))

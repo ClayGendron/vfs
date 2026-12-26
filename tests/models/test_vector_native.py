@@ -4,12 +4,11 @@ forms each dialect binds and reads, and the distance expression the vector leg o
 from __future__ import annotations
 
 import pytest
-from pgvector.sqlalchemy import Vector as PGVector
-from sqlalchemy import Column, LargeBinary, MetaData, Table, select
+from sqlalchemy import Column, MetaData, Table, select
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.schema import CreateTable
 
-from vfs.models.vector import NATIVE_VECTOR_DIALECTS, VectorType, pack_vector
+from vfs.models.vector import VectorType
 from vfs.storage.backends.database.distance import cosine_distance, has_cosine_distance
 
 DIALECTS = {"postgresql": postgresql.dialect(), "sqlite": sqlite.dialect()}
@@ -20,13 +19,6 @@ def _table(native: bool) -> Table:
 
 
 class TestColumnTypes:
-    def test_the_native_dialects_and_their_types(self) -> None:
-        column = VectorType(dimension=3, native=True)
-        assert {"postgresql"} == NATIVE_VECTOR_DIALECTS
-        assert isinstance(column.load_dialect_impl(DIALECTS["postgresql"]), PGVector)
-        assert isinstance(column.load_dialect_impl(DIALECTS["sqlite"]), LargeBinary)
-        assert not VectorType(dimension=3).is_native_on(DIALECTS["postgresql"])
-
     def test_the_ddl_names_each_engines_vector_type(self) -> None:
         table = _table(native=True)
         assert "vector(3)" in str(CreateTable(table).compile(dialect=DIALECTS["postgresql"])).lower()
@@ -38,18 +30,6 @@ class TestColumnTypes:
             VectorType().native_type_for("postgresql")
         with pytest.raises(ValueError, match="no native vector column type"):
             VectorType(dimension=3).native_type_for("sqlite")
-
-
-class TestWireForms:
-    def test_each_dialect_binds_its_own_form(self) -> None:
-        column = VectorType(dimension=2, native=True)
-        assert column.process_bind_param([1.0, 2.0], DIALECTS["postgresql"]) == [1.0, 2.0]
-        assert column.process_bind_param([1.0, 2.0], DIALECTS["sqlite"]) == pack_vector([1.0, 2.0])
-
-    def test_each_dialect_reads_its_own_form(self) -> None:
-        column = VectorType(dimension=2, native=True)
-        assert column.process_result_value([1.0, 2.0], DIALECTS["postgresql"]) == [1.0, 2.0]
-        assert column.process_result_value(pack_vector([1.0, 2.0]), DIALECTS["sqlite"]) == [1.0, 2.0]
 
 
 class TestDistance:

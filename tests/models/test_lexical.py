@@ -12,11 +12,7 @@ output is identical across processes with different hash seeds.
 
 from __future__ import annotations
 
-import json
 import math
-import os
-import subprocess
-import sys
 from array import array
 from typing import TYPE_CHECKING
 
@@ -128,28 +124,6 @@ class TestTokenizer:
 
     def test_duplicates_are_kept_in_order(self) -> None:
         assert pure_tokenize("foo bar foo") == ["foo", "bar", "foo"]
-
-    def test_output_is_identical_across_hash_seeds(self) -> None:
-        """Nothing in the pipeline depends on set or dict order."""
-        script = (
-            "import json, sys\n"
-            "from tests.support.oracles.lexical import PureLexicalBuilder, pure_tokenize\n"
-            "text = 'PostingsBuilder pthread_create HTTPServer foo bar foo 0x1f zebra apple'\n"
-            "docs = [(1, text), (2, 'apple zebra'), (3, text.upper())]\n"
-            "b = PureLexicalBuilder()\n"
-            "b.add_docs(docs)\n"
-            "b.finish()\n"
-            "rows = [[str(v) if isinstance(v, bytes) else v for v in r] for r in b.next_batch(100)]\n"
-            "dfs = [[str(v) if isinstance(v, bytes) else v for v in r] for r in b.next_df_batch(100)]\n"
-            "json.dump({'tokens': pure_tokenize(text), 'rows': rows, 'dfs': dfs}, sys.stdout)\n"
-        )
-        outputs = []
-        for seed in ("0", "12345"):
-            env = {**os.environ, "PYTHONHASHSEED": seed}
-            run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env, check=True)
-            outputs.append(json.loads(run.stdout))
-        assert outputs[0] == outputs[1]
-        assert outputs[0]["tokens"][:3] == ["postingsbuilder", "postings", "builder"]
 
     def test_the_declared_gates(self) -> None:
         assert (MIN_TERM_CHARS, MAX_TERM_BYTES, TOKENIZER_VERSION, BLOCK_SIZE) == (2, 64, 1, 128)

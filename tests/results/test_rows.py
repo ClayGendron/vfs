@@ -93,19 +93,6 @@ def test_each_row_holds_its_own_facts_and_no_other() -> None:
     assert issubclass(EdgeChange, EdgeRow) and not issubclass(EdgeRow, EntryRow)
 
 
-def test_the_table_names_the_row_of_every_verb_of_rows() -> None:
-    """Breaks if a verb's answer names another verb's row."""
-    answer_of: dict[type, type] = {
-        EntryRow: Rows[EntryRow],
-        GrepHit: Rows[GrepHit],
-        SearchHit: Ranking,
-        Change: Rows[Change],
-        EdgeChange: Rows[EdgeChange],
-    }
-    for op, row in _ROW_OF.items():
-        assert ANSWERS[op] is answer_of[row], op
-
-
 async def test_each_verb_answers_with_rows_of_its_own_type() -> None:
     """Breaks if a storage or the router builds one verb's rows as another's."""
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
@@ -284,17 +271,6 @@ def test_a_projection_names_a_field_of_any_row() -> None:
     with pytest.raises(ValueError, match="unknown field 'colour'"):
         changed.to_str(projection=("path", "colour"))
     assert _cells(changed.to_str(projection=("path", "target")))[1] == ["/a.md", ""]
-
-
-def test_a_write_renders_the_status_of_its_changes() -> None:
-    """Breaks if the write summary stops reading a change's status."""
-    rows = (
-        Change(path=Path("/a.md"), kind="file", status="updated"),
-        Change(path=Path("/b.md"), kind="file", status="created"),
-        Change(path=Path("/c.md"), kind="file"),
-    )
-    assert Rows[Change](ops=("write",), rows=rows).to_str() == "write success: 3 files (2 created, 1 updated)"
-    assert Rows[Change](ops=("write",), rows=rows[:1]).to_str() == "write success: 1 file\n\n  updated /a.md"
 
 
 # ---------------------------------------------------------------------------

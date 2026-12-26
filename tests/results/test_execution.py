@@ -570,18 +570,19 @@ def test_a_first_line_longer_than_its_share_leaves_an_empty_head_and_every_row_r
     assert cut.marker == "[output truncated: 40008 characters removed, 2 rows remaining; nothing was saved]"
 
 
-@pytest.mark.parametrize("kind", list(ErrorKind))
-def test_a_cut_worked_out_with_each_not_saved_hint_holds_its_share(kind: ErrorKind) -> None:
+def test_a_cut_worked_out_with_each_not_saved_hint_holds_its_share() -> None:
     """Guards the reply's bound when a save fails: the not-saved hint is wider than a short folder's path."""
     one = Run(ops=("cli",), stdout=_numbered(20_000))
     two = Run(ops=("cli",), stdout=_numbered(20_000), stderr=_numbered(9_000, "oops"))
-    for run in (one, two):
+    path = Path("/tmp/a/b/output/x.stdout.txt")
+    for kind in ErrorKind:
         hints = {stream: stream_hint(stream, op="cli", refusal=kind) for stream in _PATHS}
-        refusal = classified(kind, Path("/tmp/a/b/output/x.stdout.txt"), detail="not saved", severity=Severity.warning)
-        reply = with_cut(run, reply_cut(run, budget=REPLY_CHARACTERS, hints=hints), saved=(), refusal=refusal)
-        assert len(reply.stdout) + len(reply.stderr) <= REPLY_CHARACTERS
-        assert reply.stdout.endswith(f"; stdout was not saved ({kind.value}): {_NARROW}]\n")
-        assert (reply.saved, reply.errors, reply.success) == ((), [refusal], True)
+        refusal = classified(kind, path, detail="not saved", severity=Severity.warning)
+        for run in (one, two):
+            reply = with_cut(run, reply_cut(run, budget=REPLY_CHARACTERS, hints=hints), saved=(), refusal=refusal)
+            assert len(reply.stdout) + len(reply.stderr) <= REPLY_CHARACTERS, kind
+            assert reply.stdout.endswith(f"; stdout was not saved ({kind.value}): {_NARROW}]\n"), kind
+            assert (reply.saved, reply.errors, reply.success) == ((), [refusal], True), kind
 
 
 def test_a_run_drawn_at_every_budget_is_never_longer_than_its_whole_text() -> None:

@@ -54,15 +54,15 @@ def test_every_kind_has_a_phrase_that_names_no_locus_and_no_language() -> None:
             assert "=True" not in words and "kwarg" not in words, kind
 
 
-@pytest.mark.parametrize("kind", list(ErrorKind))
-def test_a_message_never_carries_a_path_however_the_fact_is_rebased(kind: ErrorKind) -> None:
-    fact = classified(kind, Path("/inner/a.md"), target=Path("/inner/b.md"), detail=_detail_for(kind))
-    hop = fact.with_mount("/mine").with_mount("/outer")
-    for error in (fact, hop):
-        assert not _PATH_TOKEN.search(error.message), error.message
-        assert error.message.startswith(KIND_CONTRACTS[kind].phrase)
-    line = str(refused("read", hop))
-    assert line.startswith(f"ERROR /outer/mine/inner/a.md: {hop.message} (target /outer/mine/inner/b.md)")
+def test_a_message_never_carries_a_path_however_the_fact_is_rebased() -> None:
+    for kind in ErrorKind:
+        fact = classified(kind, Path("/inner/a.md"), target=Path("/inner/b.md"), detail=_detail_for(kind))
+        hop = fact.with_mount("/mine").with_mount("/outer")
+        for error in (fact, hop):
+            assert not _PATH_TOKEN.search(error.message), (kind, error.message)
+            assert error.message.startswith(KIND_CONTRACTS[kind].phrase), kind
+        line = str(refused("read", hop))
+        assert line.startswith(f"ERROR /outer/mine/inner/a.md: {hop.message} (target /outer/mine/inner/b.md)"), kind
 
 
 def test_the_message_is_the_phrase_then_the_detail() -> None:
