@@ -1,6 +1,6 @@
 # A pull request's tests finish in five minutes
 
-A draft, written on 2026-12-25. It is not reviewed. Stage 1 is built but for its decision 9, and its section stands near the end; stages 2 and 3 are not. It was checked against `dev` at `0b0dbfda`. It serves no roadmap story; it changes how the project is checked and not what vfs does. It rests on [study 01](studies/01-the-suite-is-an-hour-of-processor-work-run-by-two-workers-on-one-machine.md), whose figures it cites by section, and stage 3 rests on [study 02](studies/02-cheaper-tests-halve-the-postgres-legs-and-save-a-seventh-of-the-python-legs.md). Its times are predictions, since no workflow has been run.
+A draft, written on 2026-12-25. It is not reviewed. Stage 1 is built but for its decision 9, and its section stands near the end; stage 2 is not; of stage 3, decisions 20 and 22 are, and their section follows stage 1's. It was checked against `dev` at `0b0dbfda`. It serves no roadmap story; it changes how the project is checked and not what vfs does. It rests on [study 01](studies/01-the-suite-is-an-hour-of-processor-work-run-by-two-workers-on-one-machine.md), whose figures it cites by section, and stage 3 rests on [study 02](studies/02-cheaper-tests-halve-the-postgres-legs-and-save-a-seventh-of-the-python-legs.md). Its times are predictions, since no workflow has been run.
 
 ## The outcome wanted
 
@@ -303,6 +303,102 @@ The third run is of `40492304`, which changed a comment and two documents and no
 - Finding the library moved the start of the tests about 2.5 minutes earlier and the end of the run 1.5 minutes earlier: the slowest leg this time was `test (3.13)` at 1,783 s, which had taken 1,361 s and 1,087 s before.
 - Across three runs the slowest Python leg took more than 28 minutes, 28.7 minutes and 29.7 minutes. The wait of stage 1 is therefore about 31 minutes, and it is set by the slowest of five runners and not by the build.
 - `-n logical` has its three runs: of 13 `Tests` steps read, 13 were shorter than the 1,924 s that was the shortest median before. It is kept.
+
+## As built: the cheaper tests
+
+Decisions 20 and 22 of stage 3, built on 2026-12-26 ahead of stage 2, over `dev` at `0b0dbfda`. Decision 21 was measured and is not built. The shards of stage 2 and decision 23 wait. No test was removed, no assertion changed, and nothing under `src/` or `crates/`.
+
+### What each lever became
+
+- **a. The server's own address.** `scripts/postgres_url.sh <service> <driver>` prints the URL of the container's one IPv4 address, and `test-dialects.yml` hands it to the tests. With no container, or with no single address, it exits 1 and says so. There is no fallback to the published port. The port stays for a laptop: Docker Desktop on a Mac does not route to a container's address, so the `db_test` skill keeps it.
+- **b. Batches.** The worlds of `test_reply.py`, `test_host.py` and `test_programs.py` are written in one call each. The answer cases of `test_judgement_answers.py` run once for its two tests.
+- **c. The collector.** `tests/conftest.py` freezes what collection made and makes a full pass ten times rarer.
+- **d. Schemas.** A dropped name is free again once the whole test that dropped it has ended, and never when its drop failed. One psycopg connection a process keeps makes and drops the schemas.
+- **e. Recorded tables.** The first `create_all` of a `MetaData` is SQLAlchemy's own. Its text is kept on that `MetaData` with the shape it was made from, and a later one sends it in one trip.
+- **f. One store of compiled statements.** It is given by SQLAlchemy's documented `compiled_cache` option, with the dialect's facts in the place of the dialect in each key.
+- **Decision 22.** `test_a_mount_read_returns_while_the_store_writer_is_held` and `test_a_writer_that_never_landed_a_flush_is_not_seen` name a wait of 10 ms.
+
+### Departures
+
+- **No private attribute of the engine is set in lever f.** The trial replaced `Engine._compiled_cache`. The public option needs no guard for that name; the guards that remain are for the option being read at all, and for the form of the key.
+- **Lever e has no opt-out.** The trial's fixture for tests that read their engine's statements is not needed: an engine that anything but vfs listens to gets SQLAlchemy's own road. So do a half-made store, a schema of a test's own, and a role that does not own the schema.
+- **Lever e keeps its text by the family itself,** with every column, index, constraint and DDL event compared on each call, and not by a schema name replaced in the text.
+- **The cases of `test_judgement_answers.py` run in the test that first asks,** and not in a module's fixture, where the guards for plain transactions and unclosed storages would not watch them.
+- **The guard tests are `tests/test_replayed_tables.py`, `tests/test_shared_statements.py` and `tests/test_server_schemas.py`,** beside `tests/test_shared_builds.py`, and not under `tests/support/`.
+- **One test takes a fixture.** `test_ten_patterns_take_no_more_of_the_statement_cache_than_one` counts one engine's own cache, so its engine keeps one. Without the fixture it would compare nothing with nothing; with it, a change that keeps a statement for each pattern turns it red.
+- **Decision 21 is not built.** On `test_programs.py`, a copied file for each test took 116 and 124 s of processor time against 128 and 136 s for the batches, and 142 and 137 s of wall time against 145 and 150 s. That is under 1% of a Python leg, and it would move those tests from the storage in memory to one in a file.
+
+### What fails when a lever lets one test see another
+
+Each was seen red on a lever broken on purpose, and stays.
+
+| Lever | The lever broken | Red |
+|---|---|---|
+| c | nothing frozen; the pass not made rarer; no collection at all | the two tests in `test_suite_guards.py` |
+| c | 20 leaks planted in the tests that watch for one | each of those tests |
+| d | a name handed on undropped; a name free inside its own test; a name kept before its drop landed; a closed connection kept | all four in `test_server_schemas.py`, one of them reading the first test's row |
+| e | the shape not compared, or without its columns, its indexes and constraints, or its events; one text for one table name; a statement lost; a listened engine or a half-made store replayed | all 19 in `test_replayed_tables.py`, the seven changed shapes and the three families among them |
+| e | the owner of the schema not asked | `test_a_role_that_may_not_create_is_told_the_grant` |
+| f | a dialect told by its class; statements told by their text or a table's name; the option not read; the key not checked | 15 of the 16 in `test_shared_statements.py`, the test of two schemas and the test of one more column among them |
+
+`test_a_name_whose_drop_failed_is_never_given_again` was blind at first: it compared the names inside the block whose drop raises, and that error took the place of the assertion's. It compares them after the block now.
+
+The first form of lever f shared nothing on Postgres. asyncpg's dialect holds the time of the last table made, and both drivers' hold closures of memoized methods, so each engine's facts were its own. The slices showed it: no compile was saved. Both are left out now, and `test_two_storages_in_use_have_equal_facts` compares two storages after use on every leg. In two files on Postgres the compiles fell from 1,416 to 686.
+
+### What was measured here
+
+One boot, four cores shared with two other builds, so the load moved between 2 and 11 and a wall time alone says little. Each row is the mean of the last two rounds, in which every tree ran in turn. Processor time is the tests' own, without the server's.
+
+| Slice | Levers | Wall | Processor |
+|---|---|---|---|
+| Every ninth Postgres test, 194 passed | a, by the published port, one run | 244 s | 138 s |
+| | a | 189 s | 128 s |
+| | a to c | 160 s | 98 s |
+| | a to d | 139 s | 95 s |
+| | a to e | 145 s | 93 s |
+| | all | 140 s | 89 s |
+| Every ninth test of `tests/storage`, `tests/base`, `tests/kernel_store` and `test_sync.py` on SQLite, 905 passed, two workers | a and b | 197 s | 370 s |
+| | a to c | 181 s | 334 s |
+| | a to e | 167 s | 315 s |
+| | all | 164 s | 311 s |
+| The four files of lever b, 1,169 passed, two workers, one run | a | 374 s | 656 s |
+| | a and b | 171 s | 328 s |
+| The two tests of decision 22 | before and after | 43.8 s and 6.2 s | not read |
+
+The port was compared with the address in one run under a changing load, 244 against 175 s in the runs next to each other. The study's own figure for the address is the better one. Levers e and f save little on Postgres: 2 to 6 s of processor time in 95.
+
+The whole legs ran with every lever on Postgres 19, one process each, and were green.
+
+| Leg | Study, before | Study, with the trial's patches | Here, as built |
+|---|---|---|---|
+| Postgres, asyncpg | 1,739 passed, 1,403 s | 1,739 passed, 756 s | 1,746 passed, 937 s |
+| Postgres, psycopg | 1,154 passed, 11 skipped, 541 s | the same, 277 s | 1,158 passed, 11 skipped, 314 s |
+
+The seven and the four more are the new tests. The figures here are of a loaded machine and the study's of a quieter one.
+
+The SQLite tests of `tests/storage` and `tests/base` ran whole with every lever and two workers: 7,408 passed and 13 skipped in 936 s. They were not run whole before the levers here.
+
+### What CI's run must show
+
+The study's prediction for each step, over the third run of stage 1. The last column is what the whole legs here would give, scaled by the study's own runs before.
+
+| Job | Step | Before | Predicted by the study | By the runs here |
+|---|---|---|---|---|
+| `conformance (postgres 15)` to `(postgres 19)` | `Conformance suite` | about 1,000 s | about 540 s | about 670 s |
+| `conformance (postgres 19, psycopg)` | `Conformance suite` | 469 s | about 240 s | about 270 s |
+| `test`, the middle leg of five | `Tests` | 1,300 s | 1,065 to 1,160 s | not measured whole |
+| `test`, the slowest leg of five | `Tests` | 1,783 s | 1,460 to 1,590 s | not measured whole |
+| The push | creation to the last check | 31 min | 26 to 28 min | set by the slowest `test` leg |
+
+- The counts must be the counts of `dev` and the new tests: 1,746 on each asyncpg leg and 1,158 on psycopg, with 11 skipped.
+- `Take the server's own address` must print an address of the runner's Docker network on all six legs.
+- `test (3.14)` and `test (3.15)` must be green on the two collector tests. Only Python 3.13 ran here, and those versions collect in another way.
+- Postgres 15 to 18 were not run here.
+
+### Found on the way
+
+- [Many tools are added in one call that copies the catalogue once](../2026-12-26-many-tools-are-added-in-one-call-that-copies-the-catalogue-once/spec.md), a draft.
+- [A listing that settles roads keeps its compiled statement](../2026-12-26-a-listing-that-settles-roads-keeps-its-compiled-statement/spec.md), a draft. The study says that every `ls` on Postgres builds its statement anew. It is one listing alone, by a caller whose grant lies beneath the directory, and one `VALUES` list is why it is compiled each time.
 
 ## One line
 
