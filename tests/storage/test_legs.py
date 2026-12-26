@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 import pytest
@@ -82,6 +83,13 @@ class _Contract:
 
     async def test_races(self, storage) -> None:
         await storage.gather()
+
+    async def test_takes_calls_as_they_complete(self, storage) -> None:
+        for call in asyncio.as_completed([storage.read(), storage.read()]):
+            await call
+
+    async def test_waits_for_calls_together(self, storage) -> None:
+        await asyncio.wait([storage.read(), storage.read()])
 
     async def test_closes_through_a_helper(self, storage) -> None:
         await _closes(storage)

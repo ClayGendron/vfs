@@ -48,7 +48,19 @@ C = TypeVar("C", bound=type)
 
 # The names in a test's body, or in a helper's it reaches, that one connection may answer differently.
 ONE_CONNECTION_TELLS: Final = frozenset(
-    {"gather", "create_task", "ensure_future", "TaskGroup", "start_soon", "close", "closed", "seams", "installed"}
+    {
+        "gather",
+        "create_task",
+        "ensure_future",
+        "TaskGroup",
+        "start_soon",
+        "as_completed",
+        "wait",
+        "close",
+        "closed",
+        "seams",
+        "installed",
+    }
 )
 
 
