@@ -184,20 +184,9 @@ class _HoldsFirstCall(RecordingServer):
         return response
 
 
-# A call's answer turns on the status and the media type, so a call meets every pair of them with every body.
-# A read's and a walk's do not: each meets every body once, and the two shapes the transport treats apart.
-@pytest.mark.parametrize(
-    ("asked", "status", "media_type", "sent"),
-    [
-        *(
-            ("call", status, media_type, sent)
-            for status, media_type in (*SHAPES, (203, JSON), (203, SSE), (500, JSON))
-            for sent in UNDECODABLE
-        ),
-        *((asked, 200, JSON, sent) for asked in ("read", "walk") for sent in UNDECODABLE),
-        *((asked, *shape, "unknown") for asked in ("read", "walk") for shape in ((404, JSON), (200, SSE))),
-    ],
-)
+@pytest.mark.parametrize("sent", list(UNDECODABLE))
+@pytest.mark.parametrize(("status", "media_type"), [*SHAPES, (203, JSON), (203, SSE), (500, JSON)])
+@pytest.mark.parametrize("asked", ["call", "read", "walk"])
 async def test_a_reply_that_cannot_be_decoded_leaves_another_callers_call_in_flight(
     asked: str, status: int, media_type: str, sent: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

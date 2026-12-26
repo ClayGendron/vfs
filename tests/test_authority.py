@@ -509,8 +509,9 @@ def test_the_ignored_claims_give_the_very_authority_of_their_absence() -> None:
 
 
 _OVER_LONG = "x" * (MAX_PRINCIPAL_ID_LENGTH + 1)
-# One id of each class: nothing, no text, a NUL, a lone surrogate, too long. Every name meets one rule, asked below.
-_BAD_IDS: tuple[object, ...] = ("", 7, "a\x00b", "a\ud800b", _OVER_LONG)
+_BAD_IDS: tuple[object, ...] = (None, "", "   ", 7, ["member-7"], "a\x00b", "a\ud800b", _OVER_LONG, "system", "anon")
+_BAD_IDS += ("*", "group:", "group:private", "a\nb", "a\tb", "\u200b", "ali\u200bce", "alice ", " alice", "ali\u00a0ce")
+_BAD_IDS += ("a\u202eb", "a\u2028b")
 _BAD_KINDS: tuple[object, ...] = (None, "admin", "system", "anonymous", "User", 3)
 _BAD_SCOPES: tuple[object, ...] = (5, None, ["read"], "", " read", "read ", "read  run", 'a"b', "a\\b", "caf\u00e9")
 _BAD_SCOPES += ("a\tb", "a" * (MAX_TOKEN_BYTES + 1))
@@ -705,7 +706,6 @@ def _attest_service() -> Authority:
     return svc
 
 
-# Each member is judged as any principal is, so one of each class of unlawful name stands for the rest.
 @pytest.mark.parametrize(
     "bad_members",
     [
@@ -719,12 +719,23 @@ def _attest_service() -> Authority:
         ["alice", 1],
         [{"sub": "alice"}],
         ["system"],
+        ["anon"],
+        ["*"],
+        ["group:"],
         ["group:eng"],
         ["room-bridge"],
+        [""],
+        ["   "],
         ["a\x00b"],
         ["a\ud800b"],
+        ["a\nb"],
+        ["a\tb"],
+        ["\u200b"],
+        ["ali\u200bce"],
         ["alice "],
         [" alice"],
+        ["ali\u00a0ce"],
+        ["a\u202eb"],
         ["x" * (MAX_PRINCIPAL_ID_LENGTH + 1)],
     ],
 )

@@ -338,18 +338,24 @@ class TestDestinationsAreJudged:
     """A transfer may create beneath its destination only what a direct write of each path there could."""
 
     @pytest.mark.parametrize(
-        ("verb", "anonymous"),
-        [("copy", False), ("move", False), ("copy", True)],
-        ids=["copy", "move", "anonymous-copy"],
+        ("backend", "verb", "anonymous"),
+        [
+            ("memory", "copy", False),
+            ("memory", "move", False),
+            ("sqlite", "copy", False),
+            ("sqlite", "move", False),
+            ("memory", "copy", True),
+        ],
+        ids=["memory-copy", "memory-move", "sqlite-copy", "sqlite-move", "memory-anonymous-copy"],
     )
-    async def test_a_transfer_is_refused_where_a_direct_write_is(self, verb, anonymous) -> None:
+    async def test_a_transfer_is_refused_where_a_direct_write_is(self, tmp_path, backend, verb, anonymous) -> None:
         """A copy or move into ``/dst/c`` is refused at ``/dst/c/sub``, where eve's direct write of a path beneath is.
 
         Guards the ``admit_destinations`` call in ``_execute_transfer``'s
         gate: deleted, the transfer mints ``/dst/c/sub`` in a region the
         posture closes to this caller, with no race at all.
         """
-        storage = InMemoryStorage()
+        storage = InMemoryStorage() if backend == "memory" else DatabaseStorage(url=_url(tmp_path))
         who = ANONYMOUS if anonymous else EVE
         kind = ErrorKind.unauthenticated if anonymous else ErrorKind.permission_denied
         try:

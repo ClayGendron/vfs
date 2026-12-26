@@ -128,6 +128,7 @@ class TestTheEngineArguments:
         given = {"connect_args": {"factory": ClosingConnection}}
         assert merge_engine_arguments(SQLITE, given) == given
 
+    @pytest.mark.parametrize("url", IN_MEMORY)
     @pytest.mark.parametrize(
         ("given", "named"),
         [
@@ -137,11 +138,10 @@ class TestTheEngineArguments:
         ],
         ids=["no pool", "a queue pool", "a recycle"],
     )
-    def test_an_in_memory_url_is_refused_a_pool_that_opens_a_second_connection(self, given, named) -> None:
+    def test_an_in_memory_url_is_refused_a_pool_that_opens_a_second_connection(self, url, given, named) -> None:
         """Guards the refusal: a second connection to an in-memory database is a new one with no table in it."""
-        # The six spellings are read in one place, which the test of the pool they get asks for each.
         with pytest.raises(ValueError, match=named) as refused:
-            merge_engine_arguments(IN_MEMORY[0], given)
+            merge_engine_arguments(url, given)
         assert "because an in-memory database lives in its one connection" in str(refused.value)
 
     def test_an_in_memory_url_is_refused_a_pool_of_the_applications_making(self) -> None:
@@ -202,22 +202,22 @@ class TestTheEngineArguments:
         """Guards where the refusal stops: a database in a file is there for every connection that opens it."""
         assert merge_engine_arguments(SQLITE, given) == {**given, "connect_args": {"factory": ClosingConnection}}
 
-    # Refused before the URL is read: each spelling on one engine, and one spelling on the other.
     @pytest.mark.parametrize(
-        ("url", "given", "named"),
+        "url", [SQLITE, IN_MEMORY[0], POSTGRES, UNSUPPORTED], ids=["file", "memory", "postgres", "unsupported"]
+    )
+    @pytest.mark.parametrize(
+        ("given", "named"),
         [
-            (POSTGRES, {"isolation_level": "AUTOCOMMIT"}, r"engine_arguments\['isolation_level'\]"),
-            (SQLITE, {"isolation_level": "AUTOCOMMIT"}, r"engine_arguments\['isolation_level'\]"),
-            (POSTGRES, {"isolation_level": "autocommit"}, r"engine_arguments\['isolation_level'\]"),
+            ({"isolation_level": "AUTOCOMMIT"}, r"engine_arguments\['isolation_level'\]"),
+            ({"isolation_level": "autocommit"}, r"engine_arguments\['isolation_level'\]"),
             (
-                POSTGRES,
                 {"execution_options": {"isolation_level": "AutoCommit"}},
                 r"engine_arguments\['execution_options'\]\['isolation_level'\]",
             ),
         ],
-        ids=["on the engine", "on the engine of a file", "in lower case", "in its execution options"],
+        ids=["on the engine", "in lower case", "in its execution options"],
     )
-    def test_autocommit_is_refused_on_either_engine(self, url, given, named) -> None:
+    def test_autocommit_is_refused_on_every_dialect(self, url, given, named) -> None:
         """Guards the refusal: under autocommit each statement of a write commits alone, and a failed write is torn."""
         with pytest.raises(ValueError, match=named) as refused:
             merge_engine_arguments(url, given)

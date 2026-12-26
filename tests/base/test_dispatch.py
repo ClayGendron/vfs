@@ -1351,10 +1351,6 @@ KEYED_FORMS: list[tuple[str, int, Callable[..., Any]]] = [
 
 FACES = ("AsyncVirtualFileSystem", "AsyncSession", "VirtualFileSystem", "Session")
 
-# The router chooses the form, so it takes them all; another face hands a verb on, so it takes each verb's first form.
-_FIRST_FORMS = {form[0].split("-")[0]: form for form in reversed(KEYED_FORMS)}.values()
-KEYED_CASES = [(*form, FACES[0]) for form in KEYED_FORMS] + [(*f, face) for face in FACES[1:] for f in _FIRST_FORMS]
-
 
 def _on_two_replaying_mounts(face: str, call: Callable[..., Any], **kw: Any) -> list[RecorderStorage]:
     """Run *call* on *face* over replaying doubles at ``/`` and ``/b``, as ALICE, and return the two doubles.
@@ -1393,9 +1389,8 @@ def _on_two_replaying_mounts(face: str, call: Callable[..., Any], **kw: Any) -> 
     return [root, child]
 
 
-@pytest.mark.parametrize(
-    ("label", "mounts", "call", "face"), KEYED_CASES, ids=[f"{label}-{face}" for label, _, _, face in KEYED_CASES]
-)
+@pytest.mark.parametrize("face", FACES)
+@pytest.mark.parametrize(("label", "mounts", "call"), KEYED_FORMS, ids=[label for label, _, _ in KEYED_FORMS])
 def test_each_key_reaches_only_its_mutating_storage_call(
     label: str, mounts: int, call: Callable[..., Any], face: str
 ) -> None:

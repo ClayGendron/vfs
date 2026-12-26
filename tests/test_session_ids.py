@@ -130,8 +130,7 @@ def test_a_session_error_is_of_the_class_its_kind_maps_to_and_names_its_op() -> 
 # ---------------------------------------------------------------------------
 
 
-# One body holds the rule for both ids, so one lawful id and three refused ones show that a turn id reaches it.
-@pytest.mark.parametrize("case", ["plain", "256 ascii", "slash", "nul"])
+@pytest.mark.parametrize("case", [*LAWFUL, *UNLAWFUL])
 def test_a_turn_id_is_held_to_every_rule_of_a_session_id(case: str) -> None:
     """Mutant: give a turn id a rule of its own, and an id one check takes the other refuses."""
     if case in LAWFUL:

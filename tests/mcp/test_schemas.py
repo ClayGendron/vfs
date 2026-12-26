@@ -7,6 +7,7 @@ import importlib.util
 import json
 import re
 import sys
+from itertools import product
 from pathlib import Path as FilePath
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
@@ -69,6 +70,7 @@ if TYPE_CHECKING:
 REPO = FilePath(__file__).resolve().parents[2]
 MODERN = "2025-11-25"
 VALID_VID = "0123456789abcdef0123"
+OUTPUT_SCHEMA_OPS: list[Op | Literal["cli"]] = [*sorted(AGENT_OPS), "cli"]
 FORBIDDEN_SCHEMA_KEYWORDS = {"$defs", "$ref", "prefixItems", "oneOf", "anyOf", "allOf"}
 
 
@@ -172,27 +174,18 @@ def test_tool_description_refuses_developer_op() -> None:
 
 
 def test_tool_annotations_omitted_on_unannotated_revision() -> None:
-    assert tool_annotations("write", revision="2024-11-05") is None
+    for op in sorted(AGENT_OPS):
+        assert tool_annotations(op, revision="2024-11-05") is None, op
 
 
-# A revision decides only whether there are hints, so one verb is asked on each annotated revision and the rest on one.
-@pytest.mark.parametrize(
-    ("op", "rev"),
-    [
-        *((op, "2025-06-18") for op in sorted(AGENT_OPS)),
-        *(("search", rev) for rev in sorted(ANNOTATED_REVISIONS - {"2025-06-18"})),
-    ],
-)
-def test_tool_annotations_hints_match_op_kind(op: Op, rev: Revision) -> None:
-    ann = tool_annotations(op, revision=rev)
-    assert ann is not None
-    assert ann.idempotent_hint is None
-    if op in EXEC_OPS:
-        assert (ann.read_only_hint, ann.destructive_hint, ann.open_world_hint) == (False, True, True)
-    else:
-        assert ann.read_only_hint == (op in READ_OPS or op == "grants")
-        assert ann.destructive_hint == (op in DESTRUCTIVE_OPS)
-        assert ann.open_world_hint is False
+def test_tool_annotations_hints_match_op_kind() -> None:
+    for op, rev in product(sorted(AGENT_OPS), sorted(ANNOTATED_REVISIONS)):
+        ann = tool_annotations(op, revision=rev)
+        assert ann is not None, (op, rev)
+        hints = (ann.read_only_hint, ann.destructive_hint, ann.open_world_hint)
+        kind = (op in READ_OPS or op == "grants", op in DESTRUCTIVE_OPS, False)
+        assert hints == ((False, True, True) if op in EXEC_OPS else kind), (op, rev)
+        assert ann.idempotent_hint is None, (op, rev)
 
 
 def test_tool_annotations_refuses_unknown_revision() -> None:
@@ -207,17 +200,16 @@ def test_every_structured_revision_carries_annotations() -> None:
 
 
 def test_output_schema_returns_independent_object_on_structured_revisions() -> None:
-    """One verb stands for all: each is given a copy of one shared schema."""
-    out = output_schema("chmod", revision="2025-06-18")
-    assert out is not None and out["type"] == "object"
-    out["mutated"] = True
-    assert "mutated" not in (output_schema("chmod", revision="2025-06-18") or {})
+    for op, rev in product(OUTPUT_SCHEMA_OPS, sorted(STRUCTURED_REVISIONS)):
+        out = output_schema(op, revision=rev)
+        assert out is not None and out["type"] == "object", (op, rev)
+        out["mutated"] = True
+        assert "mutated" not in (output_schema(op, revision=rev) or {}), (op, rev)
 
 
-# The answer is given before the verb is read, so one verb and the line tool stand for the rest.
-@pytest.mark.parametrize("op", ["chmod", "cli"])
-def test_output_schema_omitted_on_text_only_revisions(op: Op | Literal["cli"]) -> None:
-    assert output_schema(op, revision="2024-11-05") is None
+def test_output_schema_omitted_on_text_only_revisions() -> None:
+    for op, rev in product(OUTPUT_SCHEMA_OPS, sorted(TEXT_ONLY_REVISIONS)):
+        assert output_schema(op, revision=rev) is None, (op, rev)
 
 
 def test_output_schema_refuses_unknown_revision() -> None:

@@ -58,7 +58,6 @@ if TYPE_CHECKING:
 
 SYSTEM = Authority.system()
 
-# Which cancellation comes back is settled above the connection, so a test of that alone asks one host.
 IN_A_FILE = pytest.mark.parametrize("host", ["in a file"], indirect=True)
 ON_EVERY_HOST = pytest.mark.parametrize("host", HOSTS, indirect=True)
 
@@ -572,7 +571,7 @@ class TestTheCallerWaitsForItsAttempt:
         assert (still_waiting_after_one, still_waiting_after_two) == (True, True)
         assert (await fs.read("/a.txt")).one().content == "old"
 
-    @IN_A_FILE
+    @ON_EVERY_HOST
     async def test_the_caller_is_raised_the_cancellation_it_was_cancelled_with(
         self, fs: AsyncVirtualFileSystem, round_trip: HeldRoundTrip
     ) -> None:
@@ -606,7 +605,7 @@ class TestACallerCancelledByATimeLimitAndByACancelScope:
     workers alike, where the run would otherwise hang.
     """
 
-    @IN_A_FILE
+    @ON_EVERY_HOST
     @pytest.mark.parametrize("where", ["plainly", "while an error is handled", "in a finally during an error"])
     @pytest.mark.parametrize("first", ["the time limit", "the scope"])
     async def test_the_scope_knows_its_cancellation_and_what_follows_it_runs(
@@ -637,7 +636,7 @@ class TestACallerCancelledByATimeLimitAndByACancelScope:
         assert (still_waiting, await handled) == (True, (True, "ran on after the scope"))
         assert (await fs.read("/a.txt")).one().content == "old"
 
-    @IN_A_FILE
+    @ON_EVERY_HOST
     async def test_a_cancellation_from_outside_ends_the_task_though_a_scope_inside_is_cancelled_in_the_same_wait(
         self, fs: AsyncVirtualFileSystem, round_trip: HeldRoundTrip
     ) -> None:
@@ -669,7 +668,7 @@ class TestACallerCancelledByATimeLimitAndByACancelScope:
         assert (still_waiting, ran_on, scopes[0].cancelled_caught) == (True, [], False)
         assert (await fs.read("/a.txt")).one().content == "old"
 
-    @IN_A_FILE
+    @ON_EVERY_HOST
     async def test_a_time_limit_around_a_scope_raises_its_timeout_though_the_scope_is_cancelled_in_the_same_wait(
         self, fs: AsyncVirtualFileSystem, round_trip: HeldRoundTrip
     ) -> None:
