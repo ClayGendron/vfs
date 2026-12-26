@@ -2027,8 +2027,12 @@ async def test_refused_beneath_paginates_colliding_paths_losslessly(monkeypatch:
 # ---------------------------------------------------------------------------
 
 
-async def test_a_lookup_by_subject_reads_the_index(tmp_path: pathlib.Path) -> None:
-    """SQLite query plan for a subject lookup names ix_vfs_rights_history_subjects_principal."""
+async def test_a_lookup_by_subject_reads_the_index(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SQLite query plan for a subject lookup names ix_vfs_rights_history_subjects_principal.
+
+    The plan is asked for with no statistics: with them, a scan of the one row there is costs least.
+    """
+    monkeypatch.setattr(EngineHost, "statistics_enabled", property(lambda _host: False))
     storage = DatabaseStorage(url=_url(tmp_path))
     try:
         assert (await storage.grant(path=Path("/eng"), principal="bob", level="read", authority=_ANN)).success is True
@@ -2300,6 +2304,8 @@ async def test_removing_a_nested_group_rewrites_only_the_pairs_its_edge_can_supp
     edges += [("group:left", "group:top"), ("group:right", "group:top")]
     for member, group in edges:
         assert (await storage.add_member(group=group, member=member, authority=SYSTEM)).success is True
+    # The store has one connection: a statistics pass still open on it refuses this one its transaction.
+    await storage._host.settle_statistics()
     engine = storage._host.engine
     async with engine.begin() as connection:
         await connection.exec_driver_sql("CREATE TABLE closure_writes (what TEXT)")
