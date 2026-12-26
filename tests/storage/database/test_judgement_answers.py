@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path as FilePath
 from typing import TYPE_CHECKING, Any
 
+import pytest
 from sqlalchemy import update
 
 from tests.support.statements import recorded
@@ -253,19 +254,36 @@ def _cases() -> list[
     return cases
 
 
-async def test_each_verbs_answers_are_unchanged() -> None:
+@pytest.fixture(scope="module")
+def runs() -> dict[str, tuple[dict[str, Any], list[str]]]:
+    """What :func:`_runs_of_the_cases` keeps between the two tests that read it."""
+    return {}
+
+
+async def _runs_of_the_cases(
+    runs: dict[str, tuple[dict[str, Any], list[str]]],
+) -> dict[str, tuple[dict[str, Any], list[str]]]:
+    """Each case's answer and its statements' verbs, run by whichever test of a process asks first.
+
+    Run in a test's own call and not in the fixture, so the suite's guards watch the cases as they watch any test.
+    """
+    for name, setup, call in _cases():
+        if name not in runs:
+            runs[name] = await _run_case(setup, call)
+    return runs
+
+
+async def test_each_verbs_answers_are_unchanged(runs: dict[str, tuple[dict[str, Any], list[str]]]) -> None:
     """Every mutating verb answers identically to the recorded pre-refactor fixture."""
     expected = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    for name, setup, call in _cases():
-        answer, _ = await _run_case(setup, call)
+    for name, (answer, _) in (await _runs_of_the_cases(runs)).items():
         assert answer == expected[name]["answer"], name
 
 
-async def test_each_verbs_statements_are_unchanged() -> None:
+async def test_each_verbs_statements_are_unchanged(runs: dict[str, tuple[dict[str, Any], list[str]]]) -> None:
     """Every mutating verb issues the exact recorded statement sequence."""
     expected = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    for name, setup, call in _cases():
-        _, verbs = await _run_case(setup, call)
+    for name, (_, verbs) in (await _runs_of_the_cases(runs)).items():
         recorded_verbs = expected[name]["statements"]
         assert verbs == recorded_verbs, (name, verbs, recorded_verbs)
 

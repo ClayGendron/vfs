@@ -10,7 +10,7 @@ import pytest
 
 from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority, Principal
-from vfs.models import GrepHit
+from vfs.models import Entry, GrepHit
 from vfs.offload import wall_truncation
 from vfs.results import ErrorKind, Outcome, Rows, Run, classified, refused
 from vfs.results.kinds import Severity
@@ -1120,12 +1120,8 @@ async def test_a_step_with_a_list_is_one_call_of_its_verb(
 ) -> None:
     fs = await _steps()
     count = 2000
-    for at in range(count):
-        ok(
-            await fs.write(
-                path=f"/many/f{at}", content="refund\n" if at % 2 else "none\n", parents=True, authority=SYSTEM
-            )
-        )
+    files = [Entry(path=f"/many/f{at}", content="refund\n" if at % 2 else "none\n") for at in range(count)]
+    ok(await fs.write(files, parents=True, authority=SYSTEM))
     ok(await fs.write(path="/many/list", content="".join(f"/many/f{at}\n" for at in range(count)), authority=SYSTEM))
     calls = _spy(monkeypatch, fs, (*FINDING, "stat", "read"))
     out, err, status = await _ran(fs, line)

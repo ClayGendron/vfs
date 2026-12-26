@@ -22,7 +22,7 @@ from tests.support.base_doubles import RunnerStorage
 from vfs import AsyncVirtualFileSystem, Decision, Line, ReadStep, Step, VirtualFileSystem, policy
 from vfs.authority import Authority, Principal
 from vfs.deadline import Deadline
-from vfs.models.entry import EntryRow
+from vfs.models.entry import Entry, EntryRow
 from vfs.native import extension
 from vfs.paths import Path as VfsPath
 from vfs.results import ErrorKind, Run
@@ -99,12 +99,13 @@ async def _seeded(seed: bool) -> AsyncVirtualFileSystem:
     ok(await fs.mkdir("/tmp", authority=SYSTEM))
     if seed:
         world = SHELL / "world"
-        for path in sorted(world.rglob("*")):
-            target = "/work/" + path.relative_to(world).as_posix()
-            if path.is_dir():
-                ok(await fs.mkdir(target, parents=True, authority=SYSTEM))
-            else:
-                ok(await fs.write(path=target, **_as_written(path.read_bytes()), parents=True, authority=SYSTEM))
+        # Git keeps no empty directory, so the files' parents are every directory of the world.
+        files = [
+            Entry(path="/work/" + path.relative_to(world).as_posix(), **_as_written(path.read_bytes()))
+            for path in sorted(world.rglob("*"))
+            if path.is_file()
+        ]
+        ok(await fs.write(files, parents=True, authority=SYSTEM))
     ok(await fs.grant("/", "agent", "read_write", authority=SYSTEM))
     return fs
 

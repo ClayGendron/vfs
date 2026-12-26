@@ -48,6 +48,7 @@ from vfs.models import (
     Change,
     EdgeChange,
     EdgeRow,
+    Entry,
     EntryRow,
     GrepHit,
     GrepLine,
@@ -959,9 +960,10 @@ _PAGING_BUDGETS = MappingProxyType(
 @pytest.fixture
 async def history_fs() -> AsyncIterator[AsyncVirtualFileSystem]:
     fs = AsyncVirtualFileSystem()
-    for path, total in _PAGING_HISTORIES.items():
-        for n in range(1, total + 1):
-            assert (await fs.write(path=path, content=f"{n}\n")).success
+    for n in range(1, max(_PAGING_HISTORIES.values()) + 1):
+        # Each round writes version n of every file that has one.
+        due = [Entry(path=path, content=f"{n}\n") for path, total in _PAGING_HISTORIES.items() if n <= total]
+        assert (await fs.write(due)).success
     try:
         yield fs
     finally:
