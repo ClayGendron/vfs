@@ -6,9 +6,10 @@ import asyncio
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import update
 
 from tests.support.base_doubles import RecorderStorage
+from tests.support.database_helpers import begin_as_writer
 from tests.support.integrity_contract import plant_hash
 from vfs import AsyncVirtualFileSystem, Entry, InMemoryStorage, Path
 from vfs import pairs as pairs_mod
@@ -103,6 +104,7 @@ class _SpyStorage(InMemoryStorage):
                     "if_absent": kwargs.get("if_absent"),
                     "if_vids": kwargs.get("if_vids"),
                     "executables": [e.executable for e in entries],
+                    "external_ids": [e.external_id for e in entries],
                 },
             )
         )
@@ -115,11 +117,16 @@ class _SpyStorage(InMemoryStorage):
 
 
 async def test_cross_mount_copy_text_and_bytes_with_single_info_record() -> None:
-    fs, _src, _dst = await _two_mounts()
+    dst = _SpyStorage()
+    fs, src, _ = await _two_mounts(dst_storage=dst)
     png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
-    assert (
-        await fs.write(entries=[Entry(path="/src/a.txt", content="hello", external_id="ext-1")], authority=SYSTEM)
-    ).success
+    assert (await fs.write(path="/src/a.txt", content="hello", authority=SYSTEM)).success
+    # A write stores no external_id, so the source's is set in its row.
+    entry = src._host.tables.entry
+    async with src._host.session_factory() as session, session.begin():
+        await begin_as_writer(session)
+        named = await session.execute(update(entry).where(entry.c.path == "/a.txt").values(external_id="ext-1"))
+    assert named.rowcount == 1
     assert (await fs.write(path="/src/b.bin", data=png, authority=SYSTEM)).success
     assert (await fs.mkedge(source="/src/a.txt", target="/src/b.bin", edge_type="refs", authority=SYSTEM)).success
 
@@ -142,12 +149,8 @@ async def test_cross_mount_copy_text_and_bytes_with_single_info_record() -> None
     # Text and bytes round-trip accurately; bytes starts pending; external_id & edges stay behind.
     read_txt = await fs.read("/dst/a.txt", columns=frozenset({"content"}), authority=ALICE)
     assert read_txt.rows[0].content == "hello"
-    # The store has one connection: a statistics pass still open on it refuses this one its transaction.
-    await _dst._host.settle_statistics()
-    async with _dst._host.engine.connect() as conn:
-        entry = _dst._host.tables.entry
-        ext_id = (await conn.execute(select(entry.c.external_id).where(entry.c.path == "/a.txt"))).scalar_one()
-    assert ext_id is None
+    # Held on what the destination is asked to write, since a write drops an external_id it is given.
+    assert [kwargs["external_ids"] for op, kwargs in dst.log if op == "write"] == [[None, None]]
     read_bin = await fs.read("/dst/b.bin", columns=frozenset({"data", "render_status", "source"}), authority=ALICE)
     assert read_bin.rows[0].data == png
     assert read_bin.rows[0].source == "bytes"
