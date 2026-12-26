@@ -358,3 +358,86 @@ Of the 25, 16 are of the walk, and some of those leave its answers as they were:
 - **H6: fixed.** Both oracle tests ask SQLite again in both layouts, with their assertions and docstrings as they were. The first fault fails `[sqlite-siblings]` of the view's test alone, and the second `[sqlite-siblings]` of the listing's test alone.
 - **The loops that stopped at the first failure: fixed.** Each of the four asks every case, collects what failed and prints one line for each. A fault in two verbs was planted for each, and each message names both.
 - **`03q-psycopg`: not reached, and accepted as the residual risk.** The spec says so, and what a fault there would have to be.
+
+## Third re-read, 2026-12-26
+
+Lands. H5, H6 and the loops are fixed, and `03q-psycopg`, the one row not reached before, was reached: 96 faults in what psycopg decides, and none passes only after the change.
+
+Read as a fresh diff: `git diff 3cfcf9141..ac3e7c5ec`. It touches three test files, the spec and this file. `src/` is that of the base.
+
+### The faults of the second re-read
+
+Each was planted again at `ac3e7c5ec`. EXECUTED.
+
+| Fault | What fails |
+|---|---|
+| H5, the low point that does not travel up | `test_two_hundred_random_digraphs_agree_with_the_oracles[116]` alone, of 231 |
+| H6, the lower bound of an open range | `test_a_view_that_reads_grants_admits_what_the_pointwise_oracle_admits[sqlite-siblings]` alone, of 18 |
+| H6, the lower bound of the road's read | `test_a_listing_names_the_children_and_the_roads_the_pointwise_oracle_names[sqlite-siblings]` alone, of 18 |
+| The `grep` and `cli` schemas shared, on two revisions | one test, whose message names `('grep', '2025-11-25')` and `('cli', '2025-06-18')` |
+| The hints of `ls` and `write` turned on one revision | one test, whose message names both |
+
+### `03q-psycopg`: where vfs differs by driver
+
+There is one `DialectProfile` for Postgres, and no field of it differs by driver. No isolation option, no connection option, no cast and no type adapter in `src/vfs` names psycopg. SQLAlchemy writes a cast for most bound types on both drivers. READ. The places that do differ, with the psycopg test that stays and fails when the place is wrong:
+
+| Place | What differs on psycopg | The test that stays |
+|---|---|---|
+| `url.py:103`, `:113` | the driver is accepted; its missing module is named | `test_kernel_from_url_and_rebuild_on_postgres[psycopg]`; `tests/test_url.py` without a server |
+| `bulk.py:96` | Core's executemany in place of `COPY` | `test_a_call_inside_the_lifetime_is_kept[postgres_psycopg]`, among others |
+| `bulk.py:129`, `:169` | the rows Core is handed, as mappings and as tuples | the same; `test_a_literal_glob_beneath_a_directory_finds_its_row` |
+| `bulk.py:230`, `:256` | bytes and the statement cache of the two other modes | none needed: psycopg never takes those modes |
+| `dialects.py:978` | the name the driver gives the SQLSTATE | `test_first_writes_at_once_leave_one_home_and_one_posture` (40001); `test_a_second_send_waits_its_bound_then_answers_conflict[psycopg]` (55P03) |
+| `dialects.py:874` | whether an error is a lost connection | none, before or after |
+| `core.py:177` | no cleanup of an abandoned connection, since the dialect has no `terminate` | none, before or after |
+| `replays.py:447`, `store.py:492` | the row count is -1 once the cursor is closed | `test_upsert_rows_counts_six_and_ten_thousand_rows_on_every_driver[postgres_psycopg]` for the store |
+| 33 lines of `src/vfs` that a psycopg test makes read a row count | the driver's count | below |
+| `versions.py:1111` | one executemany and its total, in place of a statement a row | none, before or after: no test reaches it on psycopg at either commit |
+
+`writes.py:944`, `writes.py:1278` and `serialized.py:229` also ask whether the driver counts an executemany, and both drivers leave before that by `RETURNING`. READ.
+
+### `03q-psycopg`: what was run
+
+One Postgres 19 server ran in Docker. The whole psycopg leg of the base, 1,165 tests, ran once with a recorder: 1,154 passed and 11 skipped. The recorder kept, for each test, each row count read and where, each error code, each bound type with its cast, and each statement. 864 of those tests are asked at `ac3e7c5ec` under the same name, and it asks three more under new names. EXECUTED.
+
+- **Row counts.** Every line that a removed test makes read a row count is also reached by a test that stays. One value is not: a count above one at `rights.py:2017`, where the code asks only whether the count is above zero.
+- **Error codes.** Every code that psycopg raised (40001, 55P03, 23505, 23502, and an error with none) was raised in a test that stays, and in no removed test.
+- **Bound values.** Every pair of a cast and a Python type that a removed test binds is bound by at least 12 tests that stay, lists of paths, bytes and the missing value included.
+- **Statements.** 78 of 1,455 kinds are sent by removed tests alone. They are other `WHERE` clauses over the same columns, with the same kinds of bind, and the asyncpg leg sends them all. This replaces the estimate of 63 made on SQLite.
+
+96 faults were planted, each at one place and seen by the psycopg tests alone. A fault first met the tests that stay and reach its place, and then, if it passed, the removed tests that reach it, run at the base. EXECUTED.
+
+| Outcome | Faults |
+|---|---|
+| caught by a psycopg test that stays | 76 |
+| missed by the tests that stay and by the removed ones | 20 |
+| missed only after the change | 0 |
+
+The faults: at each of the 33 lines a row count of -1; at the lines in the storage also a count of zero, and a one where the count was zero; where the count was above one, a one; each error code lost; the name of the SQLSTATE lost; 40001 no longer retried; psycopg refused by the URL; `COPY` taken on psycopg; the last row of a bulk insert lost, by each road and by table; a list one short, a byte string one short, a time without its microseconds, a true bound as false, and a float cut to a whole number.
+
+The 20 that no test catches at either commit are not this change's:
+
+- **Nine are a count of -1 or a count turned to one that the code takes on purpose** (`0 <= rowcount`, `rowcount == 0`), at `acceptance.py:429`, `backend.py:1904` and `:1931`, `replays.py:433` (two), `retention.py:201`, `serialized.py:165`, `trash.py:1679` and `labels.py:630`. At each of these lines a count of zero in place of the true one is caught.
+- **Four are the answer of `rights.py:2017`**, whether a removal cleared a pair. No psycopg test, kept or removed, notices it.
+- **Three are rows lost** from the frequencies and the postings of the word index and from the groups' closure.
+- **Four are errors:** the codes 23505 and 23502 lost, a lost connection not recognised, and the cleanup of an abandoned connection fitted to a driver that has none.
+
+### Finding
+
+- **L6. Low: the spec still says that `03q-psycopg` was not reached.** `agents/2026-12-25-which-tests-earn-their-place/spec.md`, in rule 4, in As built and in the table of the 21 rows. Fix: say that it was cleared by faults, 76 of 96 caught and none missed only after the change, and leave out the open risk.
+
+### Residual risk
+
+No thinned row is left unreached. What remains is of two kinds, and both are small.
+
+- psycopg could mishandle one of the 78 kinds of statement that only the asyncpg leg sends now, while it handles the same binds in every other statement. Nothing in vfs treats those statements apart.
+- What no psycopg test held before is still not held: the 20 faults above, `versions.py:1111`, and the codes for a missing schema, a missing right and a value too large, which no psycopg test raises.
+
+### Checks
+
+- Every check run of pull request #154 at `ac3e7c5ec` ended in success, but for `extension-kept`, which is skipped: `test` on 3.11 to 3.15, `conformance` on Postgres 15 to 19 and on psycopg, `lint`, `quick`, `shell`, the engines and the extension builds. No known race fired. EXECUTED by reading the check runs.
+- Not run here: the whole suite, and the asyncpg leg.
+
+### Disposition of the third re-read
+
+- **L6: fixed.** The spec's rule 4, its As built and its table of the thinned rows that stay now say that `03q-psycopg` was cleared by faults on a server, with the counts and the two kinds of risk that remain.
