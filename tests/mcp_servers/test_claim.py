@@ -219,6 +219,8 @@ async def test_the_claim_is_committed_before_the_request_is_handed_on(
         _patch_server(monkeypatch, lambda _t: _echo_server(on_call))
         await fs.add_mcp("srv", "https://srv.example/mcp")
         await fs.grant("/mcp/srv/tools", "ann", "contribute", authority=SYSTEM)
+        # The call log writes the grant's record behind the call: its flush is a writer of the same store.
+        await fs._kernel_store.drain()
 
         run = await fs.exec("/mcp/srv/tools/act", ["--x", "hello"], authority=ANN)
         assert (run.success, run.exit_code) == (True, 0)
