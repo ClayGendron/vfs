@@ -178,6 +178,8 @@ async def test_the_start_is_no_part_of_the_call_that_makes_it() -> None:
     session = await fs.session("thread-7", principal="ann")
     assert (await session.ls("/")).success
     versions = storage._host.tables.versions
+    # The store has one connection: a statistics pass still open on it refuses this one its transaction.
+    await storage._host.settle_statistics()
     async with storage._host.engine.connect() as conn:
         written_by = set((await conn.execute(select(versions.c.call_id))).scalars())
     # The versions of /bin are the file system's own: no call of the log is theirs.

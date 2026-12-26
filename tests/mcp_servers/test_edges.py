@@ -65,6 +65,8 @@ async def _closed() -> tuple[AsyncVirtualFileSystem, InMemoryStorage, FakeOwner]
 async def _anchors(storage: InMemoryStorage) -> list[str]:
     """Every stored file beneath ``/.vfs/mcp``, read straight from the table."""
     entry = storage._host.tables.entry
+    # The store has one connection: a statistics pass still open on it refuses this one its transaction.
+    await storage._host.settle_statistics()
     async with storage._host.engine.connect() as conn:
         found = await conn.execute(select(entry.c.path).where(entry.c.path.like("/.vfs/mcp/%"), entry.c.kind == "file"))
         return [str(row.path) for row in found]

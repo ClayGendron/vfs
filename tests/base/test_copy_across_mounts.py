@@ -142,6 +142,8 @@ async def test_cross_mount_copy_text_and_bytes_with_single_info_record() -> None
     # Text and bytes round-trip accurately; bytes starts pending; external_id & edges stay behind.
     read_txt = await fs.read("/dst/a.txt", columns=frozenset({"content"}), authority=ALICE)
     assert read_txt.rows[0].content == "hello"
+    # The store has one connection: a statistics pass still open on it refuses this one its transaction.
+    await _dst._host.settle_statistics()
     async with _dst._host.engine.connect() as conn:
         entry = _dst._host.tables.entry
         ext_id = (await conn.execute(select(entry.c.external_id).where(entry.c.path == "/a.txt"))).scalar_one()
