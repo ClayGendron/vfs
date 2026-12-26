@@ -1,6 +1,6 @@
 # The suite asks each question once
 
-Built on 2026-12-26 on a branch off `dev` at `97974fc5`. It serves no roadmap story. It rests on [the verification study](studies/01-the-verdicts-that-hold-save-a-sixth-of-the-python-step-and-little-on-postgres.md), which tried the verdicts of eight readings by running them, and on [the account of how the tests were judged](reviews/2026-12-25-00-how-the-tests-were-judged.md).
+Built on 2026-12-26 on top of `97974fc5`, the commit that holds the study. It serves no roadmap story. It rests on [the verification study](studies/01-the-verdicts-that-hold-save-a-sixth-of-the-python-step-and-little-on-postgres.md), which tried the verdicts of eight readings by running them, and on [the account of how the tests were judged](reviews/2026-12-25-00-how-the-tests-were-judged.md).
 
 ## The outcome wanted
 
