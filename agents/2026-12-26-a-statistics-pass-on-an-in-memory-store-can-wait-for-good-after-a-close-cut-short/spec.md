@@ -1,35 +1,57 @@
-# A statistics pass left by a close cut short ends on an in-memory store
+# A statistics pass on an in-memory store can wait for good after a close cut short
 
-Drafted on 2026-12-26 from a failure of `test (3.12)` on pull request 155. It serves no roadmap story. Nothing here is built; the test that failed was made deterministic in the same change that adds this draft, and the product is as it was.
+A draft, written on 2026-12-26 from a failure of `test (3.12)` on pull request 155, and rewritten the same day once [the re-read of the cheaper tests](../2026-12-25-a-pull-requests-tests-finish-in-five-minutes/reviews/2026-12-26-code-review-of-the-cheaper-tests.md) had reached the fault through public verbs. It is not reviewed, it serves no roadmap story, and nothing here is built. The fault is the product's and is older than the pull request.
 
 ## The outcome wanted
 
-A close that its caller cut short leaves nothing running for good. A statistics pass that the close found waiting ends on its own on every kind of store, closes its own connection, and a test holds that on both hosts.
+A close that its caller cut short leaves nothing running for good. On every kind of store a statistics pass that such a close found waiting ends, a later close returns, and a test holds both.
 
-## What was found
+## Terms
 
-Each fact is marked EXECUTED where it was run on 2026-12-26 at `c8ef8bd51`, SQLite 3.55, Python 3.13, and READ where it was read.
+- **Statistics pass**: the background task that gathers SQLite's planner statistics after a write that made them due.
+- **Gate**: the storage's count of the sessions in hand. A close shuts it, and leaves the dispose of the engine to the last session in hand when the close is cut short.
+- **Turn**: an in-memory store has one connection, so its sessions take it one after another.
 
-- **The failure.** EXECUTED in CI: `tests/storage/database/test_closing.py::TestACloseBesideACall::test_a_close_cut_short_leaves_the_dispose_to_the_last_session[in a file]` failed with `assert (1, ['vfs.sqlite-shm', 'vfs.sqlite-wal']) == (0, [])`. An earlier study recorded the same test failing once in 800 runs on the unchanged tree.
-- **The cause of that failure is the order of two tasks.** EXECUTED: with the start of `EngineHost._analysis_transaction` delayed by 1, 2 or 4 ms (`spikes/01/trace_pass.py`, `LATE=0.002`), the test failed 12 of 12 runs at each delay with that message. The first write of the test asks for a statistics pass; the pass asks for its connection after the second write holds its transaction; the close is cut short; the second write ends and disposes the engine; the test counts the open connections; the pass ends about ten milliseconds later and disposes the pool it was left with.
-- **On a store in a file the pass ends on its own.** EXECUTED: in the trace the last session disposed at 14 ms after the close, the pass's transaction ended at 25 ms and its pool was disposed at 30 ms. `close` says so (READ, `src/vfs/storage/backends/database/engine.py`, the docstring of `close`: "A pass a close cut short leaves running closes its own connection").
-- **On a store in memory the pass did not end.** EXECUTED: with the same 2 ms delay and the in-memory host, the pass's transaction printed no end in 20 seconds, and a test that awaited `settle_statistics()` after the write never returned. The test as it was reported one open connection there too.
-- **The test now leaves the pass out.** `_write_in_hand` awaits `settle_statistics()` after its first write, so a close meets the write in hand and no pass. EXECUTED: the file's 13 tests pass at delays of 0, 1, 2, 4 and 20 ms, six runs each; a gate that never leaves the dispose to the last session fails the test on both hosts, and a gate that disposes beneath the write fails it in a file and hangs it in memory, as before the change (`spikes/01/close_faults.py`).
+## What happens
 
-## What is not known
+- EXECUTED: three `fs.write` calls of 100 files each are sent at once on a new `InMemoryStorage`, and `fs.close()` is called once the first ends. `close_timeout` is 0.02 s, which stands for a write that outlasts the default of 10 s. Nothing is planted and no work is delayed. The pass had not ended 2 s after the last write in 5 of 276 closes, over five runs that each stopped at their first hang, after 1 to 133 closes. The re-read counted 5 of 127 with a script of its own. A further run of 100 closes had none.
+- EXECUTED: after each of the five hangs `storage.close()` had not returned within 2 s.
+- EXECUTED: the process still ends. `asyncio.run` returned each time, since it cancels what is left.
+- READ: an in-memory store serves tests and demos. The hang holds a task, the store's memory and any later close of that store.
 
-- Whether the in-memory pass hangs without a planted delay. The delay moves the pass's start past the second write's begin, which the 1-in-800 failure shows can happen by itself in a file; on the in-memory host it was not seen without the delay.
-- What the in-memory pass waits on. The stack dump of the hung run was empty; the wait is in a task, not a thread.
-- Whether a router's bounded close reaches this state in use. An in-memory store serves tests and demos.
+The script is [`spikes/02/hung_pass.py`](spikes/02/hung_pass.py), run on 2026-12-26 over `ae8ef557f` with Python 3.13 and SQLite 3.55.0.
+
+## What waits on what
+
+- EXECUTED, from the stacks of the hung tasks: the pass waits at `src/vfs/storage/backends/database/engine.py:965`, for its connection. `_analysis_pass` loops at `engine.py:939` until the pass ends. READ: `stop_analysis` waits for `_analysis_pass`, and `close` waits for `stop_analysis`.
+- READ: the loop interrupts a statement through the pass's driver, and the pass has no driver before it has its connection. So the interrupt reaches nothing.
+
+## Why
+
+- READ: a pass opens its session from the core's own factory (`_pass_sessions`, `engine.py:235`) and not from the gate, so the gate does not count it as in hand.
+- READ: the last write in hand gives up its turn first and leaves the gate second (`closing.py:133`). The pass takes the turn in between. The gate then counts nobody, and runs the dispose the close left behind.
+- The dispose closes the one connection beneath the pass, whose statement is then never answered. READ: the docstring of `close` names this of a session in hand: "a dispose beneath one leaves its connection open, or in memory a statement that never ends".
+
+## A store in a file
+
+EXECUTED at `c8ef8bd51`: the pass ends on its own about ten milliseconds after the dispose and closes the pool it was left with. The failure of `test_a_close_cut_short_leaves_the_dispose_to_the_last_session[in a file]` was the test counting connections before that. With the pass delayed by 1, 2 or 4 ms ([`spikes/01/trace_pass.py`](spikes/01/trace_pass.py)) it failed 12 of 12 times. The test now awaits the pass before its second write, so no test on an in-memory store holds a pass beside a close cut short.
 
 ## The choices this leaves
 
-1. **The pass reads the gate before it opens its session.** A pass that finds the storage shut asks for nothing. It closes the window on both hosts and leaves the table due, as an interrupted pass does today.
-2. **A close cut short ends the pass's inner task on an in-memory store.** The interrupt reaches nothing there while the pass waits for the one connection, so the wait itself is cancelled.
-3. **An in-memory store runs no background pass.** Its statistics are reloaded at each write already; the pass would be taken inside the write.
+| Choice | EXECUTED in the script | What it costs |
+|---|---|---|
+| 1. The pass reads the gate before it opens its session | still hung: 3 of 107 closes, in three runs | little, and it closes nothing: the pass is already waiting for its turn when the close shuts the gate |
+| 2. The pass reads the gate once it has its turn, and leaves if the storage is shut | 0 of 800 closes in four runs; the re-read had 0 in 800 too | one check for each pass; the table stays due, as after an interrupted pass. SQLAlchemy logged "Exception during reset" on a closed database a few times, 6 in the 800, so a pass can still be let in as the connection closes, and that has to be made quiet or ordered away |
+| 3. The pass takes its session from the gate | not tried | the gate counts it, so the dispose waits for it; a pass that waits as the gate shuts is refused by the check the gate has already. A close then waits for a pass it now interrupts, so the order of `stop_analysis` and `emptied` has to be kept |
+| 4. The close cancels a pass that has no connection yet | not tried | it ends the wait itself, and is right only while the pass has begun nothing; a cancel inside a statement is what `_analysis_pass` was written to avoid |
+| 5. An in-memory store runs no background pass | not tried | the fault cannot arise; the statistics are gathered inside the write that made them due, which that write waits for, or not at all |
 
-Each choice needs one test: a pass made to start after a second write holds its transaction, a close cut short, the write let go, and then `settle_statistics()` returning with no connection open, on both hosts.
+## What a fix must be seen by
+
+- **A pass beside a close cut short, on both hosts.** A pass is made to wait for its turn behind a second write that holds its transaction, a close is cut short, and the write is let go. `settle_statistics()` then returns, no connection is open, and a second `storage.close()` returns. It hangs on the in-memory host today, so it carries a deadline of its own. It belongs beside `TestACloseBesideACall` in `tests/storage/database/test_closing.py`.
+- `spikes/02/hung_pass.py as-built 5 200` with no hang. It is a check by hand and no test, since it needs a clock.
+- The tests of the pass in `tests/storage/database/test_statistics.py`, which hold a close that interrupts a running pass on a store in a file.
 
 ## Scope
 
-In scope: the statistics pass beside a close that was cut short. Out of scope: the close that runs to its end, which awaits the pass and is held by `tests/storage/database/test_statistics.py`.
+In scope: the statistics pass beside a close that was cut short. Out of scope: a close that runs to its end, which awaits the pass.

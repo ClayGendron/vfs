@@ -412,7 +412,7 @@ The first run is of `90ad375aa` and the second of `233cf7bf8`. The first had one
 
 ### What the cheaper tests exposed
 
-Three runs of the five Python legs on CI had three tests fail that had not failed in about fifty leg runs on the base. All three are races between an assertion and work the product does in the background. None is a fault of the product, and the levers made none of them: each fails with the levers off too (EXECUTED, below).
+Three runs of the five Python legs on CI had three tests fail that had not failed in about fifty leg runs on the base. All three are races between an assertion and work the product does in the background. No fault of the product stands behind the hidden directory's and the claim's. Behind the close's stands one that is older than this work: on an in-memory store the same pass can wait for good after a close cut short, as [its draft](../2026-12-26-a-statistics-pass-on-an-in-memory-store-can-wait-for-good-after-a-close-cut-short/spec.md) says. The levers made none of the three. The claim's failed once with levers c, e and f off (EXECUTED, below). The other two did not, and are older on other evidence, READ in [the re-read](reviews/2026-12-26-code-review-of-the-cheaper-tests.md): the close's failed once in 800 runs on the unchanged tree, and the hidden directory's failed twice in CI on 2026-12-19.
 
 | Test | What ran beside the assertion | Fix |
 |---|---|---|
@@ -469,6 +469,8 @@ Fifteen tests were fixed, for five causes. Each was seen red with the work moved
 
 ### Found on the way
 
+- [A statistics pass on an in-memory store can wait for good after a close cut short](../2026-12-26-a-statistics-pass-on-an-in-memory-store-can-wait-for-good-after-a-close-cut-short/spec.md), a draft of a fault older than this work.
+- [A write says what becomes of an external_id it does not store](../2026-12-26-a-write-says-what-becomes-of-an-external-id-it-does-not-store/spec.md), a draft.
 - [Many tools are added in one call that copies the catalogue once](../2026-12-26-many-tools-are-added-in-one-call-that-copies-the-catalogue-once/spec.md), a draft.
 - [A listing that settles roads keeps its compiled statement](../2026-12-26-a-listing-that-settles-roads-keeps-its-compiled-statement/spec.md), a draft. The study says that every `ls` on Postgres builds its statement anew. It is one listing alone, by a caller whose grant lies beneath the directory, and one `VALUES` list is why it is compiled each time.
 

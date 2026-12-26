@@ -138,3 +138,79 @@ Answered on 2026-12-26, in the commit that carries this file. No finding is left
 ## Verdict
 
 Lands: no High or Medium stands, no result depended on test order, no isolation or rights test was found passing on another test's state, and CI is green on `233cf7bf8`.
+
+## Re-read
+
+Written on 2026-12-26 over `c8ef8bd51..ae8ef557f`, nine commits that change files under `tests/` and `agents/` alone. EXECUTED facts were run on the checkout with Python 3.13 and SQLite 3.55.0, on SQLite only. No Postgres leg was run for this section; CI ran them.
+
+### Findings of the re-read, most severe first
+
+No High. The first finding is a fault of the product that stood before this change, and does not hold the change back.
+
+- **M1 (product, not of this change). `src/vfs/storage/backends/database/engine.py:235` and `:963`: a statistics pass can hang for good on an in-memory store when the router's own close is cut short, through public verbs and with nothing planted.** EXECUTED: three `fs.write` calls of 100 files sent at once on a new `InMemoryStorage`, `fs.close()` once the first ends, and a `close_timeout` of 0.02 s that the other writes outlast. The pass never ended in 5 of 127 such closes, over five runs that each stopped at the first hang. After it `storage.close()` did not return within 2 s either. The low `close_timeout` stands for a write that outlasts the default of 10 s. The process still ends: `asyncio.run` returned. The cause, from the tasks' stacks: the pass waits at `engine.py:965` for its connection, while `_analysis_pass` loops until it ends and `stop_analysis` waits for both. READ: a pass takes the core's sessions and not the gate's, so the gate does not count it as in hand; the last write gives up its turn, the pass takes it, and the dispose the close left behind closes the one connection beneath the pass. Fix text: the draft on the pass left by a close cut short lists the first and third of its unknowns as open and this answers them, so it says that the hang is reached with no planted delay, by the router's bounded close, and what the pass waits on. Its first choice, a pass that reads the gate before it opens its session, does not close the window. EXECUTED: with that check the hang came within 21 and 23 closes; with the check made after the pass has taken its turn, 800 closes in two runs had none.
+- **L1. The spec's sentence "None is a fault of the product, and the levers made none of them: each fails with the levers off too (EXECUTED, below)" says more than its table.** The table shows one failure with all three levers off, the claim's. The close failed with lever f alone off, and the hidden directory with lever e alone off; with all three off each has 0 in 400. That both races are older than the levers is true on other evidence: one failure in 800 on the unchanged tree for the close, and two CI failures on 2026-12-19 for the hidden directory. The first half needs M1 beside it: the race of the close's test is the product's hang on an in-memory store. Fix text: cite those two facts in place of "below", and name the draft where the sentence says that no product fault stands behind the three.
+- **L2. `tests/base/test_copy_across_mounts.py:145`: the assertion the wait was added for cannot go red.** It holds that a copy across mounts leaves `external_id` behind. EXECUTED: a write drops the `external_id` it is given, on the source as on the copy, so the column is null whatever the copy carries; a copy that passes `external_id="ext-1"` on passes the test. The fault is older than this change. Fix text: set the source row's `external_id` with an update of the table and hold that a copy which selects it would show, or remove the assertion and the read past the store's turn with it. That a write accepts the field and drops it is a separate question for a draft.
+
+### 1. Whether each changed test still fails for its fault
+
+EXECUTED: each fault below was planted alone, in the source and restored from a backup outside the repository, or in process by a plugin. Each run without the fault was green.
+
+| Test, or the tests behind a changed helper | Fault | Result |
+|---|---|---|
+| The close cut short | the dispose is never left to the last session | red on both hosts |
+| The close cut short | the dispose runs beneath the write | red in a file; in memory the run hangs, as the spec says |
+| The claim before the request | the call is handed on with the claim's transaction open | red, `writers_open` is 1 |
+| The start is no part of the call | the start's task takes the call's context | red |
+| The rewind's first test | the named turn's stamps are kept; one turn too many is removed | red, red |
+| `write_guard=False` | the stamps are looked up; no stamp is left | red, red |
+| An edge to a tool is an edge to a file | a row is made under `/.vfs/bin` | red |
+| A server's tool is an end | the anchor is made before the rights question | red |
+| A server's tool and a file of another mount | the anchor is made before the mounts are compared | red |
+| A server's anchor is shown by no verb | listings show the meta tree | red |
+| A lookup by subject | the index is removed | red |
+| Removing a nested group | every group of the members is rewritten | red, (283, 262) against (42, 21) |
+| The walk past its deadline | the prune ignores it; the induced edges ignore it | red, red |
+| Two ranking pins in memory | every term weighs the same | red, red |
+| Four listing pages in memory | the listing is held to another index | red, all four |
+| The copy across mounts | the copy carries an `external_id` | **green: L2** |
+
+Awaiting the pass in `_write_in_hand` does not remove the condition of the cut-short test: the write in hand is the condition, and it stands. It does remove the pass beside such a close, which no test on an in-memory store holds now; READ, `test_statistics.py` holds one in a file alone. The draft of M1 names the test that would.
+
+### 2. Whether each fix is the cause and not a sleep
+
+READ: no fix sleeps, retries or loosens an assertion. Nine edits await `settle_statistics()`, three await `drain()`, and one test runs with statistics off, since its plan is asked of a table of one row. EXECUTED: the 42 tests of the table, with the parametrised ones counted, pass with each pass held until the test connects or listens, with each pass 30 ms late, and with each flush 30 ms late.
+
+### 3. Whether a test fix hides a product fault
+
+- **The error of the eleven tests is the tests' own.** "cannot start a transaction within a transaction" comes of `engine.connect()` past the store's turns. READ: no file of `src/vfs` opens a connection on a storage's engine so; the one `engine.connect()` there is the kernel store's, on an engine made to confirm its database. EXECUTED: eight callers at once sent 512 writes, reads, listings, globs, greps, edits, searches and edges to one in-memory store, with a pass at its natural time, 2 ms late, and open for 30 ms. No call met that error and none hung; the only errors were the refusals of a one-letter pattern.
+- **A caller can meet the wait, at a close.** That is M1.
+- **The rewind's change hides none.** EXECUTED: with no drain between two turns that read one file, the rewind counts one stamp fewer, and the session's next change to a file changed since is still refused, 40 of 40, also with each flush 10 ms late.
+
+### 4. Whether the lever conclusion follows
+
+- **"Too few failures to name a lever" follows.** By Fisher's exact test, 3 in 400 against 0 gives p = 0.25, and against 1 gives p = 0.62. About 3,100 runs for each setting would be needed to tell 0.75% from 0.25%.
+- **"Lever f moves the timing most" follows in its direction and not in its size.** 122 of 400 against 47 gives p below 0.001. But the two rounds of the setting without f, 33 and 14 of 200, differ from each other at p = 0.005, so runs within a round are not independent and the load of the machine is part of the count. The levers do not add up either: 47 without f and 75 without all three.
+- **"No case for dropping one" is right for a reason stronger than the counts.** Each race is an order the product allows, and each test now passes in both orders when the order is forced. A lever can change how often an order comes and not what a fixed test answers in it.
+- **What would settle the rest.** Cheaper: force the order, as `spikes/03/gate.py` does, over any new file, and count no failures at all. For the levers' effect itself: switch the levers from one run to the next in one process, in a shuffled order, so that load falls on all settings alike, and record for each run the order of two events, the pass's commit and the test's count, with the number of statements compiled between them. No clock is read, and the pairs give the size that two separate rounds cannot.
+
+### CI
+
+READ by REST at `ae8ef557f`: every check run is complete, and none failed. The five Python legs, the five Postgres versions, psycopg, lint, the shell and the engines on Windows and macOS are green; `extension-kept` is skipped. The first leg began at 12:18:11 and the last, `test (3.11)`, ended at 12:40:57.
+
+### What was not checked
+
+- The author's runs of the whole suite and the 2,000 runs behind the lever table were read and not repeated.
+- The hang of M1 was not looked for on SQLite below 3.46 or on Postgres. READ: no pass runs there.
+- The clean runs with the order forced cover the changed tests, and not the other tests that open a connection on a store in memory.
+
+### Disposition of the re-read
+
+Answered on 2026-12-26, in the commits that carry this section. No finding is left open.
+
+- M1, written into its draft, which is renamed to what the fault is now known to be: [a statistics pass on an in-memory store can wait for good after a close cut short](../../2026-12-26-a-statistics-pass-on-an-in-memory-store-can-wait-for-good-after-a-close-cut-short/spec.md). Its script reached the hang in 5 of 276 closes as built, in 3 of 107 with the gate read before the pass opens its session, and in 0 of 800 with the gate read after the pass has its turn. The draft names the missing test. The product is unchanged.
+- L1, fixed. The spec cites the two facts, says which of the three failed with the levers off, and names the draft.
+- L2, fixed. The source's `external_id` is set in its row, and the test holds that the destination's write is given none. It is held there and not in the destination's column, which stays null whatever the copy carries. A copy that carries the source's value turns it red. What a write should do with the field is [a draft of its own](../../2026-12-26-a-write-says-what-becomes-of-an-external-id-it-does-not-store/spec.md).
+
+### Verdict of the re-read
+
+Lands: every changed test but one assertion older than the change was seen red for its fault, each fix awaits named work, CI is green on `ae8ef557f`, and the one Medium is a fault of the product that stood before, to be written into its draft.
