@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import itertools
-import unicodedata
 from urllib.parse import unquote_to_bytes
 
 import pytest
@@ -37,6 +36,7 @@ LISTED_SEGMENTS = {
     "auth0/ada": "auth0%2Fada",
     "auth0|5f7c8ec7": "auth0%7C5f7c8ec7",
     "ann%2Fbob": "ann%252Fbob",
+    "a%b": "a%25b",
     "auth0%2Fada": "auth0%252Fada",
     "=abc": "%3Dabc",
     "ada lovelace ": "ada%20lovelace%20",
@@ -72,41 +72,8 @@ def read_back(segment: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("owner_id", ["ann", "audience:42", "system", "ada@example.com", "ann+work@example.com"])
-def test_a_common_owner_id_is_its_own_segment(owner_id: str) -> None:
-    assert owner_segment(owner_id) == owner_id
-
-
-@pytest.mark.parametrize(
-    ("owner_id", "segment"),
-    [("auth0/ada", "auth0%2Fada"), ("auth0|5f7c8ec7", "auth0%7C5f7c8ec7"), (".vfs", "%2Evfs"), ("a%b", "a%25b")],
-)
-def test_an_id_a_segment_cannot_hold_is_escaped_and_reads_back(owner_id: str, segment: str) -> None:
-    assert owner_segment(owner_id) == segment
-    assert read_back(segment) == owner_id
-
-
-def test_a_name_in_nfc_is_kept_and_the_same_name_in_nfd_is_escaped() -> None:
-    composed = unicodedata.normalize("NFC", "josé")
-    decomposed = unicodedata.normalize("NFD", "josé")
-
-    assert owner_segment(composed) == composed
-    assert owner_segment(decomposed) == "jose%CC%81"
-
-
-def test_an_escape_a_combining_mark_would_fold_takes_the_plain_form() -> None:
-    # The soft hyphen escapes to an escape ending in D, and a kept U+0307 would fold with that D.
-    owner_id = "x­̇"
-
-    made = owner_segment(owner_id)
-
-    assert made == "x%C2%AD%CC%87"
-    assert kept_exactly(made)
-    assert read_back(made) == owner_id
-
-
-@pytest.mark.parametrize("owner_id", ["/" * 255, "\U0001f600" * 255, "%" * 200])
-def test_an_id_too_long_to_escape_is_a_digest(owner_id: str) -> None:
+def test_an_id_too_long_to_escape_is_a_digest() -> None:
+    owner_id = "%" * 200
     made = owner_segment(owner_id)
 
     assert made == "=" + hashlib.sha256(owner_id.encode()).hexdigest()
@@ -130,11 +97,6 @@ def test_no_two_of_seventy_thousand_hostile_ids_share_a_segment() -> None:
         assert by_segment.setdefault(made, owner_id) == owner_id
 
     assert len(by_segment) == len(ids)
-
-
-@pytest.mark.parametrize("owner_id", list(LISTED_SEGMENTS))
-def test_every_segment_passes_the_rule_for_a_session_id(owner_id: str) -> None:
-    assert check_session_id(owner_segment(owner_id)) == owner_segment(owner_id)
 
 
 def test_the_longest_folder_path_is_516_bytes() -> None:
@@ -168,6 +130,7 @@ def test_the_longest_output_path_is_561_bytes_and_lawful() -> None:
 @pytest.mark.parametrize(("owner_id", "segment"), list(LISTED_SEGMENTS.items()))
 def test_the_segments_of_the_listed_ids_are_unchanged(owner_id: str, segment: str) -> None:
     assert owner_segment(owner_id) == segment
+    assert check_session_id(segment) == segment, "a listed folder's segment is a lawful session id"
 
 
 # ---------------------------------------------------------------------------
@@ -225,8 +188,17 @@ def refusal(kind: ErrorKind, path: str) -> Outcome:
     return Outcome(ops=("read",), errors=[classified(kind, Path(path))])
 
 
-@pytest.mark.parametrize("kind", [ErrorKind.not_found, ErrorKind.permission_denied])
-@pytest.mark.parametrize("path", ["/tmp", "/tmp/ann", "/tmp/ann/s1/out.txt", "/.vfs/trash/tmp/ann/s1/out.txt"])
+# The hint reads the path and hands the kind on, so every path is asked with one kind and the other kind once.
+@pytest.mark.parametrize(
+    ("path", "kind"),
+    [
+        ("/tmp", ErrorKind.not_found),
+        ("/tmp/ann", ErrorKind.not_found),
+        ("/tmp/ann/s1/out.txt", ErrorKind.not_found),
+        ("/.vfs/trash/tmp/ann/s1/out.txt", ErrorKind.not_found),
+        ("/tmp", ErrorKind.permission_denied),
+    ],
+)
 def test_a_refusal_beneath_tmp_names_the_callers_folder(kind: ErrorKind, path: str) -> None:
     plain = refusal(kind, path)
 

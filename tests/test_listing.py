@@ -29,16 +29,16 @@ def _oracle_governing(table: dict[Path, Mount], path: Path) -> list[Mount]:
     return sorted(found, key=lambda mount: mount.path.depth)
 
 
-@pytest.mark.parametrize("seed", range(40))
-def test_beneath_and_governing_agree_with_a_scan_of_the_whole_table(seed: int) -> None:
-    rng = random.Random(seed)
-    chosen = rng.sample(NEIGHBOURS, rng.randint(0, len(NEIGHBOURS)))
-    table = {Path(path): Mount(Path(path), BindableStorage()) for path in ("/", *(f"/{name}" for name in chosen))}
-    listing = listing_module.MountListing(table)
-    for probe in ("/", *(f"/{name}" for name in NEIGHBOURS), "/a/b/c/d", "/zz"):
-        path = Path(probe)
-        assert listing.beneath(path) == _oracle_beneath(table, path), probe
-        assert list(listing.governing(path)) == _oracle_governing(table, path), probe
+def test_beneath_and_governing_agree_with_a_scan_of_the_whole_table() -> None:
+    for seed in range(40):
+        rng = random.Random(seed)
+        chosen = rng.sample(NEIGHBOURS, rng.randint(0, len(NEIGHBOURS)))
+        table = {Path(path): Mount(Path(path), BindableStorage()) for path in ("/", *(f"/{name}" for name in chosen))}
+        listing = listing_module.MountListing(table)
+        for probe in ("/", *(f"/{name}" for name in NEIGHBOURS), "/a/b/c/d", "/zz"):
+            path = Path(probe)
+            assert listing.beneath(path) == _oracle_beneath(table, path), (seed, probe)
+            assert list(listing.governing(path)) == _oracle_governing(table, path), (seed, probe)
 
 
 def test_an_empty_table_is_governed_by_no_mount() -> None:

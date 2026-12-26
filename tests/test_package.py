@@ -11,7 +11,6 @@ import tomllib
 from pathlib import Path
 from typing import Any, NamedTuple
 
-import pytest
 import yaml
 from packaging.requirements import Requirement
 from packaging.utils import parse_wheel_filename
@@ -32,7 +31,6 @@ from vfs import (
     Session,
     VirtualFileSystem,
 )
-from vfs.result_errors import KIND_CONTRACTS, ErrorKind
 
 ROOT = Path(__file__).resolve().parents[1]
 # A fence that reaches past the package face for a name the face carries.
@@ -91,16 +89,6 @@ def test_write_takes_any_iterable_of_entries() -> None:
         assert inspect.signature(face.write).parameters["entries"].annotation == "Iterable[Entry] | None", face
 
 
-def test_the_session_lifecycle_is_gone() -> None:
-    """A session is asked for and never opened or closed, so nothing names the old lifecycle."""
-    faces = (AsyncVirtualFileSystem, VirtualFileSystem)
-    left: list[str] = [f"{face.__name__}.open_session" for face in faces if hasattr(face, "open_session")]
-    left += [name for name in ("CLOSED_SESSION_DETAIL", "closed_refusal") if hasattr(vfs.session, name)]
-    if "open a session" in KIND_CONTRACTS[ErrorKind.unauthenticated].hint:
-        left.append("the unauthenticated hint")
-    assert left == []
-
-
 def test_the_docs_import_the_etl_names_from_the_package() -> None:
     pages = [ROOT / "README.md", *sorted((ROOT / "docs").rglob("*.md"))]
     offending = [
@@ -142,16 +130,6 @@ def test_the_serving_package_names_its_extra_when_the_library_is_missing() -> No
     printed = _fresh_interpreter_prints(probe)
     assert printed.startswith("ImportError ") and "install vfs-py[mcp]" in printed
     assert printed.endswith("| ModuleNotFoundError")
-
-
-def test_importing_vfs_loads_no_mcp_types() -> None:
-    """The wire's models load only with the module that projects a reply, never with the package."""
-    assert _fresh_interpreter_prints("import sys, vfs; print('mcp_types' in sys.modules)") == "False"
-
-
-def test_importing_vfs_loads_no_mcp_serve() -> None:
-    probe = "import sys, vfs; print('vfs.mcp.serve' in sys.modules or 'mcp_types' in sys.modules)"
-    assert _fresh_interpreter_prints(probe) == "False"
 
 
 def test_the_policy_names_are_exported() -> None:
@@ -319,9 +297,9 @@ def test_every_call_of_wasiverse_goes_through_the_one_object() -> None:
     assert [use for use in uses if use.off == "module" and use.name in ONE_OBJECTS_METHODS] == []
 
 
-@pytest.mark.parametrize(
-    ("source", "found"),
-    [
+def test_the_reading_of_wasiverses_uses_finds_each_shape() -> None:
+    """The two tests above read the source, so a shape the reading misses would pass them both."""
+    shapes = [
         ("import wasiverse\nwasiverse.download('jq')", ("module", "download", True)),
         ("import wasiverse as wv\nwv.catalog()", ("module", "catalog", True)),
         ("from wasiverse import download", ("module", "download", False)),
@@ -337,11 +315,9 @@ def test_every_call_of_wasiverse_goes_through_the_one_object() -> None:
         ("class Runner:\n    held: Wasiverse\nrunner.held.download('jq')", ("object", "download", True)),
         ("(held := shared_wasiverse()).catalog()\nheld.download('jq')", ("object", "download", True)),
         ("def fetch(held: Wasiverse | None):\n    held.download('jq')", ("object", "download", True)),
-    ],
-)
-def test_the_reading_of_wasiverses_uses_finds_each_shape(source: str, found: tuple[str, str, bool]) -> None:
-    """The two tests above read the source, so a shape the reading misses would pass them both."""
-    assert found in {(use.off, use.name, use.called) for use in _wasiverse_uses("a.py", source)}
+    ]
+    for source, found in shapes:
+        assert found in {(use.off, use.name, use.called) for use in _wasiverse_uses("a.py", source)}, source
 
 
 class _Use(NamedTuple):

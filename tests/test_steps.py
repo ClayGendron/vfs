@@ -13,7 +13,6 @@ from typing import Any, Literal, get_args, get_origin, get_type_hints
 
 import pytest
 
-import vfs.params as params_module
 import vfs.steps as steps_module
 from vfs import AsyncVirtualFileSystem, Authority, Principal
 from vfs.models import Edge, Entry
@@ -126,11 +125,6 @@ def test_the_rules_are_unchanged() -> None:
     assert {op: [repr(r) for r in rules] for op, rules in VALUE_RULES.items()} == fixture["value_rules"]
 
 
-def test_params_py_writes_no_row() -> None:
-    source = FilePath(params_module.__file__).read_text(encoding="utf-8")
-    assert source.count("ParamSpec(") == 0
-
-
 def test_the_call_rows_close_each_verb() -> None:
     for op, specs in PARAMS.items():
         assert specs[-1].name == "authority" and specs[-1].kind == "authority", op
@@ -165,6 +159,7 @@ def test_non_row_base_fields_do_not_change_built_rows() -> None:
 
 
 def test_each_class_follows_its_verbs_signature() -> None:
+    """The table's defaults too: the gate never puts one in, so the wire and a caller in process would differ."""
     for op, step_type in STEPS.items():
         sig = inspect.signature(getattr(AsyncVirtualFileSystem, op))
         method_params = [
@@ -172,6 +167,8 @@ def test_each_class_follows_its_verbs_signature() -> None:
             for name, param in sig.parameters.items()
             if name not in ("self", "authority", "request_key")
         ]
+        for spec in PARAMS[op]:
+            assert spec.default is None or sig.parameters[spec.name].default == spec.default, (op, spec.name)
         step_params: list[tuple[str, object]] = []
         for f in fields(step_type):
             spec = f.metadata.get(_ROW_META)
@@ -191,6 +188,8 @@ def test_each_class_follows_its_verbs_signature() -> None:
                 m_default,
                 type(m_default),
             )
+    walk = inspect.signature(AsyncVirtualFileSystem.traverse).parameters
+    assert (walk["depth"].default, walk["limit"].default) == (1, 128)
 
 
 def test_each_field_type_follows_its_kind() -> None:

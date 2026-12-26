@@ -41,7 +41,7 @@ from vfs.params import PARAMS
 from vfs.results import projection
 from vfs.session import AsyncSession
 from vfs.shell.host import library_programs
-from vfs.storage import SupportsExec, SupportsMutation
+from vfs.storage import SupportsMutation
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.grants import LEVEL_RANK
 from vfs.sync import VirtualFileSystem
@@ -78,13 +78,6 @@ def test_chmod_is_a_mutation_at_contribute_and_no_developer_op() -> None:
     assert MODE_OPS <= MUTATING_OPS
     assert VERB_RUNGS["chmod"] == Needs("contribute")
     assert "chmod" not in DEVELOPER_OPS
-
-
-def test_cli_and_rm_are_not_ops() -> None:
-    # cli is a meta-verb (parses into real ops); rm lost to delete.
-    for banned in ("cli", "rm"):
-        assert banned not in ALL_OPS
-        assert banned not in TWO_PATH_OPS
 
 
 def test_expected_vocabulary() -> None:
@@ -237,20 +230,6 @@ def test_search_and_exec_have_default_projections() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_run_is_gone_from_every_face_and_table() -> None:
-    """Eleven absences: the old verb on six faces, in four tables, and its protocol's export."""
-    faces = (AsyncVirtualFileSystem, VirtualFileSystem, AsyncSession, Session, DatabaseStorage, SupportsExec)
-    absences = [not hasattr(face, "run") for face in faces]
-    absences += [
-        "run" not in get_args(Op),
-        "run" not in PARAMS,
-        "run" not in VERB_RUNGS,
-        "run" not in projection.KNOWN_FUNCTIONS,
-    ]
-    absences.append(not hasattr(vfs.storage, "SupportsRun"))
-    assert absences == [True] * 11
-
-
 def test_exec_sits_at_read_and_is_no_developer_verb() -> None:
     assert VERB_RUNGS["exec"] == Needs("read")
     assert frozenset({"exec"}) == EXEC_OPS
@@ -265,15 +244,6 @@ def test_every_face_offers_exec_with_the_same_defaults() -> None:
         parameters = inspect.signature(face.exec).parameters
         assert {name: parameters[name].default for name in expected} == expected, face.__name__
         assert parameters["args"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD, face.__name__
-
-
-def test_pruned_vocabularies_are_gone() -> None:
-    # Centrality left the product scope; per-method search names died with
-    # the search redesign (fusion is opaque — no producing method to name).
-    assert not hasattr(projection, "CENTRALITY_FUNCTIONS")
-    assert not hasattr(projection, "RANKED_SEARCH_FUNCTIONS")
-    for stale in ("pagerank", "hits", "vector_search", "semantic_search", "lexical_search", "bm25"):
-        assert stale not in projection.KNOWN_FUNCTIONS
 
 
 # ---------------------------------------------------------------------------

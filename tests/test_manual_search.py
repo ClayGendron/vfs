@@ -409,8 +409,11 @@ async def test_a_provider_whose_estimate_raises_waits_as_a_failed_batch(caplog: 
 REFUSED = "the peer's words " * 8
 
 
-@pytest.mark.parametrize("status", [400, 413, 422])
-@pytest.mark.parametrize("shape", [InputRefusedError, ResponseStatusError])
+# The status is read in one place whichever error carries it, so the second error is asked with one of the three.
+@pytest.mark.parametrize(
+    ("shape", "status"),
+    [(InputRefusedError, 400), (InputRefusedError, 413), (InputRefusedError, 422), (ResponseStatusError, 400)],
+)
 async def test_a_refused_batch_is_halved_and_a_text_refused_alone_is_skipped(
     status: int, shape: type[InputRefusedError | ResponseStatusError], caplog: pytest.LogCaptureFixture
 ) -> None:

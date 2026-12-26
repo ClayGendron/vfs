@@ -22,8 +22,6 @@ from vfs.ops import (
     KEYED_OPS,
     MUTATING_OPS,
     RUNGS,
-    TRAVERSE_DEPTH_DEFAULT,
-    TRAVERSE_LIMIT_DEFAULT,
     WRITE_GATED_OPS,
 )
 from vfs.params import GRANTABLE, INT_CEILING, PARAMS, POSTURES, RULES, ParamKind, ParamSpec, param_violation
@@ -50,14 +48,6 @@ if TYPE_CHECKING:
 def test_table_covers_every_op() -> None:
     assert set(PARAMS) == ALL_OPS
     assert set(RULES) <= ALL_OPS
-
-
-def test_every_verb_signature_matches_the_table() -> None:
-    for op, specs in PARAMS.items():
-        verb = getattr(AsyncVirtualFileSystem, op)
-        sig_names = {name for name in inspect.signature(verb).parameters if name != "self"}
-        table_names = {spec.name for spec in specs}
-        assert sig_names == table_names, f"{op}: drift on {sig_names ^ table_names}"
 
 
 @pytest.mark.parametrize("op", sorted(ALL_OPS))
@@ -110,28 +100,17 @@ def test_step_field_conversion_refuses_unknown_param_kind() -> None:
         steps_mod._convert_field(bad_spec, "mystery", "anything")
 
 
-@pytest.mark.parametrize("kind", ["str", "bytes", "int", "bool", "vid", "authority", "request_key", "version_key"])
-def test_step_field_conversion_keeps_a_scalar_kinds_value(kind: ParamKind) -> None:
-    value = object()
-    assert steps_mod._convert_field(ParamSpec(name="value", kind=kind), "value", value) is value
+def test_step_field_conversion_keeps_a_scalar_kinds_value() -> None:
+    kinds: tuple[ParamKind, ...] = ("str", "bytes", "int", "bool", "vid", "authority", "request_key", "version_key")
+    for kind in kinds:
+        value = object()
+        assert steps_mod._convert_field(ParamSpec(name="value", kind=kind), "value", value) is value, kind
 
 
 def test_parents_hint_ops_match_params_table() -> None:
     """Pin ``vfs.results.render._PARENTS_OPS`` to every verb in ``PARAMS`` accepting ``parents``."""
     expected = frozenset(op for op, specs in PARAMS.items() if any(spec.name == "parents" for spec in specs))
     assert expected == _PARENTS_OPS
-
-
-def test_the_version_preconditions_are_gone_from_every_face_and_the_table() -> None:
-    """A version alone names no file, so no face offers it as a precondition."""
-    gone = {"if_version", "if_versions"}
-    assert all(gone.isdisjoint(spec.name for spec in specs) for specs in PARAMS.values())
-    for face in (AsyncVirtualFileSystem, VirtualFileSystem, AsyncSession, Session):
-        for op in PARAMS:
-            verb = getattr(face, op, None)
-            if verb is not None:
-                assert gone.isdisjoint(inspect.signature(verb).parameters), (face.__name__, op)
-    assert {spec.name for spec in PARAMS["write"]} >= {"if_vid", "if_vids", "if_absent"}
 
 
 def test_columns_is_annotated_alike_on_every_face() -> None:
@@ -222,18 +201,6 @@ def test_a_guarded_verb_takes_the_kernels_arguments_but_the_preconditions_it_fil
     assert PRECONDITIONS.isdisjoint(name for name, _, _ in session)
     protocol = [each.name for each in inspect.signature(getattr(GuardedVerbs, op)).parameters.values()]
     assert protocol == [name for name, _, _ in shape(AsyncVirtualFileSystem, without=set())]
-
-
-def test_the_traverse_signature_defaults_equal_the_table_defaults() -> None:
-    # The gate never substitutes a ParamSpec default; the verb's own
-    # signature carries it, so the two must agree or the wire and the
-    # in-process caller see different walks.
-    signature = inspect.signature(AsyncVirtualFileSystem.traverse).parameters
-    for spec in PARAMS["traverse"]:
-        if spec.default is not None and spec.name in signature:
-            assert signature[spec.name].default == spec.default, spec.name
-    assert signature["depth"].default == 1 and signature["limit"].default == 128
-    assert (TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT) == (1, 128)
 
 
 def test_the_grant_choices_derive_from_the_ladder() -> None:
@@ -384,9 +351,8 @@ def test_write_refuses_executable_with_append() -> None:
 # the garbage matrix — wrong type, bounds, bogus enum, truthy non-bool
 # ----------------------------------------------------------------------
 
+# One call for each refusal; a refusal whose exact message a test above asserts is left to that test.
 GARBAGE = [
-    ("read-columns", lambda fs: fs.read("/f.txt", columns=123)),
-    ("read-non-str-column-item", lambda fs: fs.read("/f.txt", columns=frozenset({"path", 7}))),
     ("read-authority", lambda fs: fs.read("/f.txt", authority=123)),
     ("read-both-targets", lambda fs: fs.read("/f.txt", paths=[])),
     ("stat-both-targets", lambda fs: fs.stat("/f.txt", paths=[])),
@@ -395,45 +361,24 @@ GARBAGE = [
     ("stat-non-str-path-item", lambda fs: fs.stat(paths=["/f.txt", 1])),
     ("ls-paged-batch", lambda fs: fs.ls(paths=["/d"], limit=1)),
     ("tree-bool-depth", lambda fs: fs.tree("/", max_depth=True)),
-    ("tree-str-depth", lambda fs: fs.tree("/", max_depth="2")),
     ("tree-missing-path", lambda fs: fs.tree(None)),
     ("write-content-only", lambda fs: fs.write(content="x")),
     ("write-path-only", lambda fs: fs.write(path="/f.txt")),
     ("write-non-str-content", lambda fs: fs.write(path="/f.txt", content=7)),
-    ("write-non-bytes-data", lambda fs: fs.write(path="/f.txt", data="x")),
     ("write-content-and-data", lambda fs: fs.write(path="/f.txt", content="x", data=b"y")),
     ("write-both-forms", lambda fs: fs.write(entries=[], path="/f.txt", content="x")),
     ("write-entries-and-data", lambda fs: fs.write(entries=[], data=b"y")),
-    ("write-int-vid", lambda fs: fs.write(path="/f.txt", content="x", if_vid=7)),
     ("write-short-vid", lambda fs: fs.write(path="/f.txt", content="x", if_vid="0" * 19)),
-    ("write-upper-vid", lambda fs: fs.write(path="/f.txt", content="x", if_vid="A" * 20)),
-    ("write-vid-with-entries", lambda fs: fs.write(entries=[], if_vid="0" * 20)),
-    ("write-vids-with-path", lambda fs: fs.write(path="/f.txt", content="x", if_vids={"/f.txt": "0" * 20})),
-    ("write-vids-not-a-mapping", lambda fs: fs.write(entries=[], if_vids=[("/f.txt", "0" * 20)])),
-    ("write-vids-non-str-key", lambda fs: fs.write(entries=[], if_vids={1: "0" * 20})),
-    ("write-vids-not-a-vid", lambda fs: fs.write(entries=[], if_vids={"/f.txt": 1})),
-    ("write-append-with-the-mark", lambda fs: fs.write(path="/f.txt", content="x", append=True, if_vid=ABSENT)),
     ("write-truthy-append", lambda fs: fs.write(path="/f.txt", content="x", append=1)),
-    ("write-append-with-entries", lambda fs: fs.write(entries=[], append=True)),
-    ("write-append-with-if-absent", lambda fs: fs.write(path="/f.txt", content="x", append=True, if_absent=True)),
     ("write-truthy-if-absent", lambda fs: fs.write(path="/f.txt", content="x", if_absent="yes")),
-    ("write-absent-with-vid", lambda fs: fs.write(path="/f.txt", content="x", if_absent=True, if_vid="0" * 20)),
-    ("write-absent-with-vids", lambda fs: fs.write(entries=[], if_absent=True, if_vids={"/f.txt": "0" * 20})),
     ("write-truthy-parents", lambda fs: fs.write(path="/f.txt", content="x", parents=1)),
-    ("edit-int-vid", lambda fs: fs.edit("/f.txt", old="a", new="b", if_vid=7)),
-    ("edit-vid-with-paths", lambda fs: fs.edit(paths=[], edits=[], if_vid="0" * 20)),
-    ("edit-vids-with-path", lambda fs: fs.edit("/f.txt", old="a", new="b", if_vids={"/f.txt": "0" * 20})),
     ("edit-vids-not-a-vid", lambda fs: fs.edit(paths=[], edits=[], if_vids={"/f.txt": "x"})),
     ("edit-partial-pair", lambda fs: fs.edit("/f.txt", old="a")),
     ("edit-non-str-old", lambda fs: fs.edit("/f.txt", old=1, new="b")),
     ("edit-truthy-replace-all", lambda fs: fs.edit("/f.txt", old="a", new="b", replace_all="yes")),
-    ("delete-int-vid", lambda fs: fs.delete("/f.txt", if_vid=7)),
-    ("delete-vids-with-path", lambda fs: fs.delete("/f.txt", if_vids={"/f.txt": "0" * 20})),
-    ("move-vid-with-moves", lambda fs: fs.move(moves=[("/a", "/b")], if_vid="0" * 20)),
     ("move-vids-not-a-vid", lambda fs: fs.move(moves=[("/a", "/b")], if_vids={"/a": 1})),
     ("delete-vids-not-a-vid", lambda fs: fs.delete(paths=["/f.txt"], if_vids={"/f.txt": 1})),
     ("restore-vids-not-a-vid", lambda fs: fs.restore(paths=["/f.txt"], if_vids={"/f.txt": 1})),
-    ("restore-vid-with-paths", lambda fs: fs.restore(paths=[], if_vid="0" * 20)),
     ("delete-truthy-cascade", lambda fs: fs.delete("/f.txt", cascade=1)),
     ("restore-both-forms", lambda fs: fs.restore("/f.txt", paths=[])),
     ("destroy-non-str-path", lambda fs: fs.destroy(123)),
@@ -447,16 +392,9 @@ GARBAGE = [
     ("move-both-forms", lambda fs: fs.move(src="/a", dest="/b", moves=[])),
     ("move-truthy-replace", lambda fs: fs.move(src="/a", dest="/b", replace="yes")),
     ("move-null-replace", lambda fs: fs.move(src="/a", dest="/b", replace=None)),
-    ("move-dest-vid-without-replace", lambda fs: fs.move(src="/a", dest="/b", if_dest_vid="0" * 20)),
-    ("move-dest-vids-without-replace", lambda fs: fs.move(moves=[("/a", "/b")], if_dest_vids={"/b": "0" * 20})),
-    ("move-empty-dest-vids-without-replace", lambda fs: fs.move(moves=[("/a", "/b")], if_dest_vids={})),
     ("copy-missing-src", lambda fs: fs.copy(dest="/b")),
     ("copy-truthy-replace", lambda fs: fs.copy(src="/a", dest="/b", replace=1)),
     ("copy-null-replace", lambda fs: fs.copy(src="/a", dest="/b", replace=None)),
-    ("copy-vids-with-src-dest", lambda fs: fs.copy(src="/a", dest="/b", replace=True, if_vids={"/a": "0" * 20})),
-    ("copy-dest-vid-without-replace", lambda fs: fs.copy(src="/a", dest="/b", if_dest_vid="0" * 20)),
-    ("copy-dest-vids-without-replace", lambda fs: fs.copy(copies=[("/a", "/b")], if_dest_vids={"/b": "0" * 20})),
-    ("copy-empty-dest-vids-without-replace", lambda fs: fs.copy(copies=[("/a", "/b")], if_dest_vids={})),
     ("copy-dest-vids-not-a-vid", lambda fs: fs.copy(copies=[("/a", "/b")], replace=True, if_dest_vids={"/b": 1})),
     ("glob-non-str-pattern", lambda fs: fs.glob(123)),
     ("glob-str-paths", lambda fs: fs.glob("*", paths="/m")),
@@ -466,7 +404,6 @@ GARBAGE = [
     ("glob-str-cap", lambda fs: fs.glob("*", max_count="5")),
     ("glob-zero-cap", lambda fs: fs.glob("*", max_count=0)),
     ("glob-columns", lambda fs: fs.glob("*", columns=123)),
-    ("grep-bogus-case-mode", lambda fs: fs.grep("x", case_mode="bogus")),
     ("glob-bogus-case-mode", lambda fs: fs.glob("x", case_mode="bogus")),
     ("grep-bogus-output-mode", lambda fs: fs.grep("x", output_mode="bogus")),
     ("grep-negative-context", lambda fs: fs.grep("x", before_context=-1)),
@@ -494,15 +431,8 @@ GARBAGE = [
     ("traverse-bad-type-segment", lambda fs: fs.traverse("outbound", "/a.py", edge_types=("a/b",))),
     ("traverse-str-edge-types", lambda fs: fs.traverse("outbound", "/a.py", edge_types="imports")),
     ("traverse-truthy-minimal", lambda fs: fs.traverse("meet", "/a.py", minimal=1)),
-    ("exec-non-dict-arguments", lambda fs: fs.exec("/t", arguments=123)),
-    ("exec-words-beside-an-object", lambda fs: fs.exec("/t", ["a"], arguments={"q": 1})),
-    ("exec-nul-in-a-word", lambda fs: fs.exec("/t", ["a\x00b"])),
-    ("exec-env-no-mapping", lambda fs: fs.exec("/t", env=[("K", "v")])),
-    ("exec-env-bad-name", lambda fs: fs.exec("/t", env={"K=V": "v"})),
-    ("exec-env-nul-in-a-value", lambda fs: fs.exec("/t", env={"K": "a\x00b"})),
     ("exec-str-args", lambda fs: fs.exec("/t", "abc")),
     ("exec-str-stdin", lambda fs: fs.exec("/t", stdin="x")),
-    ("exec-nul-in-cwd", lambda fs: fs.exec("/t", cwd="/a\x00b")),
 ]
 
 

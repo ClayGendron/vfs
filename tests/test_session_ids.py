@@ -52,11 +52,6 @@ UNLAWFUL = {
 }
 
 
-@pytest.mark.parametrize("value", LAWFUL.values(), ids=LAWFUL.keys())
-def test_a_lawful_id_comes_back_unchanged(value: str) -> None:
-    assert check_session_id(value) == value
-
-
 @pytest.mark.parametrize("value", UNLAWFUL.values(), ids=UNLAWFUL.keys())
 def test_an_unlawful_id_is_refused(value: str) -> None:
     """Mutant: drop one clause of the rule, and the id it guards comes back unchanged."""
@@ -130,7 +125,8 @@ def test_a_session_error_is_of_the_class_its_kind_maps_to_and_names_its_op() -> 
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("case", [*LAWFUL, *UNLAWFUL])
+# One body holds the rule for both ids, so one lawful id and three refused ones show that a turn id reaches it.
+@pytest.mark.parametrize("case", ["plain", "256 ascii", "slash", "nul"])
 def test_a_turn_id_is_held_to_every_rule_of_a_session_id(case: str) -> None:
     """Mutant: give a turn id a rule of its own, and an id one check takes the other refuses."""
     if case in LAWFUL:

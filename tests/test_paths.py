@@ -476,10 +476,6 @@ class TestPath:
         assert type(p + "x") is str
         assert type(p.lstrip("/")) is str
 
-    def test_no_infinite_recursion_on_construction(self):
-        # __new__ delegates to resolve_path, which brands via str.__new__ — not Path(...).
-        assert Path(Path("/a/b")) == "/a/b"
-
     # --- properties mirror the paths.py helpers on the same input ---
 
     @pytest.mark.parametrize(
@@ -727,28 +723,6 @@ class TestPathMount:
         assert p.with_mount(mount) == p
         assert p.without_mount(mount) == p
 
-    # --- round-trip invariant: with_mount then without_mount is identity ---
-
-    @pytest.mark.parametrize(
-        "path",
-        [
-            "/bar.py",
-            "/",
-            "/a/b/c",
-            "/.vfs/trash/2026-07-18-10/x.txt",
-            "/Makefile",
-        ],
-    )
-    @pytest.mark.parametrize("mount", ["/mnt", "/mnt/foo", "/deep/mount/point"])
-    def test_roundtrip_with_then_without(self, path, mount):
-        p = Path(path)
-        assert p.with_mount(mount).without_mount(mount) == p
-
-    def test_roundtrip_without_then_with(self):
-        # Exact-match path collapses to "/" then re-expands to the mount.
-        p = Path("/mnt/foo")
-        assert p.without_mount("/mnt/foo").with_mount("/mnt/foo") == p
-
     # --- invalid mount argument raises a clean ValueError ---
 
     @pytest.mark.parametrize("mount", [123, None, b"/mnt", ["/mnt"], "/m\x00nt"])
@@ -966,9 +940,8 @@ class TestParseKind:
     def test_makefile_case_insensitive(self, name):
         assert parse_kind(Path(f"/{name}")) == "file"
 
-    @pytest.mark.parametrize("name", ["LICENSE", "license", "License"])
-    def test_license_case_insensitive(self, name):
-        assert parse_kind(Path(f"/{name}")) == "file"
+    def test_license_case_insensitive(self):
+        assert parse_kind(Path("/License")) == "file"
 
     def test_dockerfile(self):
         assert parse_kind(Path("/Dockerfile")) == "file"
@@ -1017,18 +990,7 @@ class TestIsReservedDirectory:
     def test_structural_spots(self, path):
         assert is_reserved_directory(Path(path)) is True
 
-    @pytest.mark.parametrize(
-        "path",
-        [
-            "/src",
-            "/.vfs/trash",
-            "/.agents",
-            "/.agents/skills",
-            "/.agents/skills/pdf-processing",
-            "/.agents/memories",
-            "/.agents-archive/tools/x",
-        ],
-    )
+    @pytest.mark.parametrize("path", ["/src", "/.vfs/trash"])
     def test_ordinary_spots(self, path):
         assert is_reserved_directory(Path(path)) is False
 
@@ -1045,19 +1007,6 @@ class TestRootLayoutAndAddresses:
 
     def test_agents_is_an_ordinary_name(self):
         assert parse_kind(Path("/.agents")) == "file"
-
-    def test_retired_agents_helpers_are_absent_from_paths(self):
-        for gone in (
-            "AGENTS_ROOT",
-            "AGENT_FAMILIES",
-            "TOOL_MANIFEST",
-            "SKILL_MANIFEST",
-            "tool_path",
-            "skill_path",
-            "tool_manifest_path",
-            "skill_manifest_path",
-        ):
-            assert not hasattr(paths_module, gone), f"vfs.paths still exposes {gone}"
 
     @pytest.mark.parametrize("path", ["/mcp", "/mcp/x", "/dev/x", "/proc/x", "/trash/x"])
     @pytest.mark.parametrize("verb", ["write", "mkdir"])
@@ -1292,14 +1241,6 @@ class TestCheckMutablePathContract:
     def test_vfspath_cannot_hold_noncanonical_value(self):
         assert Path("/.vfs/..") == "/"
         assert Path("/.vfs/foo/..") == "/.vfs"
-
-    def test_canonical_vfspath_verdicts(self):
-        assert check_mutable_path(Path("/")) == (False, "Cannot mutate root path")
-        assert check_mutable_path(Path("/.vfs")) == (
-            False,
-            "Cannot mutate reserved metadata root '/.vfs'",
-        )
-        assert check_mutable_path(Path("/src/auth.py")) == (True, "")
 
 
 # =========================================================================

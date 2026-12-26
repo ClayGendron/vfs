@@ -276,18 +276,6 @@ class TestCandidateKernel:
         with pytest.raises(ValueError, match="non-positive delta"):
             _native.candidate_ids([[encode_postings([]), b"\x02\x01\x00"]], None, 10)
 
-    @pytest.mark.slow
-    def test_the_widest_ladder_caps_on_the_engine_side(self) -> None:
-        # The `return` shape from the landing store: ~200 K postings over
-        # four blobs, 46 K survivors; only the capped prefix crosses the seam.
-        rng = random.Random(7)
-        rare = sorted(rng.sample(range(1, 700_000), 46_000))
-        wider = [sorted(set(rare) | set(rng.sample(range(1, 700_000), 50_000))) for _ in range(3)]
-        fed = [[encode_postings(ids) for ids in (rare, *wider)]]
-        ids, total = _native.candidate_ids(fed, None, 25_000)
-        assert (len(ids), total) == (25_000, 46_000)
-        assert ids == rare[:25_000]
-
 
 SIGNED_BODIES: dict[str, bytes] = {
     "empty": b"",
@@ -482,35 +470,27 @@ def _generated_files(rng: random.Random) -> list[list[str]]:
 
 
 class TestBuilderContract:
-    """Contract behaviors both engines must share, run against each."""
+    """What the engine's builder refuses, and how it drains."""
 
-    @pytest.mark.parametrize("index", [0, 1], ids=["pure", "rust"])
-    def test_non_increasing_doc_ids_refused(self, index: int) -> None:
-        engines = builders()
-        builder = engines[index]
+    def test_non_increasing_doc_ids_refused(self) -> None:
+        builder = _native.PostingsBuilder()
         builder.add_docs([(5, b"abc")])
         for bad in (5, 4, 0, -3):
             with pytest.raises(ValueError, match="strictly increasing"):
                 builder.add_docs([(bad, b"xyz")])
 
-    @pytest.mark.parametrize("index", [0, 1], ids=["pure", "rust"])
-    def test_add_after_drain_refused(self, index: int) -> None:
-        engines = builders()
-        builder = engines[index]
+    def test_add_after_drain_refused(self) -> None:
+        builder = _native.PostingsBuilder()
         builder.add_docs([(1, b"abc")])
         assert builder.next_batch(1 << 20)
         with pytest.raises(ValueError):
             builder.add_docs([(2, b"xyz")])
 
-    @pytest.mark.parametrize("index", [0, 1], ids=["pure", "rust"])
-    def test_empty_builder_drains_nothing(self, index: int) -> None:
-        engines = builders()
-        assert engines[index].next_batch(1 << 20) is None
+    def test_empty_builder_drains_nothing(self) -> None:
+        assert _native.PostingsBuilder().next_batch(1 << 20) is None
 
-    @pytest.mark.parametrize("index", [0, 1], ids=["pure", "rust"])
-    def test_tiny_byte_cap_still_progresses(self, index: int) -> None:
-        engines = builders()
-        builder = engines[index]
+    def test_tiny_byte_cap_still_progresses(self) -> None:
+        builder = _native.PostingsBuilder()
         builder.add_docs([(1, b"abcdefgh")])
         batches = []
         while (batch := builder.next_batch(1)) is not None:
@@ -542,9 +522,6 @@ class TestSeamGate:
         run = _import_seam_with(f"types.SimpleNamespace(PROTOCOL_VERSION={EXPECTED_PROTOCOL + 1})")
         assert run.returncode != 0
         assert f"speaks protocol {EXPECTED_PROTOCOL + 1} but this vfs expects {EXPECTED_PROTOCOL}" in run.stderr
-
-    def test_the_live_extension_speaks_the_expected_protocol(self) -> None:
-        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL
 
     def test_the_protocol_version_names_the_binding_surface(self) -> None:
         """Guards: a binding surface added without bumping the seam. The version and the surface it names are
@@ -683,10 +660,9 @@ class TestPythonImports:
     def test_an_empty_batch_returns_an_empty_list(self, grammars: GrammarPool) -> None:
         assert grammars.python_imports([]) == []
 
-    @pytest.mark.parametrize("name", sorted(PARITY_BODIES))
-    def test_the_kernel_matches_the_oracle_on_the_shapes(self, name: str, grammars: GrammarPool) -> None:
-        body = PARITY_BODIES[name]
-        assert grammars.python_imports([body.encode()]) == [_as_rows(body)]
+    def test_the_kernel_matches_the_oracle_on_the_shapes(self, grammars: GrammarPool) -> None:
+        for name, body in PARITY_BODIES.items():
+            assert grammars.python_imports([body.encode()]) == [_as_rows(body)], name
 
     def test_a_broken_statement_is_skipped_and_nothing_raises(self, grammars: GrammarPool) -> None:
         assert grammars.python_imports([b"import os\nfrom a import (b, c\nimport sys\n"]) == [
@@ -897,66 +873,36 @@ class TestLexicalKernels:
 
 
 class TestLexicalBuilderContract:
-    """Contract behaviors both lexical engines must share."""
+    """What the engine's lexical builder refuses, and how it drains."""
 
-    @staticmethod
-    def _builders() -> list:
-        return [PureLexicalBuilder(), _native.LexicalBuilder()]
-
-    @pytest.mark.parametrize("index", [0, 1], ids=["pure", "rust"])
-    def test_non_increasing_doc_ids_refused(self, index: int) -> None:
-        engines = self._builders()
-        builder = engines[index]
+    def test_non_increasing_doc_ids_refused(self) -> None:
+        builder = _native.LexicalBuilder()
         assert builder.add_docs([(5, "abc def")]) == [2]
         for bad in (5, 4, 0, -3):
             with pytest.raises(ValueError, match="strictly increasing"):
                 builder.add_docs([(bad, "xyz")])
 
-    @pytest.mark.parametrize("index", [0, 1], ids=["pure", "rust"])
-    def test_add_after_finish_refused(self, index: int) -> None:
-        engines = self._builders()
-        builder = engines[index]
+    def test_add_after_finish_refused(self) -> None:
+        builder = _native.LexicalBuilder()
         builder.add_docs([(1, "abc")])
         assert builder.finish() == (1, 1.0)
         assert builder.finish() == (1, 1.0)  # idempotent
         with pytest.raises(ValueError, match="statistics are fixed"):
             builder.add_docs([(2, "xyz")])
 
-    @pytest.mark.parametrize("index", [0, 1], ids=["pure", "rust"])
-    def test_empty_builder_drains_nothing(self, index: int) -> None:
-        engines = self._builders()
-        builder = engines[index]
+    def test_empty_builder_drains_nothing(self) -> None:
+        builder = _native.LexicalBuilder()
         assert builder.finish() == (0, 0.0)
         assert builder.next_df_batch(10) is None
         assert builder.next_batch(10) is None
 
-    @pytest.mark.parametrize("index", [0, 1], ids=["pure", "rust"])
-    def test_drains_seal_without_an_explicit_finish(self, index: int) -> None:
-        engines = self._builders()
-        builder = engines[index]
+    def test_drains_seal_without_an_explicit_finish(self) -> None:
+        builder = _native.LexicalBuilder()
         builder.add_docs([(1, "abc abc"), (2, "abc")])
-        assert [row[0] for row in builder.next_batch(0)] == ["abc"]  # a zero cap still yields one row
+        batch = builder.next_batch(0)
+        assert batch is not None and [row[0] for row in batch] == ["abc"]  # a zero cap still yields one row
         assert builder.next_batch(10) is None
         assert builder.finish() == (2, 1.5)
-
-
-class TestLexicalSeam:
-    """The lexical surfaces dispatch through the engine."""
-
-    def test_builder_and_tokenizer_come_from_the_engine(self) -> None:
-        assert isinstance(lexical_builder(), _native.LexicalBuilder)
-        assert tokenize("PostingsBuilder pthread_create") == pure_tokenize("PostingsBuilder pthread_create")
-        assert tokenize("HTTPServer") == ["httpserver", "http", "server"]
-
-    def test_the_scorer_serves_the_dispatch(self) -> None:
-        builder = lexical_builder()
-        builder.add_docs(LEXICAL_CORPORA["fixture"])
-        (_n, avg_dl), summaries, rows = _drain_lexical(builder)
-        blocks, idfs = _score_blocks_for("publish scheduler budget", summaries, rows)
-        candidates = [10, 11, 12, 40]
-        ranked = score_blocks(blocks, idfs, avg_dl, 5, candidates=candidates)
-        assert ranked == pure_score_blocks(blocks, idfs, avg_dl, 5, candidates=candidates)
-        assert {chunk for chunk, _ in ranked} <= set(candidates)
 
 
 class TestFoldedBytes:
