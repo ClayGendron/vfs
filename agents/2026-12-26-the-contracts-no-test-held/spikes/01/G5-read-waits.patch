@@ -1,0 +1,14 @@
+diff --git a/src/vfs/base.py b/src/vfs/base.py
+index 60fb26b19..615ee41a3 100644
+--- a/src/vfs/base.py
++++ b/src/vfs/base.py
+@@ -4856,8 +4856,7 @@ class AsyncVirtualFileSystem(Kernel):
+         holds the vids the call requires, by path; each storage is handed the keys of its own rows.
+         A ``request_key`` goes to the storage once its mount is found to keep answers.
+         """
+-        if _sees_bin((path,) if paths is None else paths):
+-            await self._tools_ready()
++        await self._tools_ready()
+         if not self._mounts:
+             return refused(op, closed_error(), answer=answer)
+         if paths is not None:

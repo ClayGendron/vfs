@@ -1,0 +1,13 @@
+diff --git a/src/vfs/base.py b/src/vfs/base.py
+index 60fb26b19..dd7f87f7a 100644
+--- a/src/vfs/base.py
++++ b/src/vfs/base.py
+@@ -370,7 +370,7 @@ _log: Final = logging.getLogger(__name__)
+ # The kinds that say a storage failed rather than refused, for which a retry may succeed; unavailable's children too.
+ _STORAGE_FAILURES: Final = frozenset({ErrorKind.timeout, ErrorKind.cancelled, ErrorKind.internal})
+ 
+-TOOLS_START_WAIT_MS: Final = 1000
++TOOLS_START_WAIT_MS: Final = 600_000
+ """How long a call that can see ``/bin`` waits on its process's start before it is answered from what is stored."""
+ 
+ TOOLS_RETRY_SECONDS: Final = 60

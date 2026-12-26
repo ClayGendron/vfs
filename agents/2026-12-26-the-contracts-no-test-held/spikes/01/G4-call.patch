@@ -1,0 +1,13 @@
+diff --git a/src/vfs/mcp/serve.py b/src/vfs/mcp/serve.py
+index 48b1e3235..b1989924b 100644
+--- a/src/vfs/mcp/serve.py
++++ b/src/vfs/mcp/serve.py
+@@ -816,7 +816,7 @@ def _build_server(
+         req_authority = resolve_authority(ctx)
+         with client_scope(_client_label(ctx)):
+             if surface == "cli":
+-                if params.name != CLI_TOOL_NAME or not _admits_cli(selection):
++                if params.name != CLI_TOOL_NAME or selection == frozenset():
+                     raise MCPError(mcp_types.INVALID_PARAMS, f"Unknown tool: {params.name}")
+                 return await tracker.run_shielded(
+                     call_cli(

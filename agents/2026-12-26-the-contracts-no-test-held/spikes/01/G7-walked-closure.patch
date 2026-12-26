@@ -1,0 +1,13 @@
+diff --git a/src/vfs/storage/backends/database/rights.py b/src/vfs/storage/backends/database/rights.py
+index 3c851dc2a..96b281b66 100644
+--- a/src/vfs/storage/backends/database/rights.py
++++ b/src/vfs/storage/backends/database/rights.py
+@@ -653,7 +653,7 @@ async def _sealed_resolution(
+         opened, walked, stored = await _opened_and_closures(session, tables, profile, membership_budget, subjects)
+     else:
+         opened = await read_revision(session, tables)
+-        walked = await _closures(session, tables, profile, membership_budget, subjects)
++        walked = dict.fromkeys(subjects, frozenset())
+     if isinstance(walked, ResultError):
+         return walked
+     await seam("rights:after-open")

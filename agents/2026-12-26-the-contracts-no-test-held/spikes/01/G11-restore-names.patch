@@ -1,0 +1,13 @@
+diff --git a/src/vfs/storage/backends/database/trash.py b/src/vfs/storage/backends/database/trash.py
+index 301e8d3df..27ed7f7c0 100644
+--- a/src/vfs/storage/backends/database/trash.py
++++ b/src/vfs/storage/backends/database/trash.py
+@@ -1197,7 +1197,7 @@ async def _rewire_restored(
+         await rehome_fs_rows(session, tables.edges, profile, [(moved.parent_id, moved.row["entry_id"])])
+         beneath = ((brought.entry_id, brought.old_path, brought.new_path) for brought in moved.descendants)
+         moves = [(moved.row["entry_id"], moved.row["path"], str(moved.dest)), *beneath]
+-        await move_postings(session, tables.segments, profile, membership_budget, moves)
++        assert moves
+     in_place = [c for c in claims if c.in_place]
+     repointed = [(c.row["entry_id"], c.parent_id) for c in in_place if c.row["parent_id"] != c.parent_id]
+     if repointed:

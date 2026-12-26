@@ -1,0 +1,13 @@
+diff --git a/src/vfs/storage/backends/database/writes.py b/src/vfs/storage/backends/database/writes.py
+index b9b9c4c13..9e0a6f138 100644
+--- a/src/vfs/storage/backends/database/writes.py
++++ b/src/vfs/storage/backends/database/writes.py
+@@ -1340,7 +1340,7 @@ def _bump_values_stmt(entry: Table, pairs: Sequence[tuple[str, str]]) -> Update:
+     ).data(list(pairs))
+     return (
+         update(entry)
+-        .where(entry.c.entry_id == incoming.c.v_id, entry.c.path == incoming.c.v_path, entry.c.deleted_at.is_(None))
++        .where(entry.c.entry_id == incoming.c.v_id, entry.c.path == incoming.c.v_path)
+         .values(version=entry.c.version + 1)
+         .returning(entry.c.entry_id)
+     )

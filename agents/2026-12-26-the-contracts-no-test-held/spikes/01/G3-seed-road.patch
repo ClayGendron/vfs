@@ -1,0 +1,13 @@
+diff --git a/src/vfs/storage/backends/database/traverse.py b/src/vfs/storage/backends/database/traverse.py
+index cb2f59a59..7dec54d61 100644
+--- a/src/vfs/storage/backends/database/traverse.py
++++ b/src/vfs/storage/backends/database/traverse.py
+@@ -274,7 +274,7 @@ async def resolve_seeds(
+         else:
+             road = await view.road(session, [mapping["path"] for mapping in doors])
+             for mapping in doors:
+-                if mapping["path"] in road:
++                if mapping:
+                     resolved[mapping["path"]] = _bare_node(mapping, 0)
+     return [resolved[path] for path in wanted if path in resolved], walled
+ 

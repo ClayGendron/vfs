@@ -1,0 +1,13 @@
+diff --git a/src/vfs/storage/backends/database/traverse.py b/src/vfs/storage/backends/database/traverse.py
+index cb2f59a59..2c7bceeb6 100644
+--- a/src/vfs/storage/backends/database/traverse.py
++++ b/src/vfs/storage/backends/database/traverse.py
+@@ -397,7 +397,7 @@ async def hop(
+         if deadline is not None and deadline.expired():
+             return rows
+         road = await view.road(session, {mapping["path"] for mapping in hidden_dirs})
+-        rows.extend(_hop_row(mapping, _bare_node(mapping, 0)) for mapping in hidden_dirs if mapping["path"] in road)
++        rows.extend(_hop_row(mapping, _bare_node(mapping, 0)) for mapping in hidden_dirs)
+     return rows
+ 
+ 

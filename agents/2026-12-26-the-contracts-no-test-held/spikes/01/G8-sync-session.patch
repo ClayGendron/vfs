@@ -1,0 +1,21 @@
+diff --git a/src/vfs/sync_session.py b/src/vfs/sync_session.py
+index 4ecb3a9d6..a94b1fbd1 100644
+--- a/src/vfs/sync_session.py
++++ b/src/vfs/sync_session.py
+@@ -272,7 +272,7 @@ class Session:
+         columns: AbstractSet[str] | Sequence[str] | None = None,
+     ) -> Rows[EntryRow]:
+         return self._result(
+-            "tree", Rows[EntryRow], self._session.tree, path, max_depth, after=after, limit=limit, columns=columns
++            "tree", Rows[EntryRow], self._session.tree, path, max_depth, limit=limit, columns=columns
+         )
+ 
+     # -------------------------------------------------------------------
+@@ -523,7 +523,6 @@ class Session:
+             globs_not=globs_not,
+             case_mode=case_mode,
+             fixed_strings=fixed_strings,
+-            word_regexp=word_regexp,
+             invert_match=invert_match,
+             before_context=before_context,
+             after_context=after_context,

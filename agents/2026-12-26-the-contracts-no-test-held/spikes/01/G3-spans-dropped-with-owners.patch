@@ -1,0 +1,13 @@
+diff --git a/src/vfs/storage/backends/database/ranges.py b/src/vfs/storage/backends/database/ranges.py
+index 095017a36..791650bb6 100644
+--- a/src/vfs/storage/backends/database/ranges.py
++++ b/src/vfs/storage/backends/database/ranges.py
+@@ -349,7 +349,7 @@ def row_visible(
+         pred, pred_binds = _in_restated_grants(entry.c.path, read, profile)
+         terms.append(pred)
+         binds += pred_binds
+-    elif span_pieces.points or span_pieces.opens:
++    elif not owner_pieces and (span_pieces.points or span_pieces.opens):
+         pred, pred_binds = in_pieces_counted(entry.c.path, span_pieces, profile)
+         terms.append(pred)
+         binds += pred_binds

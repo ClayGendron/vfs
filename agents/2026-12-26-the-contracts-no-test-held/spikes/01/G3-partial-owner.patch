@@ -1,0 +1,13 @@
+diff --git a/src/vfs/storage/backends/database/ranges.py b/src/vfs/storage/backends/database/ranges.py
+index 095017a36..71fbefd62 100644
+--- a/src/vfs/storage/backends/database/ranges.py
++++ b/src/vfs/storage/backends/database/ranges.py
+@@ -341,7 +341,7 @@ def row_visible(
+     if has_holes:
+         terms.append(and_(entry.c.everyone_level >= need, hole_free(entry.c.path, holes, profile)))
+         binds += 1 + _hole_free_binds(holes, profile)
+-    for found, owners in partial_groups.items():
++    for found, owners in ():
+         pred, pred_binds = in_pieces_counted(entry.c.path, found, profile)
+         terms.append(and_(_one_of(entry.c.owner_id, owners, profile), pred))
+         binds += 1 + pred_binds

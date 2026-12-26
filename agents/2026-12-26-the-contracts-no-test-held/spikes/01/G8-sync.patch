@@ -1,0 +1,12 @@
+diff --git a/src/vfs/sync.py b/src/vfs/sync.py
+index 821eb0a45..5ee939e93 100644
+--- a/src/vfs/sync.py
++++ b/src/vfs/sync.py
+@@ -871,7 +871,6 @@ class VirtualFileSystem(Kernel):
+             globs_not=globs_not,
+             case_mode=case_mode,
+             fixed_strings=fixed_strings,
+-            word_regexp=word_regexp,
+             invert_match=invert_match,
+             before_context=before_context,
+             after_context=after_context,

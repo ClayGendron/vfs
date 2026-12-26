@@ -1,0 +1,13 @@
+diff --git a/src/vfs/storage/grants.py b/src/vfs/storage/grants.py
+index e1fd5b20f..a35ba3607 100644
+--- a/src/vfs/storage/grants.py
++++ b/src/vfs/storage/grants.py
+@@ -582,7 +582,7 @@ class Rights:
+         after = at == 0 or self.spans[at - 1][1] < own[0][0]
+         before = at == len(self.spans) or own[-1][1] < self.spans[at][0]
+         if after and before:
+-            spans = RangeSet((*self.spans[:at], *own, *self.spans[at:]))
++            spans = RangeSet((*self.spans[:at], *own))
+         else:
+             spans = union(self.spans, RangeSet(own))
+         roots = tuple(sorted({*self.roots, folder}, key=_tree_order_key))

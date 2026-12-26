@@ -1,0 +1,13 @@
+diff --git a/src/vfs/storage/backends/database/ranges.py b/src/vfs/storage/backends/database/ranges.py
+index 095017a36..df3a2e72b 100644
+--- a/src/vfs/storage/backends/database/ranges.py
++++ b/src/vfs/storage/backends/database/ranges.py
+@@ -168,7 +168,7 @@ def visible_entries(
+     holed = [entry.c.everyone_level >= need, *within]
+     branches = [everyone]
+     branches += _branches(entry, column, ranges.arms, profile, below)
+-    branches += _branches(entry, column, ranges.holed_arms, profile, holed)
++    branches += _branches(entry, column, ranges.holed_arms, profile, holed[:1])
+     for owner, found in ranges.owners:
+         branches += _branches(entry, column, found, profile, [entry.c.owner_id == owner, *below])
+     for owner, found in ranges.holed_owners:
