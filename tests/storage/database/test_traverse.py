@@ -550,6 +550,8 @@ async def test_traverse_minimal_prune_and_induced_edges_stop_when_deadline_expir
     pairs = [("a", "n"), ("n", "o"), ("o", "m"), ("m", "b"), ("a", "x"), ("x", "c"), ("x", "m"), ("a", "y"), ("n", "x")]
     edges = [Edge(source=Path(names[a]), target=Path(names[b]), edge_type="cites") for a, b in pairs]
     assert (await storage.mkedge(edges=edges)).success is True
+    # The statements on the edges are listened to below, and a statistics pass analyzes the same table.
+    await storage._host.settle_statistics()
 
     # 1. Expire during minimal prune iteration 1 (running off the event loop): iteration 2 stops with wall warning.
     prune_calls = [0]
