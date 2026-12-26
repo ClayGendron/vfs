@@ -1,0 +1,58 @@
+##### START_WAIT_MS=as the suite sets it, no bound
+..                                                                       [100%]
+writes of tools' entries: 3
+tests/kernel_store/test_store.py::test_a_mount_read_returns_while_the_store_writer_is_held
+  at   0.30 s  took   0.20 s  call  write
+  at   0.50 s  took   5.01 s  sql   BEGIN IMMEDIATE -> database is locked task of _analysis_transaction:965
+  at   0.50 s  took   0.02 s  call  read
+  at   0.52 s  took  20.39 s  call  grep
+  at   0.52 s  took  20.36 s  wait  _tools_ready
+  at   0.55 s  took   5.01 s  sql   BEGIN IMMEDIATE -> database is locked task of marked:155
+  at   0.55 s  took   5.01 s  sql   BEGIN IMMEDIATE -> database is locked task of marked:155
+  at   5.61 s  took   5.01 s  sql   BEGIN IMMEDIATE -> database is locked task of marked:155
+  at   5.61 s  took   5.01 s  sql   BEGIN IMMEDIATE -> database is locked task of marked:155
+  at  10.69 s  took   5.01 s  sql   BEGIN IMMEDIATE -> database is locked task of marked:155
+  at  10.70 s  took   5.01 s  sql   BEGIN IMMEDIATE -> database is locked task of marked:155
+  at  15.88 s  took   5.01 s  sql   BEGIN IMMEDIATE -> database is locked task of marked:155
+  at  15.90 s  took   5.01 s  sql   BEGIN IMMEDIATE -> database is locked task of marked:155
+  at  20.91 s  took   0.01 s  call  glob
+  at  20.92 s  took   0.01 s  call  search
+  at  20.93 s  took   0.02 s  call  edit
+  at  20.95 s  took   0.01 s  call  read
+  at  20.96 s  took   0.03 s  call  close
+tests/test_call_log_losses.py::test_a_writer_that_never_landed_a_flush_is_not_seen[file]
+  at   0.10 s  took  20.33 s  call  ls
+  at   0.10 s  took  20.32 s  wait  _tools_ready
+  at   0.11 s  took   5.01 s  sql   BEGIN IMMEDIATE -> database is locked task of marked:155
+  at   5.15 s  took   5.01 s  sql   BEGIN IMMEDIATE -> database is locked task of marked:155
+  at  10.24 s  took   5.01 s  sql   BEGIN IMMEDIATE -> database is locked task of marked:155
+  at  15.41 s  took   5.01 s  sql   BEGIN IMMEDIATE -> database is locked task of marked:155
+  at  20.67 s  took   0.01 s  call  close
+  at  20.75 s  took   0.12 s  call  ls
+  at  20.75 s  took   0.08 s  wait  _tools_ready
+  at  20.87 s  took   0.01 s  call  close
+2 passed in 42.78s
+##### START_WAIT_MS=1000
+..                                                                       [100%]
+writes of tools' entries: 3
+tests/kernel_store/test_store.py::test_a_mount_read_returns_while_the_store_writer_is_held
+  at   0.22 s  took   0.13 s  call  write
+  at   0.36 s  took   0.01 s  call  read
+  at   0.37 s  took   1.02 s  call  grep
+  at   0.37 s  took   1.00 s  wait  _tools_ready
+  at   0.38 s  took   1.13 s  sql   BEGIN IMMEDIATE task of marked:155
+  at   0.40 s  took   1.03 s  sql   BEGIN IMMEDIATE task of marked:155
+  at   1.39 s  took   0.01 s  call  glob
+  at   1.39 s  took   0.01 s  call  search
+  at   1.40 s  took   0.02 s  call  edit
+  at   1.42 s  took   0.00 s  call  read
+  at   1.42 s  took   0.11 s  call  close
+tests/test_call_log_losses.py::test_a_writer_that_never_landed_a_flush_is_not_seen[file]
+  at   0.07 s  took   1.01 s  call  ls
+  at   0.07 s  took   1.00 s  wait  _tools_ready
+  at   0.08 s  took   5.01 s  sql   BEGIN IMMEDIATE -> database is locked task of marked:155
+  at   1.36 s  took   3.74 s  call  close
+  at   5.13 s  took   0.08 s  call  ls
+  at   5.13 s  took   0.06 s  wait  _tools_ready
+  at   5.22 s  took   0.01 s  call  close
+2 passed in 7.05s

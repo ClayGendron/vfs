@@ -1,0 +1,26 @@
+sq-base: nothing deselected
+-------------------------------------
+TOTAL   48144      0   100%
+
+247 files skipped due to complete coverage.
+
+sq-B: the rows of high and medium confidence deselected, folds included
+src/vfs/mcp/__main__.py                           3      3     0%   3-7
+src/vfs/mcp/schemas.py                          504      8    98%   339-340, 510-511, 637-638, 761-762
+src/vfs/mcp/serve.py                            521      1    99%   731
+src/vfs/mcp_servers/directory.py                662      1    99%   753
+src/vfs/storage/backends/database/keyset.py     109      2    98%   290, 292
+src/vfs/storage/backends/database/rights.py    1064      1    99%   1767
+src/vfs/storage/backends/database/writes.py     484      1    99%   1112
+
+sq-final and sq-six-final: final-cut deselected, without and with the cheaper-tests patches
+src/vfs/mcp_servers/directory.py     662      1    99%   753
+
+The only cover, by a run of B alone with contexts:
+mcp/__main__.py 3-7: test_mcp_main_module_imports_the_serve_command_main
+mcp/schemas.py 339-340, 510-511, 637-638, 761-762: test_kind_schema_refuses_non_wire_kind, test_parse_param_refuses_non_wire_kind
+mcp/serve.py 731: test_admits_cli_returns_false_for_verbs_selection
+mcp_servers/directory.py 753: test_the_warning_of_a_server_that_is_down
+keyset.py 290, 292: the folded cases of test_a_bad_page_is_refused_before_any_read, which still run in one loop
+rights.py 1767: the folded cases of test_anonymous_is_unauthenticated_on_every_verb_of_a_private_mount, which still run in one loop
+writes.py 1112: test_classifier_redrive_mode_raises_for_any_miss

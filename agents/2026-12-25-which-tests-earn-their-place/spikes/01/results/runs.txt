@@ -1,0 +1,13 @@
+sq-base rc=0 wall=1033.953351265 boot=4153 | 17484 passed, 20 skipped, 8 warnings in 1029.89s (0:17:09)
+sq-B rc=1 wall=889.819065473 boot=5112 | 13479 passed, 7 skipped, 6 warnings in 886.69s (0:14:46)
+sq-onlyB rc=1 wall=283.433903239 boot=5417 | 4005 passed, 13 skipped, 2 warnings in 281.11s (0:04:41)
+sq-final rc=0 wall=730.577284761 boot=17491 | 14898 passed, 7 skipped, 6 warnings in 727.80s (0:12:07)
+sq-six-final rc=1 wall=552.914264301 boot=18061 | 1 failed, 14897 passed, 7 skipped, 6 warnings in 549.99s (0:09:09)
+sq-base-late rc=0 wall=891.328001468 boot=18953 | 17484 passed, 20 skipped, 8 warnings in 888.80s (0:14:48)
+q-memory rc=0 wall=49.032382381 boot=19013 | 888 passed, 13 skipped, 1 warning in 47.65s
+q-sqlite rc=0 wall=58.186716013 boot=19071 | 901 passed, 3 warnings in 56.36s
+q-seeds rc=0 wall=18.804437487 boot=19090 | 188 passed, 44 deselected in 17.28s
+q-paging rc=0 wall=2.761676412 boot=19093 | 1011 passed in 1.36s
+q-long rc=0 wall=360.988437966 boot=19454 | 17 passed, 2 deselected, 1 warning in 358.29s (0:05:58)
+pg-base rc=0 wall=1107.533151882 boot=20572 | 1739 passed, 18669 deselected, 3 warnings in 1092.98s (0:18:12)
+pg-final rc=0 wall=1011.252718305 boot=21584 | 1628 passed, 18780 deselected, 3 warnings in 998.21s (0:16:38)
