@@ -69,6 +69,8 @@ if TYPE_CHECKING:
 # The shared contracts and pins assert outside a test module: rewritten, a failed comparison prints both sides.
 HELPER_PACKAGES: Final = ("tests.lint", "tests.ranking", "tests.support")
 pytest.register_assert_rewrite(*HELPER_PACKAGES)
+HARNESS_PLUGINS: Final = ("tests.support.server_schemas",)
+"""The helper modules with hooks of their own, each registered as the run is configured and so rewritten first."""
 
 HANG_DIR_VAR: Final = "VFS_TEST_HANG_DIR"
 """Where each worker's file of hung tests goes; ``test-hangs/`` under the root when unset."""
@@ -109,6 +111,8 @@ def pytest_configure(config: pytest.Config) -> None:
     """
     _require_programs(config)
     asyncio.set_event_loop(None)
+    for name in HARNESS_PLUGINS:
+        config.pluginmanager.import_plugin(name)
 
 
 @pytest.hookimpl(trylast=True)

@@ -1,10 +1,18 @@
 """A fresh schema per test on the real-engine legs.
 
 vfs's table names are fixed, so a running server isolates two mounts by
-schema. Each engine-leg test gets its own uniquely named schema, created
-before the backend's first touch and dropped (with every table in it)
-after. That keeps the legs reentrant: concurrent runs against one server
-never tear each other down.
+schema. Each engine-leg test gets a schema of its own, created before the
+backend's first touch and dropped (with every table in it) after. That
+keeps the legs reentrant: concurrent runs against one server never tear
+each other down.
+
+A name is new to the server the first time a process uses it, and no two
+processes share one. A process uses its dropped names again, because vfs
+keeps its tables' model by schema name and a new name builds all of it
+anew. A name waits for that until its test has ended and closed what it
+opened, and a name whose drop failed is never used again. The schemas
+are made and dropped on one connection that the process keeps.
+``tests/conftest.py`` registers this module as a plugin for its two hooks.
 
     async with server_storage("VFS_TEST_POSTGRES_URL") as storage:
         await storage.mkdir(path=Path("/docs"))
@@ -31,10 +39,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 from contextlib import asynccontextmanager, contextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 from uuid import uuid4
 
+import psycopg
 import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
@@ -46,15 +56,16 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Generator
 
     from sqlalchemy.engine import URL
-    from sqlalchemy.ext.asyncio import AsyncConnection
 
     from vfs.storage.backends.database import DatabaseStorage
 
-# Per dialect: the statement that makes a schema, and the one that removes it.
-_SCHEMA_DDL: dict[str, tuple[str, str]] = {
-    "postgresql": ("CREATE SCHEMA {schema}", "DROP SCHEMA {schema} CASCADE"),
-}
-
+_FREE: Final[list[str]] = []
+"""The names whose schemas are dropped and whose tests have ended, each free to be used again."""
+_DROPPED: Final[list[str]] = []
+"""The names the running test has dropped: something it left open may still write there until it ends."""
+_CONNECTIONS: Final[dict[str, psycopg.Connection]] = {}
+"""The connection this process keeps for each server, for the schemas' own statements alone."""
+_CONNECTING: Final = threading.Lock()
 
 _SCHEMA_PRESENT = text("SELECT 1 FROM pg_namespace WHERE nspname = :schema")
 _TABLES_IN = text("SELECT count(*) FROM pg_tables WHERE schemaname = :schema")
@@ -88,14 +99,15 @@ async def server_storage(env_var: str, **options: Any) -> AsyncGenerator[Postgre
     url = os.environ.get(env_var)
     if not url:
         pytest.skip(f"{env_var} is not set")
-    schema = f"vfs_t_{uuid4().hex[:12]}"
-    await _apply(url, schema, create=True)
+    schema = _schema_name()
+    # Off the loop: a drop may wait for a transaction that this loop must still turn to end.
+    await asyncio.to_thread(_send, url, f"CREATE SCHEMA {schema}")
     storage = PostgresStorage(url=url, schema=schema, **options)
     try:
         yield storage
     finally:
         await storage.close()
-        await _apply(url, schema, create=False)
+        await asyncio.to_thread(_drop, url, schema)
 
 
 @contextmanager
@@ -103,19 +115,18 @@ def server_schema(env_var: str) -> Generator[tuple[str, str]]:
     """A schema of its own on the server named by *env_var*, for a caller that owns its loop.
 
     Skips when *env_var* is unset. Yields the URL and the schema name; the
-    caller builds and closes its own backend on whatever loop it runs. Each
-    schema statement runs under its own ``asyncio.run`` on a short-lived
-    engine, so nothing here binds to the caller's loop.
+    caller builds and closes its own backend on whatever loop it runs. The
+    schema's statements use no loop, so nothing here binds to the caller's.
     """
     url = os.environ.get(env_var)
     if not url:
         pytest.skip(f"{env_var} is not set")
-    schema = f"vfs_t_{uuid4().hex[:12]}"
-    asyncio.run(_apply(url, schema, create=True))
+    schema = _schema_name()
+    _send(url, f"CREATE SCHEMA {schema}")
     try:
         yield url, schema
     finally:
-        asyncio.run(_apply(url, schema, create=False))
+        _drop(url, schema)
 
 
 @asynccontextmanager
@@ -209,21 +220,43 @@ def sibling(env_var: str, storage: DatabaseStorage, **options: Any) -> PostgresS
 
 
 # ---------------------------------------------------------------------------
+# What a process keeps from test to test
+# ---------------------------------------------------------------------------
+
+
+def pytest_runtest_logfinish() -> None:
+    """Let the names a test dropped be used again, now that its whole teardown has ended."""
+    _FREE.extend(_DROPPED)
+    _DROPPED.clear()
+
+
+def pytest_unconfigure() -> None:
+    """Close the connections kept for the schemas' statements, at the end of the run."""
+    while _CONNECTIONS:
+        _CONNECTIONS.popitem()[1].close()
+
+
+# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 
 
-async def _apply(url: str, schema: str, *, create: bool) -> None:
-    """Create or drop *schema* on the server at *url*, on a short-lived engine."""
-    engine = create_async_engine(url)
-    try:
-        async with engine.begin() as conn:
-            await _run(conn, schema, create=create)
-    finally:
-        await engine.dispose()
+def _schema_name() -> str:
+    """A name an ended test dropped, else one new to the server."""
+    return _FREE.pop() if _FREE else f"vfs_t_{uuid4().hex[:12]}"
 
 
-async def _run(conn: AsyncConnection, schema: str, *, create: bool) -> None:
-    """The dialect's schema statement."""
-    make, remove = _SCHEMA_DDL[conn.dialect.name]
-    await conn.execute(text((make if create else remove).format(schema=schema)))
+def _drop(url: str, schema: str) -> None:
+    """Drop *schema* with everything in it, and keep its name for a later test only once that has landed."""
+    _send(url, f"DROP SCHEMA {schema} CASCADE")
+    _DROPPED.append(schema)
+
+
+def _send(url: str, statement: str) -> None:
+    """Run *statement* on the server at *url*, committed alone, on the connection kept for it."""
+    with _CONNECTING:
+        kept = _CONNECTIONS.get(url)
+        if kept is None or kept.closed:
+            plain = make_url(url).set(drivername="postgresql").render_as_string(hide_password=False)
+            kept = _CONNECTIONS[url] = psycopg.connect(plain, autocommit=True)
+    kept.execute(statement.encode())
