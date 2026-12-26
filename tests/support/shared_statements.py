@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import pytest
 from sqlalchemy.engine import Dialect
-from sqlalchemy.util import LRUCache, memoized_property
+from sqlalchemy.util import LRUCache, memoized_instancemethod, memoized_property
 
 from vfs.storage.backends.database import core
 
@@ -43,6 +43,8 @@ _NUMBERS: Final[dict[tuple[Any, ...], int]] = {}
 """A number for each set of a dialect's facts, so that a key holds the number and not the facts."""
 _NEXT: Final = itertools.count()
 _OWN: Final = core.create_async_engine
+_TIMES: Final = frozenset({"_invalidate_schema_cache_asof"})
+"""When asyncpg last saw a table made or changed, which the dialect holds."""
 _PLAIN: Final = (str, int, float, tuple, type(None))
 
 
@@ -70,6 +72,13 @@ def pytest_configure() -> None:
     vars(core)["create_async_engine"] = _create_async_engine
 
 
+def facts_of(dialect: Dialect) -> tuple[Any, ...]:
+    """Everything that tells *dialect* from another, but what its use leaves on it: a memo, or a time."""
+    kind = type(dialect)
+    told = ((name, held) for name, held in vars(dialect).items() if not _is_left_by_use(kind, name, held))
+    return (kind, *((name, _fact(held)) for name, held in told))
+
+
 @pytest.fixture
 def statements_of_one_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     """Leave each engine a test makes the cache SQLAlchemy gives it."""
@@ -95,15 +104,18 @@ def _shared_key(key: Any) -> tuple[Any, ...]:
             "Read the new key and change tests/support/shared_statements.py, or engines share what they must not"
         )
         raise RuntimeError(msg)
-    dialect = key[0]
-    kind = type(dialect)
-    # A memoized attribute is worked out from the others, and appears in the middle of a first compile.
-    told = {n: held for n, held in vars(dialect).items() if not isinstance(getattr(kind, n, None), memoized_property)}
-    facts = (kind, *((name, _fact(held)) for name, held in told.items()))
+    facts = facts_of(key[0])
     number = _NUMBERS.get(facts)
     if number is None:
         number = _NUMBERS.setdefault(facts, next(_NEXT))
     return (number, *key[1:])
+
+
+def _is_left_by_use(kind: type[Dialect], name: str, held: Any) -> bool:
+    """Whether an attribute is worked out from the others when first asked for, or is a time."""
+    if name in _TIMES or isinstance(getattr(kind, name, None), memoized_property):
+        return True
+    return getattr(held, "__qualname__", "").startswith(f"{memoized_instancemethod.__name__}.")
 
 
 def _fact(held: Any) -> Any:

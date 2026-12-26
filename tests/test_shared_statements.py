@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import weakref
 from typing import TYPE_CHECKING, Any
@@ -10,7 +11,10 @@ import pytest
 from sqlalchemy import Column, Integer, MetaData, Table, event, insert, select
 
 from tests.support import shared_statements
+from tests.support.server_schemas import server_storage
 from tests.support.shared_statements import SharedStatements
+from vfs import Entry
+from vfs.authority import Authority
 from vfs.models.rows import build_vfs_tables
 from vfs.storage.backends.database.core import EngineCore
 from vfs.storage.backends.memory import InMemoryStorage
@@ -21,6 +25,13 @@ if TYPE_CHECKING:
     from sqlalchemy import Insert, Select
     from sqlalchemy.engine.interfaces import Compiled
 
+    from vfs.storage.backends.database import DatabaseStorage
+
+EVERY_ENGINE = [
+    pytest.param(None, id="sqlite"),
+    pytest.param("VFS_TEST_POSTGRES_URL", marks=pytest.mark.postgres, id="postgres"),
+    pytest.param("VFS_TEST_POSTGRES_PSYCOPG_URL", marks=pytest.mark.postgres_psycopg, id="psycopg"),
+]
 T = Table("t", MetaData(), Column("id", Integer, primary_key=True))
 OPTION_UNREAD = (
     "SQLAlchemy did not read the execution option compiled_cache that tests/support/shared_statements.py sets: "
@@ -57,6 +68,25 @@ async def test_two_engines_compile_one_statement_once(core: Callable[[], EngineC
     second = await _compiled(core(), select(T))
     assert second is first
     assert len(store) == 1
+
+
+@pytest.mark.parametrize("env_var", EVERY_ENGINE)
+async def test_two_storages_in_use_have_equal_facts(env_var: str | None) -> None:
+    """Guards a mark that use leaves on a dialect told as a fact of it: no engine would share a statement again."""
+    facts = []
+    for _ in range(2):
+        async with contextlib.AsyncExitStack() as closing:
+            if env_var is None:
+                storage: DatabaseStorage = InMemoryStorage()
+                closing.push_async_callback(storage.close)
+            else:
+                storage = await closing.enter_async_context(server_storage(env_var))
+            assert (await storage.first_touch()).success
+            assert (
+                await storage.write(entries=[Entry(path="/a.txt", content="a")], authority=Authority.system())
+            ).success
+            facts.append(shared_statements.facts_of(storage._host.engine.sync_engine.dialect))
+    assert facts[0] == facts[1]
 
 
 def test_a_key_of_a_new_form_fails_in_words() -> None:
