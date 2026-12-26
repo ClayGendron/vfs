@@ -3270,6 +3270,8 @@ async def test_a_deleted_share_stops_being_a_road_and_a_sealed_tmp_stays_out_of_
     storage._host.keeps_folders = True
     try:
         caller, _ = await _seed_shared_mount(storage, user_dirs=45, shares=40)
+        # Everyone may read /tmp by its posture, so the seal alone keeps it out.
+        assert (await storage.set_posture(path=Path("/tmp"), posture="read", authority=SYSTEM)).success is True
         # The caller's own directory, and each share's: 40 of the 45, u0001's told apart as it goes.
         roads = {"/users/alice", "/users/u0000", *(f"/users/u{i:04d}" for i in range(2, 40))}
         documents = {"/users/alice/home.txt", *(f"{road}/doc.txt" for road in roads if road != "/users/alice")}

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import select
@@ -13,6 +13,7 @@ from sqlalchemy import select
 import vfs.base as base_module
 import vfs.catalogue as catalogue_module
 from tests.support.base_doubles import RecorderStorage
+from tests.support.database_helpers import _waits_out_every_lock
 from vfs import (
     AsyncVirtualFileSystem,
     Authority,
@@ -49,6 +50,7 @@ from vfs.tools import TOOLS_LOGGER
 
 if TYPE_CHECKING:
     import pathlib
+    from collections.abc import Callable
 
 BIN = Path("/bin")
 
@@ -365,45 +367,54 @@ async def test_beside_a_held_writer_the_first_listing_waits_the_shipped_bound_an
 ) -> None:
     """Guards how long a read may wait on a writer: a second, once a start, and never for a plain ``read``.
 
-    A rival holds SQLite's writer, so the start that stores ``/bin`` cannot end. The bound is read off the
-    wait and passed at once, and each read then answers from what is stored. The bound is the shipped one,
-    taken as this module is imported, before the run lifts it for every other test.
+    A rival holds SQLite's writer, so the start that stores ``/bin`` cannot end, however long the machine
+    takes. The bound is read off the timers the reads set on the event loop, whatever call sets them, and each
+    timer fires at once, so each read then answers from what is stored. The bound is the shipped one, taken
+    as this module is imported, before the run lifts it for every other test.
     """
     monkeypatch.setattr(base_module, "TOOLS_START_WAIT_MS", SHIPPED_START_WAIT_MS)
     storage = SQLiteStorage(path=tmp_path / "held.db")
+    _waits_out_every_lock(storage)
     assert (await storage.write(entries=[Entry(path=Path("/f.txt"), content="lantern")], authority=SYSTEM)).success
     fs = AsyncVirtualFileSystem(storage=storage, log=False)
-    waits: list[float | None] = []
-    real = asyncio.wait
+    waits: list[float] = []
+    loop, reader = asyncio.get_running_loop(), asyncio.current_task()
+    call_at = loop.call_at
 
-    async def wait(tasks, *, timeout=None, **kwargs):
-        if fs._tools_start is not None and fs._tools_start[1] in tasks:
-            waits.append(timeout)
-            timeout = 0
-        return await real(tasks, timeout=timeout, **kwargs)
+    def lapse(when: float, callback: Callable[..., object], *args: object, **kwargs: Any) -> asyncio.TimerHandle:
+        # Only a timer of the reader's own task: the start it waits on sets some of its own.
+        if asyncio.current_task() is reader:
+            waits.append(round(when - loop.time(), 1))
+            when = loop.time()
+        return call_at(when, callback, *args, **kwargs)
 
-    monkeypatch.setattr(asyncio, "wait", wait)
     unstored = ("/dev", "/f.txt", "/home", "/mcp", "/trash")
     reads = {
         "ls": (lambda: fs.ls("/", authority=SYSTEM), unstored),
         "grep": (lambda: fs.grep("lantern", allow_scan=True, authority=SYSTEM), ("/f.txt",)),
+        "tree": (lambda: fs.tree("/", authority=SYSTEM), unstored),
+        "glob": (lambda: fs.glob("*.txt", authority=SYSTEM), ("/f.txt",)),
+        "search": (lambda: fs.search("lantern", authority=SYSTEM), ("/f.txt",)),
+        "stat": (lambda: fs.stat("/bin", authority=SYSTEM), ()),
+        "read": (lambda: fs.read("/f.txt", authority=SYSTEM), ("/f.txt",)),
     }
     rival = sqlite3.connect(tmp_path / "held.db", isolation_level=None)
     try:
-        rival.execute("BEGIN IMMEDIATE")
-        assert (await fs.read("/f.txt", authority=SYSTEM)).one().content == "lantern"
-        assert (waits, fs._tools_start) == ([], None)
-        for verb in (first, *reads):
-            call, stored = reads[verb]
-            answer = await call()
-            assert (answer.success, answer.paths) == (True, stored), verb
-            assert waits == [1.0], verb
-        assert (await fs.read("/f.txt", authority=SYSTEM)).success
-        assert waits == [1.0]
-        assert len(fs._tools_running) == 1
-        rival.execute("ROLLBACK")
-        await asyncio.gather(*fs._tools_running)
-        assert (await fs.ls("/", authority=SYSTEM)).paths == ("/bin", *unstored)
+        # A read that waited with no bound would hang here: this ends it, so the rival is let go.
+        async with asyncio.timeout(60):
+            monkeypatch.setattr(loop, "call_at", lapse)
+            rival.execute("BEGIN IMMEDIATE")
+            assert (await fs.read("/f.txt", authority=SYSTEM)).one().content == "lantern"
+            assert (waits, fs._tools_start) == ([], None)
+            for verb in (first, *reads):
+                call, stored = reads[verb]
+                answer = await call()
+                assert (answer.success, answer.paths) == (verb != "stat", stored), verb
+                assert waits == [1.0], verb
+            assert len(fs._tools_running) == 1
+            rival.execute("ROLLBACK")
+            await asyncio.gather(*fs._tools_running)
+            assert (await fs.ls("/", authority=SYSTEM)).paths == ("/bin", *unstored)
     finally:
         rival.close()
         await fs.close()

@@ -536,6 +536,7 @@ class TestWriteVsTopologyCoherence:
         """Guards a file filed live beneath a directory a rival sent to the trash, on the arm Postgres runs.
 
         The deleted parent keeps its id and its path, so its liveness alone tells it from the live one.
+        Only its SQL is read, since SQLite cannot parse the statement and so no row can be judged without a server.
         """
         sql = str(_bump_values_stmt(build_vfs_tables().entry, [("A" * 26, "/a")]).compile(dialect=postgresql.dialect()))
         assert "vfs_entries.deleted_at IS NULL" in sql.partition("WHERE")[2]
