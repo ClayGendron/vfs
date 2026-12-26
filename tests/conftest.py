@@ -69,7 +69,7 @@ if TYPE_CHECKING:
 # The shared contracts and pins assert outside a test module: rewritten, a failed comparison prints both sides.
 HELPER_PACKAGES: Final = ("tests.lint", "tests.ranking", "tests.support")
 pytest.register_assert_rewrite(*HELPER_PACKAGES)
-HARNESS_PLUGINS: Final = ("tests.support.server_schemas",)
+HARNESS_PLUGINS: Final = ("tests.support.server_schemas", "tests.support.replayed_tables")
 """The helper modules with hooks of their own, each registered as the run is configured and so rewritten first."""
 
 HANG_DIR_VAR: Final = "VFS_TEST_HANG_DIR"

@@ -59,6 +59,8 @@ if TYPE_CHECKING:
 
     from vfs.storage.backends.database import DatabaseStorage
 
+OWNERS: Final[dict[str, str | None]] = {}
+"""The schemas made here and not yet dropped, each with the role that made it and so owns it."""
 _FREE: Final[list[str]] = []
 """The names whose schemas are dropped and whose tests have ended, each free to be used again."""
 _DROPPED: Final[list[str]] = []
@@ -99,9 +101,8 @@ async def server_storage(env_var: str, **options: Any) -> AsyncGenerator[Postgre
     url = os.environ.get(env_var)
     if not url:
         pytest.skip(f"{env_var} is not set")
-    schema = _schema_name()
     # Off the loop: a drop may wait for a transaction that this loop must still turn to end.
-    await asyncio.to_thread(_send, url, f"CREATE SCHEMA {schema}")
+    schema = await asyncio.to_thread(_make, url)
     storage = PostgresStorage(url=url, schema=schema, **options)
     try:
         yield storage
@@ -121,8 +122,7 @@ def server_schema(env_var: str) -> Generator[tuple[str, str]]:
     url = os.environ.get(env_var)
     if not url:
         pytest.skip(f"{env_var} is not set")
-    schema = _schema_name()
-    _send(url, f"CREATE SCHEMA {schema}")
+    schema = _make(url)
     try:
         yield url, schema
     finally:
@@ -241,13 +241,17 @@ def pytest_unconfigure() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _schema_name() -> str:
-    """A name an ended test dropped, else one new to the server."""
-    return _FREE.pop() if _FREE else f"vfs_t_{uuid4().hex[:12]}"
+def _make(url: str) -> str:
+    """Make a schema under a name an ended test dropped, else one new to the server, and answer the name."""
+    schema = _FREE.pop() if _FREE else f"vfs_t_{uuid4().hex[:12]}"
+    _send(url, f"CREATE SCHEMA {schema}")
+    OWNERS[schema] = make_url(url).username
+    return schema
 
 
 def _drop(url: str, schema: str) -> None:
     """Drop *schema* with everything in it, and keep its name for a later test only once that has landed."""
+    OWNERS.pop(schema, None)
     _send(url, f"DROP SCHEMA {schema} CASCADE")
     _DROPPED.append(schema)
 
