@@ -16,7 +16,9 @@
 # Each host port is 15400 plus the Postgres major version: 15415 for 15,
 # 15419 for 19. It stays off 5432, which a local install may hold, and below
 # 32768, where Linux starts handing out ports to outgoing connections, so a
-# runner's own connection never holds a port a container must bind.
+# runner's own connection never holds a port a container must bind. CI
+# publishes the ports too and connects by the container's own address
+# (scripts/postgres_url.sh), which spares each round trip docker's proxy.
 
 name: vfs-test
 

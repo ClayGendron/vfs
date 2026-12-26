@@ -17,6 +17,7 @@ on:
       - "pyproject.toml"
       - "scripts/install_built.sh"
       - "scripts/built_extension.py"
+      - "scripts/postgres_url.sh"
       - ".github/workflows/extension.yml"
       - ".github/workflows/test-dialects.yml"
   pull_request:
@@ -28,6 +29,7 @@ on:
       - "pyproject.toml"
       - "scripts/install_built.sh"
       - "scripts/built_extension.py"
+      - "scripts/postgres_url.sh"
       - ".github/workflows/extension.yml"
       - ".github/workflows/test-dialects.yml"
   workflow_dispatch:
@@ -57,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Each tested version is a compose service of its own, on its own port.
+        # Each tested version is a compose service of its own; the port is the one a laptop reaches it by.
         include:
           - version: "15"
             service: postgres15
@@ -82,8 +84,6 @@ jobs:
     env:
       # `uv run` would sync the project first, and so build it again.
       UV_NO_SYNC: "1"
-      VFS_TEST_POSTGRES_URL: "${{ !matrix.driver && format('postgresql+asyncpg://vfs:vfs@localhost:{0}/vfs', matrix.port) || '' }}"
-      VFS_TEST_POSTGRES_PSYCOPG_URL: "${{ matrix.driver == 'psycopg' && format('postgresql+psycopg://vfs:vfs@localhost:{0}/vfs', matrix.port) || '' }}"
     steps:
       - uses: actions/checkout@v6
 
@@ -94,6 +94,12 @@ jobs:
       # Naming the service activates its profile; --wait blocks on the healthcheck, which probes query-readiness.
       - name: Start Postgres ${{ matrix.version }}
         run: docker compose -f docker/compose.test.yml up -d --wait --wait-timeout 300 ${{ matrix.service }}
+
+      # The published port passes docker's proxy, which doubles each round trip; no address here fails the job.
+      - name: Take the server's own address
+        run: |
+          url=$(scripts/postgres_url.sh ${{ matrix.service }} ${{ matrix.driver || 'asyncpg' }})
+          echo "${{ matrix.driver && 'VFS_TEST_POSTGRES_PSYCOPG_URL' || 'VFS_TEST_POSTGRES_URL' }}=$url" >> "$GITHUB_ENV"
 
       - name: Take the extension this run built
         uses: actions/download-artifact@v8
