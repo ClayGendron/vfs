@@ -1220,6 +1220,8 @@ async def test_write_guard_false_fills_nothing_and_still_leaves_stamps(
     await rival(fs, "/a.md", "first")
     await shown(unheld, "/a.md")
     await rival(fs, "/a.md")
+    # The stamps of what was shown are written behind the call, on the engine the statements are counted on.
+    await fs._kernel_store.drain()
     sent = statements_of(fs._kernel_store)
 
     landed = await unheld.write(path="/a.md", content="mine")
