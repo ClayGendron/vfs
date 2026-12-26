@@ -53,16 +53,10 @@ def test_exception_for_kind_maps_known_kinds() -> None:
 
 
 def test_exception_for_kind_unmapped_and_unknown_fall_back_to_base() -> None:
-    # internal is a real kind with no explicit mapping; the str is a newer peer's kind.
-    assert exception_for_kind(ErrorKind.internal) is VFSError
+    # Real kinds with no exception class of their own; the str is a newer peer's kind.
+    for kind in (ErrorKind.internal, ErrorKind.busy, ErrorKind.backend_unavailable, ErrorKind.budget_exhausted):
+        assert exception_for_kind(kind) is VFSError, kind
     assert exception_for_kind("vfs.quota_exceeded") is VFSError
-
-
-@pytest.mark.parametrize("kind", [ErrorKind.busy, ErrorKind.backend_unavailable, ErrorKind.budget_exhausted])
-def test_exception_for_kind_new_kinds_fall_back_to_base(kind: ErrorKind) -> None:
-    # The three kinds this story adds have no dedicated exception class yet —
-    # they still raise loud, just as the generic VFSError.
-    assert exception_for_kind(kind) is VFSError
 
 
 def test_error_returns_failed_result_by_default() -> None:

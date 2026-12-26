@@ -588,18 +588,6 @@ async def _refusal_rows(storage: DatabaseStorage) -> list[tuple[str, str, int, i
 
 
 class TestRefusals:
-    async def test_a_batch_refused_for_its_size_is_split_until_it_fits(self, tmp_path: Any) -> None:
-        provider = ScriptedProvider(token_of=len, real_batch_tokens=300, max_batch_tokens=300, max_batch_inputs=64)
-        files = {f"/alice/{i}.txt": "漢" * 30 + f"{i:02d}" for i in range(40)}
-        files.update({f"/bob/{i}.txt": f"bob file {i}" for i in range(10)})
-        storage = await _fresh(tmp_path, files, embedder=provider)
-        result = await storage.rebuild()
-        assert result.errors == []
-        assert (_embedding(result).unembedded, _embedding(result).refused) == (0, 0)
-        assert all(v is not None for v in (await _vectors(storage)).values())
-        assert embed_module.EMBED_CANARY not in _sent(provider)
-        await storage.close()
-
     async def test_a_text_refused_alone_is_set_aside_and_never_resent(self, tmp_path: Any) -> None:
         provider = ScriptedProvider(token_of=_non_ascii, real_input_tokens=50)
         files = {"/w/long.md": CJK + "\n", **{f"/w/{i}.txt": f"plain file {i}\n" for i in range(9)}}
@@ -746,7 +734,11 @@ class TestRefusals:
         storage = await _fresh(tmp_path, files, embedder=provider, embed_concurrency=1)
         # A split that held its slot would wait on itself forever, until the run's deadline ends the test.
         result = await storage.rebuild()
-        assert result.errors == [] and _embedding(result).unembedded == 0
+        assert result.errors == []
+        assert (_embedding(result).unembedded, _embedding(result).refused) == (0, 0)
+        assert all(vector is not None for vector in (await _vectors(storage)).values())
+        # A batch refused for its size says nothing of the service, so no canary asks after it.
+        assert embed_module.EMBED_CANARY not in _sent(provider)
         await storage.close()
 
     @pytest.mark.parametrize("status", [400, 413, 422])

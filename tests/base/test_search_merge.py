@@ -302,7 +302,7 @@ async def four_ranked() -> AsyncIterator[tuple[AsyncVirtualFileSystem, tuple[Pat
     await fs.close()
 
 
-@pytest.mark.parametrize(("filters", "expected"), FILTERED)
+@pytest.mark.parametrize(("filters", "expected"), [*FILTERED, ({"ext": ("rs",)}, [])])
 async def test_a_file_filter_keeps_only_the_files_it_admits(
     two_real_mounts: tuple[AsyncVirtualFileSystem, tuple[Path, ...]], filters: dict[str, Any], expected: list[str]
 ) -> None:
@@ -310,16 +310,8 @@ async def test_a_file_filter_keeps_only_the_files_it_admits(
     result = await fs.search("alpha", paths=found, **filters)
     assert result.success is True and result.errors == []
     assert sorted(_paths(result)) == expected
-
-
-@pytest.mark.parametrize("filters", [filters for filters, _expected in FILTERED] + [{"ext": ("rs",)}])
-async def test_search_and_grep_keep_the_same_files_of_the_paths_handed_on(
-    two_real_mounts: tuple[AsyncVirtualFileSystem, tuple[Path, ...]], filters: dict[str, Any]
-) -> None:
-    fs, found = two_real_mounts
-    searched = await fs.search("alpha", paths=found, limit=50, **filters)
     grepped = await fs.grep("alpha", paths=found, **filters)
-    assert set(searched.paths) == set(grepped.paths)
+    assert sorted(set(grepped.paths)) == expected, "grep keeps the files search keeps"
 
 
 async def test_the_filter_runs_before_the_limit(four_ranked: tuple[AsyncVirtualFileSystem, tuple[Path, ...]]) -> None:

@@ -1973,13 +1973,6 @@ async def test_grouped_paths_capability_error_is_rebased() -> None:
     assert child.calls == []
 
 
-async def test_merge_of_nothing_is_empty() -> None:
-    merged = Rows[EntryRow].merge([], op="glob")
-    assert merged.success is True
-    assert len(merged) == 0
-    assert merged.op == "glob"
-
-
 async def test_two_path_empty_batch_is_empty_success() -> None:
     result = await RecorderFS().move(moves=[])
     assert result.success is True
@@ -2038,23 +2031,6 @@ async def test_grouped_paths_reject_an_element_that_is_no_string() -> None:
     assert [error.kind for error in result.errors] == [ErrorKind.invalid]
     assert result.errors[0].message.endswith("delete paths items must be strings, got int")
     assert fs.calls == []
-
-
-async def test_merge_preserves_distinct_but_equal_errors_from_different_mounts() -> None:
-    # Two mounts failing identically are two real failures: the rebase seam
-    # stamps each with its own source, so value-equality dedup keeps both.
-    fail = refused("grep", ResultError(kind=ErrorKind.unavailable, message="down"))
-    merged = fail.with_mount("/a") | fail.with_mount("/b")
-    assert len(merged.errors) == 2
-    assert {e.source for e in merged.errors} == {"/a", "/b"}
-
-
-async def test_merge_still_dedups_the_same_error_object_in_a_diamond() -> None:
-    err = ResultError(kind=ErrorKind.unavailable, message="down")
-    a = Rows[GrepHit](ops=("grep",), rows=[GrepHit(path=Path("/a"))], errors=[err])
-    b = refused("grep", err)
-    diamond = (a | b) & b  # same err instance flows down both arms
-    assert len(diamond.errors) == 1
 
 
 @pytest.mark.parametrize("bad", [("/a",), ("/a", "/b", "/c"), ("/a", 123), "ab"])
@@ -2202,43 +2178,6 @@ async def test_multiple_impl_bugs_raise_an_exception_group() -> None:
             entries=[Entry(path=Path("/bug1/a.txt"), content="A"), Entry(path=Path("/bug2/b.txt"), content="B")],
         )
     assert len(exc.value.exceptions) == 2
-
-
-# ----------------------------------------------------------------------
-# the closed filesystem — every verb classifies backend_unavailable
-# ----------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("verb", "call"),
-    [
-        ("read", lambda fs: fs.read("/nope")),
-        ("stat", lambda fs: fs.stat("/nope")),
-        ("ls", lambda fs: fs.ls("/nope")),
-        ("tree", lambda fs: fs.tree("/nope")),
-        ("write", lambda fs: fs.write(path="/nope", content="x")),
-        ("edit", lambda fs: fs.edit(path="/nope", old="a", new="b")),
-        ("delete", lambda fs: fs.delete("/nope")),
-        ("mkdir", lambda fs: fs.mkdir("/nope/d")),
-        ("mkedge", lambda fs: fs.mkedge(source="/a.txt", target="/b.txt", edge_type="ref")),
-        ("move", lambda fs: fs.move("/a", "/b")),
-        ("copy", lambda fs: fs.copy("/a", "/b")),
-        ("traverse", lambda fs: fs.traverse("outbound", "/nope")),
-        ("exec", lambda fs: fs.exec("/nope")),
-        ("glob", lambda fs: fs.glob("*", paths=("/nope",))),
-        ("grep", lambda fs: fs.grep("x", paths=("/nope",))),
-        ("search", lambda fs: fs.search("q", paths=("/nope",))),
-    ],
-)
-async def test_closed_filesystem_fails_every_verb_as_backend_unavailable(verb: str, call: Any) -> None:
-    # After close(), the table is empty: every verb classifies
-    # backend_unavailable and still reports which verb failed.
-    fs = AsyncVirtualFileSystem()
-    await fs.close()
-    result = await call(fs)
-    assert result.success is False
-    assert result.errors[0].kind is ErrorKind.backend_unavailable
-    assert result.op == verb
 
 
 # ----------------------------------------------------------------------

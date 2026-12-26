@@ -683,10 +683,9 @@ class TestPythonImports:
     def test_an_empty_batch_returns_an_empty_list(self, grammars: GrammarPool) -> None:
         assert grammars.python_imports([]) == []
 
-    @pytest.mark.parametrize("name", sorted(PARITY_BODIES))
-    def test_the_kernel_matches_the_oracle_on_the_shapes(self, name: str, grammars: GrammarPool) -> None:
-        body = PARITY_BODIES[name]
-        assert grammars.python_imports([body.encode()]) == [_as_rows(body)]
+    def test_the_kernel_matches_the_oracle_on_the_shapes(self, grammars: GrammarPool) -> None:
+        for name, body in PARITY_BODIES.items():
+            assert grammars.python_imports([body.encode()]) == [_as_rows(body)], name
 
     def test_a_broken_statement_is_skipped_and_nothing_raises(self, grammars: GrammarPool) -> None:
         assert grammars.python_imports([b"import os\nfrom a import (b, c\nimport sys\n"]) == [

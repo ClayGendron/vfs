@@ -954,7 +954,7 @@ class TestUnlandedVerbStubs:
         }
         await storage.close()
 
-    async def test_mutation_verbs_surface_the_first_touch_refusal(self, tmp_path) -> None:
+    async def test_verbs_surface_the_first_touch_refusal(self, tmp_path) -> None:
         seeded = DatabaseStorage(url=_url(tmp_path))
         await seeded.first_touch()
         meta = seeded._host.tables.meta
@@ -964,6 +964,7 @@ class TestUnlandedVerbStubs:
         stale = DatabaseStorage(url=_url(tmp_path))
         edge = Edge(source=Path("/a"), target=Path("/b"), edge_type="imports")
         for call in (
+            stale.stat(path=Path("/")),
             stale.write(entries=[Entry(path=Path("/a"), content="x")]),
             stale.mkedge(edges=[edge]),
             stale.rmedge(edges=[edge]),

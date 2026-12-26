@@ -259,17 +259,6 @@ class TestRefusalGate:
 
 
 class TestOverlayPartition:
-    async def test_rebuilt_content_serves_from_the_index_side(self, tmp_path) -> None:
-        # After rebuild the entry is encoded, which the scan side's
-        # NOT-encoded partition excludes — the row can only have come
-        # through the posting ladder.
-        storage = await _fresh(tmp_path, {"/a.py": "needle body", "/b.py": "other body"})
-        assert (await storage.rebuild()).success is True
-        result = await storage.grep(pattern="needle")
-        assert result.success is True
-        assert _paths(result) == ["/a.py"]
-        await storage.close()
-
     async def test_dirty_and_encoded_entries_union_without_double_serving(self, tmp_path) -> None:
         storage = await _fresh(tmp_path, {"/clean.txt": "needle one", "/dirty.txt": "needle two"})
         assert (await storage.rebuild()).success is True
@@ -779,18 +768,6 @@ class TestOutputModes:
 
 
 class TestBudgets:
-    async def test_candidate_budget_truncates_with_a_warning(self, tmp_path, monkeypatch) -> None:
-        monkeypatch.setattr(grep_module, "SCAN_TIER_BUDGET", 1)
-        storage = await _fresh(tmp_path, {"/a.txt": "needle", "/b.txt": "needle"})
-        result = await storage.grep(pattern="needle", allow_scan=True, globs=("*.txt",))
-        assert result.success is True
-        assert len(result.rows) == 1
-        [warning] = result.errors
-        assert warning.kind == ErrorKind.truncated
-        assert warning.severity is Severity.warning
-        assert "narrow the pattern" in warning.message
-        await storage.close()
-
     async def test_candidate_budget_also_caps_the_index_side(self, tmp_path, monkeypatch) -> None:
         monkeypatch.setattr(grep_module, "SCAN_TIER_BUDGET", 1)
         storage = await _fresh(tmp_path, {"/a.txt": "needle one", "/b.txt": "needle two"})
@@ -799,17 +776,6 @@ class TestBudgets:
         assert result.success is True
         assert len(result.rows) == 1
         assert any(e.kind == ErrorKind.truncated for e in result.errors)
-        await storage.close()
-
-    async def test_wall_time_budget_truncates_between_stages(self, tmp_path) -> None:
-        # The budget is a constructor knob (default WALL_TIME_BUDGET); a
-        # vanishing one expires before the first stage and truncates all.
-        storage = DatabaseStorage(url=_url(tmp_path), grep_wall_seconds=1e-9)
-        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="needle")], parents=True)).success
-        result = await storage.grep(pattern="needle")
-        assert result.success is True
-        assert result.rows == ()
-        assert {e.kind for e in result.errors} == {ErrorKind.truncated}
         await storage.close()
 
     def test_a_non_positive_wall_budget_refuses_at_construction(self, tmp_path) -> None:
@@ -882,17 +848,29 @@ class TestBudgets:
         assert _paths(result) == ["/a.txt", "/b.txt"]
         [warning] = [e for e in result.errors if e.kind == ErrorKind.truncated]
         assert warning.severity is Severity.warning
+        assert "narrow the pattern" in warning.message
         assert "candidate budget" in warning.message and "overlay not consulted" not in warning.message
         assert warning.data == {"scanned": 2, "index": 0, "budget": 2}
         await storage.close()
 
-    async def test_the_wall_record_carries_no_data(self, tmp_path) -> None:
-        """Guards: the count record's data riding every truncation reason, the wall's included."""
+    async def test_the_wall_record_carries_no_data(self, tmp_path, monkeypatch) -> None:
+        """Guards: the count record's data riding every truncation reason, the wall's included, or a call past
+        its wall that still fetches a body."""
+        fetches: list[object] = []
+        real = grep_module.content_for_entries
+
+        async def counting(session, tables, profile, membership_budget, entry_ids):
+            fetches.append(entry_ids)
+            return await real(session, tables, profile, membership_budget, entry_ids)
+
+        monkeypatch.setattr(grep_module, "content_for_entries", counting)
         storage = DatabaseStorage(url=_url(tmp_path), grep_wall_seconds=1e-9)
         assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="needle")], parents=True)).success
         result = await storage.grep(pattern="needle")
         [wall] = [e for e in result.errors if WALL_TIME_CAUSE in e.message]
         assert wall.data is None
+        assert (result.success, result.rows, fetches) == (True, (), [])
+        assert {e.kind for e in result.errors} == {ErrorKind.truncated}
         await storage.close()
 
     async def test_an_unbounded_wall_is_no_deadline(self, tmp_path) -> None:
@@ -939,24 +917,6 @@ class TestBudgets:
         assert len(result.rows) == 3
         assert len(batches) > 1
         assert all(len(batch) < 3 for batch in batches)
-        await storage.close()
-
-    async def test_an_expired_deadline_fetches_no_content_at_all(self, tmp_path, monkeypatch) -> None:
-        # The deadline is consulted before each fetch batch: an expired
-        # call must stop cold, never materialize one more body.
-        fetches: list[object] = []
-        real = grep_module.content_for_entries
-
-        async def counting(session, tables, profile, membership_budget, entry_ids):
-            fetches.append(entry_ids)
-            return await real(session, tables, profile, membership_budget, entry_ids)
-
-        monkeypatch.setattr(grep_module, "content_for_entries", counting)
-        storage = DatabaseStorage(url=_url(tmp_path), grep_wall_seconds=1e-9)
-        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="needle")], parents=True)).success
-        result = await storage.grep(pattern="needle")
-        assert result.rows == ()
-        assert fetches == []
         await storage.close()
 
     async def test_count_mode_verdicts_carry_no_body(self, tmp_path) -> None:
@@ -1096,17 +1056,6 @@ class TestEpochLadder:
 
 
 class TestSnapshotState:
-    async def test_grep_before_any_rebuild_serves_from_the_scan_side(self, tmp_path) -> None:
-        # No published epoch: the index side is empty by construction
-        # and the NOT-encoded partition owns the whole store.
-        storage = await _fresh(tmp_path, {"/a.txt": "needle"})
-        index_state = storage._host.tables.index_state
-        async with storage._host.engine.connect() as conn:
-            assert (await conn.execute(select(index_state.c.current_gram_epoch))).scalar_one() is None
-        result = await storage.grep(pattern="needle")
-        assert _paths(result) == ["/a.txt"]
-        await storage.close()
-
     async def test_smart_case_judges_the_raw_pattern(self, tmp_path) -> None:
         storage = await _fresh(tmp_path, {"/a.txt": "Hello World"})
         insensitive = await storage.grep(pattern="hello", case_mode="smart")
@@ -1220,14 +1169,6 @@ class TestOverlayGate:
         monkeypatch.setattr(grep_module, "entries_for_scan", spying)
         return calls
 
-    async def test_empty_overlay_skips_the_scan_statement(self, tmp_path: Any, scan_spy: list[bool]) -> None:
-        storage = await _fresh(tmp_path, {"/a.txt": "needle body", "/b.txt": "other body"})
-        assert (await storage.rebuild()).success is True
-        result = await storage.grep(pattern="needle")
-        assert _paths(result) == ["/a.txt"]
-        assert scan_spy == []
-        await storage.close()
-
     async def test_unencoded_rows_run_the_scan(self, tmp_path: Any, scan_spy: list[bool]) -> None:
         storage = await _fresh(tmp_path, {"/a.txt": "needle body"})
         assert (await storage.rebuild()).success is True
@@ -1256,6 +1197,9 @@ class TestOverlayGate:
 
     async def test_never_indexed_store_scans(self, tmp_path: Any, scan_spy: list[bool]) -> None:
         storage = await _fresh(tmp_path, {"/a.txt": "needle body"})
+        index_state = storage._host.tables.index_state
+        async with storage._host.engine.connect() as conn:
+            assert (await conn.execute(select(index_state.c.current_gram_epoch))).scalar_one() is None
         result = await storage.grep(pattern="needle")
         assert _paths(result) == ["/a.txt"]
         assert scan_spy == [False]
@@ -1350,7 +1294,7 @@ class TestOverlayGate:
         await storage.close()
 
     async def test_the_skip_path_statement_count_is_unchanged(
-        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch, scan_spy: list[bool]
     ) -> None:
         # Two combined reads replace one combined read plus one pointer
         # recheck: the quiet-store skip path never touches current_generation.
@@ -1373,6 +1317,7 @@ class TestOverlayGate:
         result = await storage.grep(pattern="needle")
         assert _paths(result) == ["/a.txt"]
         assert counts == {"combined": 2, "pointer": 0}
+        assert scan_spy == []
         await storage.close()
 
     async def test_the_scan_path_statement_count_is_unchanged(

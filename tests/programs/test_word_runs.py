@@ -64,12 +64,11 @@ async def _exec(fs: AsyncVirtualFileSystem, word: str, *args: str, **asked: Any)
 
 
 @pytest.mark.programs("utils")
-@pytest.mark.parametrize("word", UTILS)
-async def test_each_word_of_utils_runs_over_a_relative_name(fs: AsyncVirtualFileSystem, word: str) -> None:
-    args, status, holds = UTILS[word]
-    ran = await _exec(fs, word, *args)
-    assert (ran.exit_code, ran.success) == (status, True), ran
-    assert holds in ran.stdout
+async def test_each_word_of_utils_runs_over_a_relative_name(fs: AsyncVirtualFileSystem) -> None:
+    for word, (args, status, holds) in UTILS.items():
+        ran = await _exec(fs, word, *args)
+        assert (ran.exit_code, ran.success) == (status, True), (word, ran)
+        assert holds in ran.stdout, (word, ran)
 
 
 def test_every_served_word_of_utils_is_run_here() -> None:

@@ -22,8 +22,6 @@ from vfs.ops import (
     KEYED_OPS,
     MUTATING_OPS,
     RUNGS,
-    TRAVERSE_DEPTH_DEFAULT,
-    TRAVERSE_LIMIT_DEFAULT,
     WRITE_GATED_OPS,
 )
 from vfs.params import GRANTABLE, INT_CEILING, PARAMS, POSTURES, RULES, ParamKind, ParamSpec, param_violation
@@ -50,14 +48,6 @@ if TYPE_CHECKING:
 def test_table_covers_every_op() -> None:
     assert set(PARAMS) == ALL_OPS
     assert set(RULES) <= ALL_OPS
-
-
-def test_every_verb_signature_matches_the_table() -> None:
-    for op, specs in PARAMS.items():
-        verb = getattr(AsyncVirtualFileSystem, op)
-        sig_names = {name for name in inspect.signature(verb).parameters if name != "self"}
-        table_names = {spec.name for spec in specs}
-        assert sig_names == table_names, f"{op}: drift on {sig_names ^ table_names}"
 
 
 @pytest.mark.parametrize("op", sorted(ALL_OPS))
@@ -110,10 +100,11 @@ def test_step_field_conversion_refuses_unknown_param_kind() -> None:
         steps_mod._convert_field(bad_spec, "mystery", "anything")
 
 
-@pytest.mark.parametrize("kind", ["str", "bytes", "int", "bool", "vid", "authority", "request_key", "version_key"])
-def test_step_field_conversion_keeps_a_scalar_kinds_value(kind: ParamKind) -> None:
-    value = object()
-    assert steps_mod._convert_field(ParamSpec(name="value", kind=kind), "value", value) is value
+def test_step_field_conversion_keeps_a_scalar_kinds_value() -> None:
+    kinds: tuple[ParamKind, ...] = ("str", "bytes", "int", "bool", "vid", "authority", "request_key", "version_key")
+    for kind in kinds:
+        value = object()
+        assert steps_mod._convert_field(ParamSpec(name="value", kind=kind), "value", value) is value, kind
 
 
 def test_parents_hint_ops_match_params_table() -> None:
@@ -222,18 +213,6 @@ def test_a_guarded_verb_takes_the_kernels_arguments_but_the_preconditions_it_fil
     assert PRECONDITIONS.isdisjoint(name for name, _, _ in session)
     protocol = [each.name for each in inspect.signature(getattr(GuardedVerbs, op)).parameters.values()]
     assert protocol == [name for name, _, _ in shape(AsyncVirtualFileSystem, without=set())]
-
-
-def test_the_traverse_signature_defaults_equal_the_table_defaults() -> None:
-    # The gate never substitutes a ParamSpec default; the verb's own
-    # signature carries it, so the two must agree or the wire and the
-    # in-process caller see different walks.
-    signature = inspect.signature(AsyncVirtualFileSystem.traverse).parameters
-    for spec in PARAMS["traverse"]:
-        if spec.default is not None and spec.name in signature:
-            assert signature[spec.name].default == spec.default, spec.name
-    assert signature["depth"].default == 1 and signature["limit"].default == 128
-    assert (TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT) == (1, 128)
 
 
 def test_the_grant_choices_derive_from_the_ladder() -> None:

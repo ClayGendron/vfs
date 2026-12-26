@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
     from vfs.storage.backends.database.dialects import DialectProfile
 
+
 # The modules above the page builder: each imports it, so it may import none of them.
 _ABOVE = frozenset({"indexing", "lexical", "embed", "backend"})
 

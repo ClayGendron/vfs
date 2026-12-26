@@ -110,11 +110,8 @@ class TestTopologyOptions:
         for profile in (POSTGRESQL, PROFILES["postgresql"]):
             options = topology_execution_options(profile)
             assert options == {"vfs_writer": True, "isolation_level": "READ COMMITTED"}
-
-    def test_topology_pin_never_borrows_the_op_pin(self) -> None:
-        # Postgres ops run REPEATABLE READ; its topology pin must differ.
+        # A pin of its own: the other calls of Postgres run at another level.
         assert op_execution_options(POSTGRESQL, writer=True)["isolation_level"] == "REPEATABLE READ"
-        assert topology_execution_options(POSTGRESQL)["isolation_level"] == "READ COMMITTED"
 
 
 class TestAdvisoryKey:
@@ -208,6 +205,7 @@ class TestSeams:
         install("test-point", handler)
         await seam("test-point")
         clear("test-point")
+        clear("test-point")  # a seam with no handler clears in silence
         await seam("test-point")
         assert fired == ["ran"]
 
@@ -218,9 +216,6 @@ class TestSeams:
         with pytest.raises(RuntimeError), installed("test-point", handler):
             raise RuntimeError("boom")
         await seam("test-point")
-
-    async def test_clearing_an_absent_seam_is_fine(self) -> None:
-        clear("never-installed")
 
     async def test_the_write_seam_fires_inside_the_verb(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))

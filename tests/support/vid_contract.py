@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Protocol, TypeVar
 import pytest
 from sqlalchemy import update
 
+from tests.support.legs import Leg, asked_again_on, left_to_the_file
 from vfs.authority import Authority, Principal
 from vfs.models import Change, Edge, Entry, EntryRow, GrepHit
 from vfs.paths import TRASH_ROOT, Path
@@ -93,6 +94,21 @@ CALLS: dict[str, Callable[[VidBackend], Awaitable[EntryAnswer]]] = {
     "ls-trash-page": lambda s: _deleted_then(s, "/gone.txt", lambda path: s.ls(path=Path(TRASH_ROOT), limit=1)),
 }
 
+LEAVES_THE_ROW = frozenset(
+    {
+        "write-created",
+        "write-updated",
+        "write-unchanged",
+        "write-bumped-unchanged",
+        "edit",
+        "mkdir",
+        "move",
+        "copy",
+        "restore",
+    }
+)
+"""The calls whose rows a later stat finds at the same path, so their vids can be asked for again."""
+
 
 async def _world(storage: VidBackend) -> None:
     """Two files and a subdirectory under ``/d``, a file to delete, and one edge."""
@@ -125,7 +141,8 @@ class VidContract:
 
     @pytest.mark.parametrize("call", list(CALLS))
     async def test_every_row_with_a_version_carries_a_vid(self, storage: VidBackend, call: str) -> None:
-        """Mutation guarded: a row builder that sets ``version`` and leaves the vid out of the row or the mask."""
+        """Mutations guarded: a row builder that sets ``version`` and leaves the vid out of the row or the mask;
+        a result row minted at the version before an arbitration or a bump moved it."""
         await _world(storage)
         result = await CALLS[call](storage)
         assert result.success is True, result.errors
@@ -135,29 +152,9 @@ class VidContract:
         named = [row.vid for row in rows if row.vid is not None]
         assert named, f"{call} returned no row with a version"
         assert all(is_vid(vid) for vid in named)
-
-    @pytest.mark.parametrize(
-        "call",
-        [
-            "write-created",
-            "write-updated",
-            "write-unchanged",
-            "write-bumped-unchanged",
-            "edit",
-            "mkdir",
-            "move",
-            "copy",
-            "restore",
-        ],
-    )
-    async def test_a_change_names_the_row_it_left(self, storage: VidBackend, call: str) -> None:
-        """Mutation guarded: a result row minted at the version before an arbitration or a bump moved it."""
-        await _world(storage)
-        result = await CALLS[call](storage)
-        assert result.success is True, result.errors
-        rows = [row for row in _entries(result) if row.vid is not None]
-        assert rows
-        assert [row.vid for row in rows] == [await _vid(storage, str(row.path)) for row in rows]
+        if call in LEAVES_THE_ROW:
+            standing = [row for row in rows if row.vid is not None]
+            assert named == [await _vid(storage, str(row.path)) for row in standing]
 
     async def test_a_delete_names_the_row_as_it_was(self, storage: VidBackend) -> None:
         await _world(storage)
@@ -237,6 +234,7 @@ class VidContract:
         assert [(error.kind, error.data) for error in refused.errors] == [(ErrorKind.conflict, now)]
         assert (await storage.read(path=Path("/x/p"))).one().content == standing.content
 
+    @left_to_the_file("the other storage is a database of its own, asked nothing after its close")
     async def test_a_vid_minted_by_another_storage_is_conflict(self, storage: VidBackend) -> None:
         other = InMemoryStorage()
         for each in (storage, other):
@@ -249,6 +247,7 @@ class VidContract:
         assert [error.kind for error in refused.errors] == [ErrorKind.conflict]
         assert (await storage.read(path=Path("/a.txt"))).one().content == "x"
 
+    @asked_again_on(Leg.ONE_CONNECTION, "callers at once wait for the one connection and meet no busy database")
     async def test_twenty_writers_that_require_one_vid_land_once(self, storage: VidBackend) -> None:
         assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="seed")])).success is True
         seen = {Path("/a.txt"): await _vid(storage, "/a.txt")}
@@ -332,6 +331,7 @@ class VidContract:
         assert [(row.status, row.kind != "directory") for row in over_gone.rows] == [("created", True)]
         assert len((await storage.ls(path=Path("/.vfs/trash"))).rows) == 1
 
+    @asked_again_on(Leg.ONE_CONNECTION, "callers at once wait for the one connection and meet no busy database")
     async def test_twenty_marked_creates_of_one_path_land_once(self, storage: VidBackend) -> None:
         own = [Entry(path=Path(f"/own{n}.txt"), content="seed") for n in range(20)]
         assert (await storage.write(entries=own)).success is True

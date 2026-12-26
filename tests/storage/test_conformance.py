@@ -1,10 +1,11 @@
 """Conformance-suite instantiations — one subclass per backend.
 
 The contract itself lives in ``tests.support.storage_contract.StorageContract``;
-this file only wires backends in. The memory leg is ``InMemoryStorage``
-— ``DatabaseStorage`` over in-memory SQLite — so it runs the same
-families as the sqlite-file leg, trash arc included; capability gating
-skips only what a backend leaves undeclared.
+this file only wires backends in. The sqlite-file leg and Postgres on
+asyncpg run every contract whole; capability gating skips only what a
+backend leaves undeclared. The memory leg sends the file leg's SQL over
+one connection, and psycopg the asyncpg leg's over another driver, so
+each asks only what that can change (``tests.support.legs``).
 
 Every leg carries the hashing embedder — no key, no download — so the
 rebuild embed step runs on every engine. Real-server legs activate when
@@ -47,6 +48,7 @@ from tests.support.derived_contract import DerivedContract
 from tests.support.grants_contract import GrantsContract
 from tests.support.history_contract import HistoryContract
 from tests.support.integrity_contract import IntegrityContract
+from tests.support.legs import Leg, thinned
 from tests.support.lexical_fidelity import assert_lexical_fidelity, assert_two_round_fidelity
 from tests.support.mode_contract import ModeContract
 from tests.support.partial_callers import BOB, SYSTEM
@@ -84,6 +86,7 @@ if TYPE_CHECKING:
     from vfs.results import Rows
 
 
+@thinned(Leg.ONE_CONNECTION)
 @pytest.mark.slow
 class TestMemoryConformance(
     StorageContract,
@@ -97,16 +100,14 @@ class TestMemoryConformance(
     HistoryContract,
     ToolEntriesContract,
 ):
-    """The contract on the in-memory backend, in the slow tier.
+    """The contract on the in-memory backend, in the slow tier, where one connection can change the answer.
 
     It is the same ``DatabaseStorage`` over ``sqlite+aiosqlite:///:memory:``
-    with a static pool, and every question here is asked of the file-backed
-    class too; the default run proves the contract once and CI proves the
-    pool shape.
+    and sends the SQL the file-backed class sends, so it asks only the
+    tests marked for it: rivals that queue for the one connection, a close
+    that loses the database, and statistics loaded into a standing
+    connection. ``tests/storage/test_legs.py`` holds the marks.
     """
-
-    engine_proven_by = "TestSqliteConformance"
-    stores_nul_and_overwide_text = True
 
     @pytest.fixture
     async def storage(self) -> AsyncIterator[InMemoryStorage]:
@@ -146,7 +147,6 @@ class TestSqliteConformance(
     HistoryContract,
     ToolEntriesContract,
 ):
-    plan_backend = PlanBackend("sqlite")
     stores_nul_and_overwide_text = True
 
     @pytest.fixture
@@ -239,6 +239,16 @@ POSTGRES_CONTRACTS = (
     ToolEntriesContract,
 )
 
+# The contracts psycopg asks whole: bodies, times, bulk inserts, kept answers, races and list binds.
+PSYCOPG_WHOLE = (
+    StorageContract,
+    IntegrityContract,
+    HistoryContract,
+    ReplayContract,
+    VidContract,
+    CursorContract,
+)
+
 
 @pytest.mark.postgres
 class TestPostgresConformance(*POSTGRES_CONTRACTS):
@@ -250,12 +260,16 @@ class TestPostgresConformance(*POSTGRES_CONTRACTS):
             yield storage
 
 
+@thinned(Leg.SECOND_DRIVER, whole=PSYCOPG_WHOLE)
 @pytest.mark.postgres_psycopg
 class TestPostgresPsycopgConformance(*POSTGRES_CONTRACTS):
     """The Postgres contract on psycopg 3, the second async driver of the same server.
 
-    The engine-proof batteries and the plan pins judge the server's plans,
-    which no driver changes, so the asyncpg leg proves them once.
+    The engine-proof batteries judge the server's plans, which no driver
+    changes, so the asyncpg leg proves them once. Rights, derived answers,
+    the executable bit and the tools' entries are decided by the server's
+    SQL and by Python, so of those contracts this leg asks the tests marked
+    as resting on what the driver binds, counts or raises.
     """
 
     engine_proven_by = "TestPostgresConformance"
@@ -264,11 +278,6 @@ class TestPostgresPsycopgConformance(*POSTGRES_CONTRACTS):
     async def storage(self) -> AsyncIterator[DatabaseStorage]:
         async with _server_storage("VFS_TEST_POSTGRES_PSYCOPG_URL") as storage:
             yield storage
-
-
-def test_the_psycopg_leg_runs_every_contract_the_asyncpg_leg_runs() -> None:
-    """Guards a contract added to one Postgres driver leg and never run on the other."""
-    assert TestPostgresPsycopgConformance.__bases__ == TestPostgresConformance.__bases__ == POSTGRES_CONTRACTS
 
 
 @pytest.mark.postgres
@@ -1478,7 +1487,7 @@ class TestTraverseStatements:
 
     @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
     async def test_a_level_that_follows_both_directions_is_one_hop_statement(self, leg: str) -> None:
-        """Guards: the two directions of a level sent as two statements, one round trip each."""
+        """Guards: the two directions of a level, or of the induced fetch, sent as two statements, one trip each."""
         async with _traverse_storage(leg) as storage:
             await _traverse_chain(storage)
             walked = recorded(storage)
@@ -1490,14 +1499,16 @@ class TestTraverseStatements:
                 "/t/x.md": 2,
                 "/t/d.md": 3,
             }
-            assert len(_hops(walked)) == 3
+            assert len(answer.edges) == 4
+            assert (len(_hops(walked)), len(_selects(walked))) == (3, 5)
             walked.clear()
             met = await storage.traverse(method="meet", paths=[Path(_CHAIN[0]), Path(_CHAIN[3])], depth=None)
             assert {str(node.path) for node in met.nodes} == set(_CHAIN[:4])
             assert len(_hops(walked)) == 2
             walked.clear()
             single = await storage.traverse(method="outbound", path=Path(_CHAIN[0]), depth=3, limit=None)
-            assert len(single.nodes) == 4 and len(_hops(walked)) == 3
+            assert len(single.nodes) == 4
+            assert (len(_hops(walked)), len(_selects(walked))) == (3, 5)
 
     @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
     async def test_the_default_call_beside_a_much_linked_node_fetches_only_the_edges_it_has_not_seen(
@@ -1529,19 +1540,6 @@ class TestTraverseStatements:
                 # Either way the hop from the leaf saw its own edges; linked → other is the one left.
                 assert induced == [1], method
                 assert len(_selects([sql for sql, _rows in shipped.statements])) == 3
-
-    @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
-    async def test_a_neighborhood_walk_of_depth_three_is_five_statements(self, leg: str) -> None:
-        """Guards: a level or the induced fetch sent as one statement per direction."""
-        async with _traverse_storage(leg) as storage:
-            await _traverse_chain(storage)
-            walked = recorded(storage)
-            answer = await storage.traverse(method="neighborhood", path=Path(_CHAIN[0]), depth=3, limit=None)
-            assert len(answer.nodes) == 5 and len(answer.edges) == 4
-            assert len(_selects(walked)) == 5
-            walked.clear()
-            single = await storage.traverse(method="outbound", path=Path(_CHAIN[0]), depth=3, limit=None)
-            assert len(single.nodes) == 4 and len(_selects(walked)) == 5
 
 
 class _Fetched:

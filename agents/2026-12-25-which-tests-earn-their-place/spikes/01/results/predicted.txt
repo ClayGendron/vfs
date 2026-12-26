@@ -1,0 +1,8 @@
+sqlite tests/sq-base2 whole 3177 verified 379.6 (11.9%) conditional 103.5 (3.3%) -> CI 1300 : 1145 / 1102
+   levers: whole 2575 (81.0%) set there 299.7+73.0 -> CI 1054 alone, with verified 931, with both 901
+sqlite sq-base whole 3993 verified 467.4 (11.7%) conditional 134.9 (3.4%) -> CI 1300 : 1148 / 1104
+postgres tests/pg-base2 whole 1373 verified 33.3 (2.4%) conditional 13.3 (1.0%) -> CI 1000 : 976 / 966
+   levers: whole 736 (53.6%) set there 13.6+4.5 -> CI 536 alone, with verified 526, with both 523
+postgres pg-base whole 1083 verified 28.5 (2.6%) conditional 8.2 (0.8%) -> CI 1000 : 974 / 966
+psycopg s/psycopg-base whole 522 verified 114.6 (22.0%) conditional 5.7 (1.1%) -> CI 469 : 366 / 361
+   levers: whole 261 (50.0%) set there 60.9+2.3 -> CI 235 alone, with verified 180, with both 178

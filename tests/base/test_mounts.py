@@ -420,16 +420,6 @@ async def test_add_mount_mkdir_failure_raises_mount_error_with_evidence() -> Non
     assert exc.value.errors[0].kind is ErrorKind.exists
 
 
-async def test_remove_mount_rmdir_failure_raises_mount_error_with_evidence() -> None:
-    backend = InMemoryStorage()
-    root = AsyncVirtualFileSystem(storage=backend)
-    await root.add_mount(InMemoryStorage(name="child"), "/m")
-    await backend.write(entries=[Entry(path=Path("/m/foreign.txt"), content="secret")])  # bypasses the router
-    with pytest.raises(MountError, match="removing its directory failed") as exc:
-        await root.remove_mount("/m")
-    assert exc.value.errors[0].kind is ErrorKind.not_empty
-
-
 async def test_add_mount_rejects_non_storage_backend() -> None:
     root = AsyncVirtualFileSystem()
     with pytest.raises(TypeError, match="read family"):
@@ -766,8 +756,9 @@ async def test_remove_mount_of_a_non_empty_directory_fails_loud_and_leaves_it() 
     root = AsyncVirtualFileSystem(storage=backend)
     await root.add_mount(InMemoryStorage(name="child"), "/m")
     await backend.write(entries=[Entry(path=Path("/m/foreign.txt"), content="secret")])  # bypasses the router entirely
-    with pytest.raises(ValueError, match="removing its directory failed"):
+    with pytest.raises(MountError, match="removing its directory failed") as refused:
         await root.remove_mount("/m")
+    assert refused.value.errors[0].kind is ErrorKind.not_empty
     assert Path("/m") not in root._mounts  # the detach half stands
     stat = await backend.stat(path=Path("/m"))
     assert stat.success is True
@@ -1414,7 +1405,7 @@ async def test_add_mount_refuses_every_reserved_root_name_with_zero_statements(p
     [error] = refused_mount.value.result.errors
     assert error.kind is ErrorKind.invalid
     assert error.path == Path(path)
-    assert reserved in str(refused_mount.value)
+    assert f"/{reserved} is a reserved root name" in str(refused_mount.value)
     assert storage.calls == []
     assert [mount.path for mount in fs.mounts()] == [Path("/")]
     await fs.close()

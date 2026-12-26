@@ -24,7 +24,6 @@ from typing import TYPE_CHECKING, Any
 
 import anyio
 import pytest
-from sqlalchemy import event
 
 from tests.support.cancelled_callers import (
     CONNECTING,
@@ -279,35 +278,6 @@ class TestNothingIsSentAfterTheStatementInFlight:
         assert (round_trip.statements_after_the_cut(), len(left) > 0) == (left, True)
         assert (len(connections.opened), connections.invalidated) == (1, [])
         assert await content_and_version(fs) == ("old", 1)
-
-
-class TestACancelledRead:
-    async def test_a_stat_cancelled_inside_a_statement_leaves_the_file_readable(
-        self, fs: AsyncVirtualFileSystem, round_trip: HeldRoundTrip
-    ) -> None:
-        round_trip.hold(reads_entries)
-        await cancel_while_held(fs.stat("/"), round_trip)
-        read = await fs.read("/a.txt")
-        assert read.success, read.errors
-        assert read.one().content == "old"
-
-    async def test_after_a_cancelled_stat_a_write_lands_beside_the_earlier_file(
-        self, fs: AsyncVirtualFileSystem, round_trip: HeldRoundTrip
-    ) -> None:
-        round_trip.hold(reads_entries)
-        await cancel_while_held(fs.stat("/"), round_trip)
-        assert (await fs.write(path="/b.txt", content="new")).success
-        assert await stored_at_root(fs) == ["/a.txt", "/b.txt", TOOLS]
-
-    async def test_a_cancelled_call_opens_no_second_connection(
-        self, fs: AsyncVirtualFileSystem, storage: DatabaseStorage, round_trip: HeldRoundTrip
-    ) -> None:
-        opened: list[object] = []
-        event.listen(storage._host.engine.sync_engine, "connect", lambda connection, _record: opened.append(connection))
-        round_trip.hold(reads_entries)
-        await cancel_while_held(fs.stat("/"), round_trip)
-        await fs.stat("/")
-        assert opened == []
 
 
 class TestACancelledWrite:

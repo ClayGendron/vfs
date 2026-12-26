@@ -420,11 +420,16 @@ async def test_a_server_that_is_down_is_listed_with_a_warning() -> None:
     try:
         down = FakeOwner(_maps_snapshot("maps"), connected=False)
         _install_fake(fs, down)
-        listed = await fs.ls("/mcp/maps/tools", authority=SYSTEM)
-        assert listed.success  # warning is non-fatal
-        assert listed.paths == ("/mcp/maps/tools/distance", "/mcp/maps/tools/geocode")
-        assert len(listed.errors) == 1
-        assert listed.errors[0].severity is Severity.warning
+        for path, shown in (
+            ("/mcp", ("/mcp/maps",)),
+            ("/mcp/maps/tools", ("/mcp/maps/tools/distance", "/mcp/maps/tools/geocode")),
+        ):
+            listed = await fs.ls(path, authority=SYSTEM)
+            assert listed.success and listed.paths == shown, path  # warning is non-fatal
+            [err] = listed.errors
+            assert (err.kind, err.severity) == (ErrorKind.backend_unavailable, Severity.warning), path
+            assert str(err.path) == "/mcp/maps", path
+            assert "the list shown for maps is the last one read; the server could not be reached" in err.message
     finally:
         await fs.close()
 
@@ -566,22 +571,6 @@ async def test_a_path_beneath_a_leaf() -> None:
         wrong_read = await fs.read(deeper, authority=ALICE)
         assert not wrong_read.success and wrong_read.errors[0].kind is ErrorKind.wrong_kind
         assert str(wrong_read.errors[0].path) == "/mcp/maps/tools/geocode"
-    finally:
-        await fs.close()
-
-
-async def test_the_warning_of_a_server_that_is_down() -> None:
-    fs = AsyncVirtualFileSystem()
-    try:
-        _install_fake(fs, FakeOwner(_maps_snapshot("maps"), connected=False))
-        ans = await fs.ls("/mcp", authority=SYSTEM)
-        assert ans.success and ans.paths == ("/mcp/maps",)
-        assert len(ans.errors) == 1
-        err = ans.errors[0]
-        assert err.kind is ErrorKind.backend_unavailable
-        assert err.severity is Severity.warning
-        assert str(err.path) == "/mcp/maps"
-        assert "the list shown for maps is the last one read; the server could not be reached" in err.message
     finally:
         await fs.close()
 

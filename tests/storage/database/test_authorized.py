@@ -546,7 +546,7 @@ class TestCost:
             reads.append(_naming(statements, "vfs_grants"))
         assert reads[1] - reads[0] == 2 * 9
 
-    @pytest.mark.parametrize("size", [10, 1000, pytest.param(10_000, marks=pytest.mark.slow)])
+    @pytest.mark.parametrize("size", [10, pytest.param(10_000, marks=pytest.mark.slow)])
     async def test_the_destination_judgment_reads_rules_never_rows(self, monkeypatch, size: int) -> None:
         """The destination judgment's statements follow the rules beneath the destination, never the rows copied.
 

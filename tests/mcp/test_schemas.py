@@ -7,6 +7,7 @@ import importlib.util
 import json
 import re
 import sys
+from itertools import product
 from pathlib import Path as FilePath
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
@@ -64,7 +65,7 @@ from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.replace import EditOperation
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Sequence
 
 REPO = FilePath(__file__).resolve().parents[2]
 MODERN = "2025-11-25"
@@ -172,23 +173,26 @@ def test_tool_description_refuses_developer_op() -> None:
         tool_description("destroy")
 
 
-@pytest.mark.parametrize("op", sorted(AGENT_OPS))
-def test_tool_annotations_omitted_on_unannotated_revision(op: Op) -> None:
-    assert tool_annotations(op, revision="2024-11-05") is None
+def _each(wrong: Sequence[object]) -> str:
+    """Every failing case on a line of its own; pytest shortens a list and prints a string whole."""
+    return "\n".join(str(case) for case in wrong)
 
 
-@pytest.mark.parametrize("rev", sorted(ANNOTATED_REVISIONS))
-@pytest.mark.parametrize("op", sorted(AGENT_OPS))
-def test_tool_annotations_hints_match_op_kind(op: Op, rev: Revision) -> None:
-    ann = tool_annotations(op, revision=rev)
-    assert ann is not None
-    assert ann.idempotent_hint is None
-    if op in EXEC_OPS:
-        assert (ann.read_only_hint, ann.destructive_hint, ann.open_world_hint) == (False, True, True)
-    else:
-        assert ann.read_only_hint == (op in READ_OPS or op == "grants")
-        assert ann.destructive_hint == (op in DESTRUCTIVE_OPS)
-        assert ann.open_world_hint is False
+def test_tool_annotations_omitted_on_unannotated_revision() -> None:
+    wrong = [op for op in sorted(AGENT_OPS) if tool_annotations(op, revision="2024-11-05") is not None]
+    assert not wrong, _each(wrong)
+
+
+def test_tool_annotations_hints_match_op_kind() -> None:
+    wrong = []
+    for op, rev in product(sorted(AGENT_OPS), sorted(ANNOTATED_REVISIONS)):
+        ann = tool_annotations(op, revision=rev)
+        kind = (op in READ_OPS or op == "grants", op in DESTRUCTIVE_OPS, False)
+        expected = (*((False, True, True) if op in EXEC_OPS else kind), None)
+        hints = ann and (ann.read_only_hint, ann.destructive_hint, ann.open_world_hint, ann.idempotent_hint)
+        if hints != expected:
+            wrong.append((op, rev, hints, expected))
+    assert not wrong, _each(wrong)
 
 
 def test_tool_annotations_refuses_unknown_revision() -> None:
@@ -202,22 +206,24 @@ def test_every_structured_revision_carries_annotations() -> None:
     assert ANNOTATED_REVISIONS <= STRUCTURED_REVISIONS | TEXT_ONLY_REVISIONS
 
 
-@pytest.mark.parametrize("rev", sorted(STRUCTURED_REVISIONS))
-@pytest.mark.parametrize("op", OUTPUT_SCHEMA_OPS)
-def test_output_schema_returns_independent_object_on_structured_revisions(
-    op: Op | Literal["cli"],
-    rev: Revision,
-) -> None:
-    out = output_schema(op, revision=rev)
-    assert out is not None and out["type"] == "object"
-    out["mutated"] = True
-    assert "mutated" not in (output_schema(op, revision=rev) or {})
+def test_output_schema_returns_independent_object_on_structured_revisions() -> None:
+    wrong = []
+    for op, rev in product(OUTPUT_SCHEMA_OPS, sorted(STRUCTURED_REVISIONS)):
+        out = output_schema(op, revision=rev)
+        if out is None or out["type"] != "object":
+            wrong.append((op, rev, "is no object schema"))
+            continue
+        out["mutated"] = True
+        if "mutated" in (output_schema(op, revision=rev) or {}):
+            wrong.append((op, rev, "is shared between callers"))
+        del out["mutated"]  # a shared schema would fail the cases after it
+    assert not wrong, _each(wrong)
 
 
-@pytest.mark.parametrize("rev", sorted(TEXT_ONLY_REVISIONS))
-@pytest.mark.parametrize("op", OUTPUT_SCHEMA_OPS)
-def test_output_schema_omitted_on_text_only_revisions(op: Op | Literal["cli"], rev: Revision) -> None:
-    assert output_schema(op, revision=rev) is None
+def test_output_schema_omitted_on_text_only_revisions() -> None:
+    asked = product(OUTPUT_SCHEMA_OPS, sorted(TEXT_ONLY_REVISIONS))
+    wrong = [(op, rev) for op, rev in asked if output_schema(op, revision=rev) is not None]
+    assert not wrong, _each(wrong)
 
 
 def test_output_schema_refuses_unknown_revision() -> None:

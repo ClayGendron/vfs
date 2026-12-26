@@ -90,6 +90,8 @@ _MARKER = re.compile(r"\[output truncated: (\d+) characters? removed, (\d+) rows
 _ELIDED = "vfs.elided"
 _CAT = "cat: /nope: No such file or directory\n"
 _ALL_REVISIONS = tuple(sorted(STRUCTURED_REVISIONS | TEXT_ONLY_REVISIONS))
+# A revision takes structured content or text alone, and nothing else about it reaches a page: one of each.
+_BOTH_FORMS: tuple[Revision, ...] = ("2024-11-05", "2025-06-18")
 _TIGHT_PAYLOAD = WireBudgets(payload_bytes=MIN_PAYLOAD_BYTE_BUDGET)
 
 
@@ -556,19 +558,12 @@ def test_the_text_bound_holds_at_every_budget() -> None:
     assert over == list(range(200, floor))
 
 
-@pytest.mark.parametrize("revision", sorted(TEXT_ONLY_REVISIONS))
 @pytest.mark.parametrize("answer_factory", [_long_line, _medium_line, _empty_exiting_one_line])
-def test_older_revision_matches_modern_text(revision: Revision, answer_factory: Callable[[], Run]) -> None:
+def test_older_revision_matches_modern_text_and_omits_structured_content(answer_factory: Callable[[], Run]) -> None:
     answer = answer_factory()
     modern = _text(to_call_tool_result(answer, revision=MODERN))
-    reply = to_call_tool_result(answer, revision=revision)
+    reply = to_call_tool_result(answer, revision="2024-11-05")
     assert _text(reply) == modern
-
-
-@pytest.mark.parametrize("revision", sorted(TEXT_ONLY_REVISIONS))
-@pytest.mark.parametrize("answer_factory", [_long_line, _medium_line, _empty_exiting_one_line])
-def test_older_revision_omits_structured_content(revision: Revision, answer_factory: Callable[[], Run]) -> None:
-    reply = to_call_tool_result(answer_factory(), revision=revision)
     assert reply.structured_content is None
 
 
@@ -633,23 +628,13 @@ def test_unknown_revision_raises_value_error() -> None:
 
 
 @pytest.mark.parametrize("revision", _ALL_REVISIONS)
-def test_every_reply_passes_its_revisions_check(revision: Revision) -> None:
+def test_every_answer_subclass_projects_structured_content_for_revision(revision: Revision) -> None:
     expected = revision in STRUCTURED_REVISIONS
-    for answer in _answers_of_every_type():
+    for answer in (*_answers_of_every_type(), *_all_subclass_answers()):
         reply = to_call_tool_result(answer, revision=revision)
         wire = reply.model_dump(by_alias=True, mode="json", exclude_none=True)
         served = methods.serialize_server_result("tools/call", revision, wire)
         assert ("structuredContent" in served) == expected, (revision, type(answer).__name__)
-
-
-@pytest.mark.parametrize("revision", _ALL_REVISIONS)
-def test_every_answer_subclass_projects_structured_content_for_revision(revision: Revision) -> None:
-    expected = revision in STRUCTURED_REVISIONS
-    for answer in _all_subclass_answers():
-        reply = to_call_tool_result(answer, revision=revision)
-        wire = reply.model_dump(by_alias=True, mode="json", exclude_none=True)
-        served = methods.serialize_server_result("tools/call", revision, wire)
-        assert ("structuredContent" in served) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -1023,12 +1008,13 @@ async def _paged_versions(
     return seen, cut_pages
 
 
-@pytest.mark.parametrize("budget", list(_PAGING_BUDGETS))
-@pytest.mark.parametrize("paths", [("/a.txt", "/c.txt"), ("/c.txt", "/a.txt")], ids=["in-path-order", "against-it"])
-@pytest.mark.parametrize("limit", [1, 7, 33, 1_000])
-async def test_a_versions_batch_of_two_files_pages_every_version_once_in_either_order(
-    history_fs: AsyncVirtualFileSystem, budget: str, paths: tuple[str, str], limit: int
+# A page the limit ends and one a tight budget ends; the batch of three files below takes every order.
+@pytest.mark.parametrize("budget", ["payload_bytes", "text"])
+@pytest.mark.parametrize("limit", [7, 1_000])
+async def test_a_versions_batch_of_two_files_pages_every_version_once(
+    history_fs: AsyncVirtualFileSystem, budget: str, limit: int
 ) -> None:
+    paths = ("/a.txt", "/c.txt")
     seen, _ = await _paged_versions(history_fs, paths, limit=limit, budgets=_PAGING_BUDGETS[budget], revision=MODERN)
     assert seen == {path: list(range(_PAGING_HISTORIES[path], 0, -1)) for path in paths}
 
@@ -1052,21 +1038,21 @@ async def test_a_versions_batch_of_three_files_pages_every_version_once_wherever
             assert cut_pages or limit == 2, f"no page was cut at paths={paths}, limit={limit}"
 
 
-@pytest.mark.parametrize("revision", sorted(TEXT_ONLY_REVISIONS))
+# Every text-only revision takes one path, and a page of 33 or more is the page a budget may cut.
 @pytest.mark.parametrize("budget", ["default", "text"])
 @pytest.mark.parametrize("paths", [("/a.txt",), ("/c.txt", "/a.txt"), ("/e.txt", "/b.txt", "/c.txt")])
-@pytest.mark.parametrize("limit", [7, 33, 1_000])
+@pytest.mark.parametrize("limit", [33, 1_000])
 async def test_versions_page_every_version_once_by_the_keys_in_the_text_of_a_text_only_revision(
-    history_fs: AsyncVirtualFileSystem, revision: Revision, budget: str, paths: tuple[str, ...], limit: int
+    history_fs: AsyncVirtualFileSystem, budget: str, paths: tuple[str, ...], limit: int
 ) -> None:
     seen, cut_pages = await _paged_versions(
-        history_fs, paths, limit=limit, budgets=_PAGING_BUDGETS[budget], revision=revision
+        history_fs, paths, limit=limit, budgets=_PAGING_BUDGETS[budget], revision="2024-11-05"
     )
     assert seen == {path: list(range(_PAGING_HISTORIES[path], 0, -1)) for path in paths}
-    assert cut_pages or budget == "default" or limit == 7
+    assert cut_pages or budget == "default"
 
 
-@pytest.mark.parametrize("revision", _ALL_REVISIONS)
+@pytest.mark.parametrize("revision", _BOTH_FORMS)
 def test_a_whole_versions_page_ends_its_text_with_one_more_line_for_each_key(revision: Revision) -> None:
     stored = {Path("/z.txt"): f"1.{1:020d}", Path("/a.txt"): f"4.{4:020d}"}
     answer = Versions(
@@ -1078,7 +1064,7 @@ def test_a_whole_versions_page_ends_its_text_with_one_more_line_for_each_key(rev
     assert more == f"more: /z.txt after=1.{1:020d}\nmore: /a.txt after=4.{4:020d}"
 
 
-@pytest.mark.parametrize("revision", _ALL_REVISIONS)
+@pytest.mark.parametrize("revision", _BOTH_FORMS)
 def test_a_cut_versions_page_ends_its_text_with_the_key_behind_the_last_row_it_shows(revision: Revision) -> None:
     stored = {Path("/z.txt"): f"1.{1:020d}", Path("/a.txt"): f"1.{1:020d}"}
     rows = [*_history("/z.txt", 3, 2), *_history("/a.txt", 400, 2)]
@@ -1098,7 +1084,7 @@ def test_a_cut_versions_page_ends_its_text_with_the_key_behind_the_last_row_it_s
         assert structured["next_versions"] == dict(_MORE_LINE.findall(text))
 
 
-@pytest.mark.parametrize("revision", _ALL_REVISIONS)
+@pytest.mark.parametrize("revision", _BOTH_FORMS)
 def test_a_versions_batch_of_many_files_charges_each_key_line_with_the_row_that_brings_it(revision: Revision) -> None:
     files = [f"/batch/f{n:04d}.txt" for n in range(2_000)]
     rows = [row for path in files for row in _history(path, 2, 2)]

@@ -160,7 +160,8 @@ async def test_a_key_in_a_mount_beneath_an_ls_target_is_a_child_there() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("limit", [1, 3, 10, 100])
+# A page of one row, and a page whose end falls off the listing's.
+@pytest.mark.parametrize("limit", [1, 3])
 async def test_ls_pages_one_directory_with_its_mount_point(limit: int) -> None:
     fs, _mounted = await layout()
     whole = sorted(ok(await fs.ls("/d")).paths)
@@ -170,7 +171,8 @@ async def test_ls_pages_one_directory_with_its_mount_point(limit: int) -> None:
     assert len(pages) == max(1, -(-len(whole) // limit))
 
 
-@pytest.mark.parametrize("limit", [1, 4, 25, 1000])
+# A page of one row, and a page whose end falls off the listing's.
+@pytest.mark.parametrize("limit", [1, 4])
 async def test_tree_pages_across_the_mount_beneath_it(limit: int) -> None:
     fs, _mounted = await layout()
     whole = sorted(ok(await fs.tree("/")).paths)
@@ -415,13 +417,13 @@ async def test_a_key_the_caller_was_never_shown_resumes_after_it(op: str, storag
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("face", [AsyncVirtualFileSystem, AsyncSession, VirtualFileSystem, Session])
-@pytest.mark.parametrize("op", LISTING_OPS)
-def test_every_face_takes_after_and_limit(face: type, op: str) -> None:
-    parameters = inspect.signature(getattr(face, op)).parameters
-    assert parameters["after"].default is None
-    assert parameters["limit"].default is None
-    assert parameters["after"].kind is inspect.Parameter.KEYWORD_ONLY
+def test_every_face_takes_after_and_limit() -> None:
+    for face in (AsyncVirtualFileSystem, AsyncSession, VirtualFileSystem, Session):
+        for op in LISTING_OPS:
+            parameters = inspect.signature(getattr(face, op)).parameters
+            assert parameters["after"].default is None, (face, op)
+            assert parameters["limit"].default is None, (face, op)
+            assert parameters["after"].kind is inspect.Parameter.KEYWORD_ONLY, (face, op)
 
 
 async def test_a_session_and_the_synchronous_face_page_alike() -> None:

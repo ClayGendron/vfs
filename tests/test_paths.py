@@ -727,8 +727,6 @@ class TestPathMount:
         assert p.with_mount(mount) == p
         assert p.without_mount(mount) == p
 
-    # --- round-trip invariant: with_mount then without_mount is identity ---
-
     @pytest.mark.parametrize(
         "path",
         [

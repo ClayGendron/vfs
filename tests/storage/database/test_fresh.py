@@ -57,6 +57,8 @@ if TYPE_CHECKING:
     from vfs.results import Rows
 
 LEGS = [pytest.param(None, id="sqlite"), *ENGINE_LEGS]
+# Counting, scoring, splitting and the wall happen after the rows are fetched, so these are asked of one engine.
+on_one_engine = pytest.mark.parametrize("storage", LEGS[:1], indirect=True)
 
 # Code of several chunks, which its grammar would cut at other lines than the plain splitter does.
 CODE = "".join(f"def handler_{n}(request):\n    return dispatch(request, {n})\n\n\n" for n in range(200))
@@ -331,6 +333,7 @@ class TestWhatAWriteSends:
         assert (await storage.refresh()).success is True
         assert during == [0, 0, 0]
 
+    @on_one_engine
     async def test_the_values_of_a_large_text_are_made_off_the_event_loop(
         self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -470,6 +473,7 @@ class TestWhichWritesCountWords:
         assert edited.success is True
         assert (await _worded(storage))["/e/a.py"] == _counts(CODE.replace("handler_7(", "zebracorn("))
 
+    @on_one_engine
     async def test_no_write_runs_a_grammar(self, storage: DatabaseStorage, grammars: list[int]) -> None:
         """Guards: a grammar's time, memory or abort reached by one caller's write, a copy or an edit."""
         code = CODE[:4_000]
@@ -481,6 +485,7 @@ class TestWhichWritesCountWords:
         assert grammars == []
         assert len(await _worded(storage)) == 2 * len(names) + 2
 
+    @on_one_engine
     @pytest.mark.parametrize(
         ("name", "body", "worded"),
         [
@@ -528,6 +533,7 @@ class TestWhichWritesCountWords:
         assert await _valid(storage) == set(files)
         assert set(await _worded(storage)) == (set(files) if worded else set())
 
+    @on_one_engine
     async def test_a_copy_counts_the_files_of_one_operation(
         self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -544,6 +550,7 @@ class TestWhichWritesCountWords:
         assert not any(path.startswith("/a3") for path in await _worded(storage))
         assert {path for path in await _valid(storage) if path.startswith("/a3")} == {f"/a3/{n}.md" for n in range(60)}
 
+    @on_one_engine
     async def test_an_edit_counts_its_calls_files(self, storage: DatabaseStorage) -> None:
         files = {f"/a/{n}.md": f"plain words number {n}\n" for n in range(101)}
         await _write(storage, files)
@@ -606,6 +613,7 @@ class TestWhichWritesCountWords:
 
 
 class TestGrepReadsOnlyWhatASignatureAdmits:
+    @pytest.mark.parametrize("storage", LEGS[1:2], indirect=True)
     async def test_a_word_no_pending_file_holds_reads_no_body(
         self, storage: DatabaseStorage, bodies: list[str]
     ) -> None:
@@ -626,6 +634,7 @@ class TestGrepReadsOnlyWhatASignatureAdmits:
         await _write(storage, corpus | {"/a/077.md": corpus["/a/077.md"] + "zebracorn xqz\n"})
         assert await _grep(storage, "zebracorn") == ["/a/077.md"] and len(bodies) == 1
         bodies.clear()
+        assert await _grep(storage, "quaggaboson") == [] and bodies == []
         assert await _grep(storage, "xqz") == ["/a/077.md"] and len(bodies) == 1 + 36
 
     @pytest.mark.parametrize("damage", ["missing", "hash", "generation", "tag", "empty"])
@@ -826,6 +835,7 @@ class TestSearchCountsAPendingFileFromItsWords:
         searched_bodies.clear()
         assert await _searched(storage, "quaggaling") == [] and searched_bodies == []
 
+    @on_one_engine
     async def test_a_long_file_ranks_by_the_chunk_that_holds_the_phrase(self, storage: DatabaseStorage) -> None:
         """Guards: a file scored as one document, marked down for its length until a pass splits it.
 
@@ -889,6 +899,7 @@ class TestSearchCountsAPendingFileFromItsWords:
         assert await _searched(storage, "quaggaling") == [] and searched_bodies == []
         assert await _searched(storage, "zebracorn") == ["/a.py"] and [len(ids) for ids in searched_bodies] == [1]
 
+    @on_one_engine
     async def test_files_past_a_limit_are_counted_from_their_bodies(
         self, storage: DatabaseStorage, searched_bodies: list[list[str]]
     ) -> None:
@@ -905,6 +916,7 @@ class TestSearchCountsAPendingFileFromItsWords:
         assert set(await _searched(storage, "zebracorn")) == set(calls)
         assert [len(ids) for ids in searched_bodies] == [1 + 101 + 5, 3]
 
+    @on_one_engine
     async def test_a_word_a_fixed_cut_would_split_is_found_from_the_body(
         self, storage: DatabaseStorage, searched_bodies: list[list[str]]
     ) -> None:
@@ -916,6 +928,7 @@ class TestSearchCountsAPendingFileFromItsWords:
         assert await _searched(storage, "zebracorn") == ["/min.json"]
         assert [len(ids) for ids in searched_bodies] == [1, 1]
 
+    @on_one_engine
     async def test_files_with_words_and_files_without_are_scored_once_each_on_one_scale(
         self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -962,6 +975,7 @@ class TestSearchCountsAPendingFileFromItsWords:
         best = {path: max(map(scored, held)) for path, held in counted.items() if path != "/e.md"}
         assert hits == pytest.approx(best)
 
+    @on_one_engine
     async def test_more_matching_chunks_than_the_scan_budget_leave_no_file_out(
         self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -975,6 +989,7 @@ class TestSearchCountsAPendingFileFromItsWords:
         found = await storage.search(query="zebracorn", authority=SYSTEM)
         assert {str(row.path) for row in found.rows} == {"/a.md", "/b.md", "/c.md"}
 
+    @on_one_engine
     async def test_a_term_the_index_never_saw_takes_its_rarity_from_the_pending_chunks(
         self, storage: DatabaseStorage
     ) -> None:
@@ -983,6 +998,7 @@ class TestSearchCountsAPendingFileFromItsWords:
         ranked = await _searched(storage, "zebracorn words")
         assert ranked[0] == "/a.md" and len(ranked) == 7
 
+    @on_one_engine
     async def test_the_documents_are_scored_off_the_event_loop(
         self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -999,6 +1015,7 @@ class TestSearchCountsAPendingFileFromItsWords:
         assert await _searched(storage, "zebracorn") == ["/a.md"]
         assert len(threads) == 1 and threads[0] != threading.get_ident()
 
+    @on_one_engine
     async def test_a_pending_file_answers_with_the_chunks_that_ranked(self, storage: DatabaseStorage) -> None:
         """Guards: a pending file shown as one region of its whole body, or a region beside the lines it names."""
         text = "".join(f"## Part {n}\n\n{_filler(n)}{' zebracorn' if n % 20 == 7 else ''}\n\n" for n in range(60))
@@ -1014,6 +1031,7 @@ class TestSearchCountsAPendingFileFromItsWords:
             assert region.content is not None and region.content.strip() in held
             assert region.preview is not None and "**zebracorn**" in region.preview
 
+    @on_one_engine
     async def test_a_pending_file_without_words_answers_as_one_whole_document(self, storage: DatabaseStorage) -> None:
         text = "".join(f"## Part {n}\n\n{_filler(n)}\n\n" for n in range(40)) + "the zebracorn line\n"
         await _write(storage, {"/a.md": text})
@@ -1022,6 +1040,7 @@ class TestSearchCountsAPendingFileFromItsWords:
         assert _whole(row, text)
         assert "the **zebracorn** line" in (row.regions[0].preview or "")
 
+    @on_one_engine
     async def test_a_body_altered_behind_the_store_answers_whole(self, storage: DatabaseStorage) -> None:
         """Guards: a region at lines of a text its score was not earned on."""
         text = "".join(f"zebracorn part {n} {_filler(n)}\n\n" for n in range(40))
@@ -1030,6 +1049,7 @@ class TestSearchCountsAPendingFileFromItsWords:
         [row] = (await storage.search(query="zebracorn", authority=SYSTEM)).rows
         assert _whole(row, text)
 
+    @on_one_engine
     async def test_a_chunk_the_body_does_not_have_answers_whole(self, storage: DatabaseStorage) -> None:
         """Guards: a call that fails, or a file with no region, where stored words count more chunks than the text."""
         await _write(storage, {"/a.md": "zebracorn words\n"})
@@ -1079,6 +1099,7 @@ class TestSearchCountsAPendingFileFromItsWords:
         assert (region.start, region.content, found["/b.pdf"].region_count) == (1, None, 1)
         assert found["/a.pdf"].regions[0].content is not None
 
+    @on_one_engine
     async def test_the_pending_split_leaves_the_event_loop(
         self, storage: DatabaseStorage, splits: list[tuple[str, int]]
     ) -> None:
@@ -1089,6 +1110,7 @@ class TestSearchCountsAPendingFileFromItsWords:
         [(text, thread)] = splits
         assert text == "zebracorn words\n" and thread != threading.get_ident()
 
+    @on_one_engine
     async def test_only_the_files_that_answer_are_split(
         self, storage: DatabaseStorage, splits: list[tuple[str, int]]
     ) -> None:
@@ -1099,6 +1121,7 @@ class TestSearchCountsAPendingFileFromItsWords:
         found = await storage.search(query="zebracorn", limit=2, authority=SYSTEM)
         assert len(found.rows) == 2 and len(splits) == 2
 
+    @on_one_engine
     async def test_a_spent_deadline_splits_no_body(
         self, storage: DatabaseStorage, splits: list[tuple[str, int]], monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1119,6 +1142,7 @@ class TestSearchCountsAPendingFileFromItsWords:
         assert all(_whole(row, "zebracorn words\n") for row in found.rows)
         assert len([error for error in found.errors if WALL_TIME_CAUSE in (error.message or "")]) == 1
 
+    @on_one_engine
     async def test_pending_and_indexed_chunks_share_one_total(self, storage: DatabaseStorage) -> None:
         """Guards: a total for each state, and a pending chunk or an indexed one always cut before the other."""
         await _indexed(storage, {"/i.md": lantern_body(40_500, seed=1).replace("lantern", "zebracorn")})
@@ -1137,6 +1161,7 @@ class TestSearchCountsAPendingFileFromItsWords:
         assert await _searched(storage, "quaggaling") == []
         assert await _searched(storage, "zebracorn") == ["/a.md"]
 
+    @on_one_engine
     async def test_the_wall_is_read_between_the_words_and_the_bodies(
         self, storage: DatabaseStorage, searched_bodies: list[list[str]], monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1156,6 +1181,7 @@ class TestSearchCountsAPendingFileFromItsWords:
         assert [str(row.path) for row in found.rows] == ["/a.md"] and [len(ids) for ids in searched_bodies] == [1]
         assert len([error for error in found.errors if WALL_TIME_CAUSE in (error.message or "")]) == 1
 
+    @on_one_engine
     async def test_a_count_of_words_the_wall_stops_ends_the_overlay(
         self, storage: DatabaseStorage, searched_bodies: list[list[str]], monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -145,12 +145,12 @@ async def test_the_search_tool_keeps_every_file_beside_one_large_one() -> None:
     assert isinstance(block, mcp_types.TextContent) and "output truncated" not in block.text
 
 
-@pytest.mark.parametrize("op", ("ls", "tree", "glob"))
-async def test_listing_tool_schema_clamps_limit_maximum(verbs_app: Any, op: str) -> None:
+async def test_listing_tool_schema_clamps_limit_maximum(verbs_app: Any) -> None:
     async with verbs_app.lifespan(), _verbs_session(verbs_app, _service_token()) as session:
         listed = await session.list_tools()
     by_name = {tool.name: tool for tool in listed.tools}
-    assert by_name[op].input_schema["properties"]["limit"]["maximum"] == WIRE_LIST_ROWS
+    for op in ("ls", "tree", "glob"):
+        assert by_name[op].input_schema["properties"]["limit"]["maximum"] == WIRE_LIST_ROWS, op
 
 
 async def test_mkedge_stamps_agent_provenance_for_service_actor(

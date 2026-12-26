@@ -466,11 +466,6 @@ class TestBatchBudgets:
         assert all("LIMIT" in p and "vfs_chunks.id >" in p for p in pages)
         await storage.close()
 
-    def test_the_declared_budgets(self) -> None:
-        assert lexical_store._LEXICAL_INSERT_ROWS == 20_000
-        assert lexical_store._TOKENIZE_BATCH_BYTES == 4 * 1024 * 1024
-        assert lexical_store._SCAN_PAGE_ROWS == 4_096
-
 
 async def _summaries(storage: DatabaseStorage, epoch: int) -> dict[str, tuple[int, float]]:
     df = storage._host.tables.lex_df

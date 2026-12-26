@@ -219,7 +219,7 @@ async def test_a_handle_on_a_closed_file_system_answers_as_the_file_system(op: O
     handle = await fs.session("c", authority=ALICE)
     await fs.close()
     result = await getattr(handle, op)(**CALLS[op])
-    assert result.success is False
+    assert result.success is False and result.op == op
     assert result.errors[0].kind is ErrorKind.backend_unavailable
     assert storage.calls == []
 

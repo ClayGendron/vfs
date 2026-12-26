@@ -1,0 +1,55 @@
+phase	seconds, all workers
+import	6
+collect	36
+setup	236
+call	2297
+teardown	43
+sum	2618
+
+17504 tests, median 0.034 s, slowest 1% 903 s
+
+fixture (scope)	seconds
+history_fs (function)	39.1
+fs (function)	27.9
+plan_store (class)	26.5
+session (function)	23.0
+shape_worlds (module)	12.7
+_saved_image (session)	11.5
+leak_worlds (module)	11.1
+ran (module)	9.9
+storage (function)	8.8
+read_fs (function)	6.7
+_dispose_test_local_storages (function)	5.6
+media_fs (function)	4.6
+
+test	seconds
+tests/base/test_tools.py::test_ten_thousand_tools_rights_and_page_counts[sqlite]	36.0
+tests/storage/database/test_fresh.py::TestTheTestInTheStatement::test_the_rows_change_no_answer[sqlite]	28.0
+tests/storage/test_conformance.py::TestSqliteConformance::test_the_roots_alone_plan_is_index_served	26.5
+tests/storage/database/test_refresh.py::TestBounds::test_no_statement_grows_with_the_dirty_set_or_the_live_set	22.7
+tests/mcp/test_serve.py::test_the_check_asks_one_rungs_at_for_every_tool	17.0
+tests/test_suite_guards.py::test_a_hung_test_fails_alone_and_leaves_every_stack_in_a_file	14.5
+tests/programs/test_door_runs.py::test_python_reads_searches_and_writes_through_the_door	13.8
+tests/base/test_glob_namespace.py::test_both_prefilters_answer_alike[name-arm]	12.9
+tests/base/test_policies.py::test_a_cross_mount_copy_proof_issues_the_same_statements_at_ten_and_ten_thousand_pairs	11.2
+tests/storage/database/test_rights.py::TestPostureGate::test_a_scoped_anonymous_call_leaks_nothing_under_either_posture_order[glob-composed-private-roots-metachar]	11.1
+tests/storage/test_conformance.py::TestMemoryConformance::test_a_page_of_ten_thousand_patterns_builds_each_chunk_once_a_fetch	10.0
+tests/storage/database/test_judgement_answers.py::test_each_verbs_answers_are_unchanged	9.9
+tests/base/test_session_rewind_files.py::test_a_rewind_of_10000_written_files_sends_a_bounded_number_of_statements	9.4
+tests/storage/database/test_versions.py::test_appends_keep_their_tails	9.0
+tests/storage/test_conformance.py::TestSqliteConformance::test_a_page_of_ten_thousand_patterns_builds_each_chunk_once_a_fetch	8.7
+tests/storage/database/test_statistics.py::TestPlannerStatistics::test_two_writers_crossing_together_analyze_once	8.6
+tests/storage/database/test_grants_read.py::test_every_read_verb_answers_the_same_reading_grants_as_sent_them[sqlite]	8.4
+tests/test_suite_guards.py::test_a_test_that_swallows_its_deadline_is_ended_with_its_worker	8.4
+tests/pattern_matching/test_glob.py::TestTranslateParity::test_every_short_class_agrees_with_the_oracle	8.3
+tests/shell/test_engines.py::test_a_statement_count_grows_with_the_chunks_of_the_list[grep -l refund-printed1-sqlite]	8.0
+tests/test_native.py::TestPythonImports::test_the_kernel_matches_the_oracle_on_this_repository	8.0
+tests/storage/database/test_writes.py::TestRequiredVid::test_a_key_for_every_row_adds_no_statement[10000]	7.7
+tests/storage/test_conformance.py::TestSqliteConformance::test_scope_channel_searches_as_composition[fan]	7.4
+tests/storage/database/test_grants_read.py::test_a_listing_names_the_children_and_the_roads_the_pointwise_oracle_names[sqlite-siblings]	7.3
+tests/test_bin_words.py::test_a_hidden_tool_leaves_no_trace_among_the_words	7.3
+tests/ranking/test_harness.py::TestArms::test_the_router_merge_beats_the_floors	7.1
+tests/shell/test_engines.py::test_a_statement_count_grows_with_the_chunks_of_the_list[grep -c refund-printed2-sqlite]	6.7
+tests/storage/test_conformance.py::TestSqliteConformance::test_scope_channel_searches_as_composition[composed]	6.5
+tests/storage/database/test_refresh.py::TestScale::test_every_statement_of_a_refresh_is_flat_in_the_corpus[plain-analyzed]	6.5
+tests/storage/test_conformance.py::TestSqliteConformance::test_scope_channel_greps_as_composition[fan]	6.3

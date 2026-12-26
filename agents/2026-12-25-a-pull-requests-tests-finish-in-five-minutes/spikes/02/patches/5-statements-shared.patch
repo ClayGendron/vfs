@@ -1,0 +1,84 @@
+diff --git a/tests/conftest.py b/tests/conftest.py
+index 14bd7fa..2489ee7 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -107,6 +107,7 @@ def pytest_configure(config: pytest.Config) -> None:
+     """
+     _require_programs(config)
+     asyncio.set_event_loop(None)
++    config.pluginmanager.import_plugin("tests.support.shared_statements")
+     config.pluginmanager.import_plugin("tests.support.replayed_tables")
+ 
+ 
+diff --git a/tests/support/shared_statements.py b/tests/support/shared_statements.py
+new file mode 100644
+index 0000000..942200d
+--- /dev/null
++++ b/tests/support/shared_statements.py
+@@ -0,0 +1,66 @@
++"""One cache of compiled statements for every engine a process makes.
++
++SQLAlchemy keeps compiled statements by engine, and each test makes its
++own engine, so each test compiles the same statements again. Here an
++engine vfs makes reads and fills one store. A key names its dialect by
++the dialect's plain facts (its version, its budgets, its flags), so two
++engines share a statement only where those facts are equal.
++``tests/conftest.py`` registers this module as a plugin once a process.
++"""
++
++from __future__ import annotations
++
++from typing import Any, Final
++
++from sqlalchemy.util import LRUCache
++
++from vfs.storage.backends.database import core
++
++_STORE: Final[Any] = LRUCache(6000)
++_FACTS: Final[dict[tuple[Any, ...], int]] = {}
++_PLAIN: Final = (str, int, float, bool, type(None), tuple)
++_MAKE: Final = core.create_async_engine
++
++
++def pytest_configure() -> None:
++    """Give each engine vfs makes from now on the shared store."""
++    vars(core)["create_async_engine"] = _make
++
++
++class SharedStatements:
++    """The mapping one engine is given over the store all of them share."""
++
++    size_alert = None
++
++    def get(self, key: Any, default: Any = None) -> Any:
++        return _STORE.get(_known(key), default)
++
++    def __getitem__(self, key: Any) -> Any:
++        return _STORE[_known(key)]
++
++    def __setitem__(self, key: Any, value: Any) -> None:
++        _STORE[_known(key)] = value
++
++    def __contains__(self, key: Any) -> bool:
++        return _known(key) in _STORE
++
++    def __len__(self) -> int:
++        return len(_STORE)
++
++    def clear(self) -> None:
++        _STORE.clear()
++
++
++def _known(key: Any) -> tuple[Any, ...]:
++    dialect = key[0]
++    facts = (type(dialect), *((name, held) for name, held in vars(dialect).items() if isinstance(held, _PLAIN)))
++    try:
++        return (_FACTS.setdefault(facts, len(_FACTS)), *key[1:])
++    except TypeError:
++        return key
++
++
++def _make(*args: Any, **kwargs: Any) -> Any:
++    engine = _MAKE(*args, **kwargs)
++    vars(engine.sync_engine)["_compiled_cache"] = SharedStatements()
++    return engine

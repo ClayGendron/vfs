@@ -177,7 +177,11 @@ def test_a_description_is_cut_at_the_budget() -> None:
     assert f"  q  string  required  {expected_cut}\n" in text_over
 
 
-def test_the_index_and_a_prompts_manual() -> None:
+def test_the_manuals_and_the_index_read_to_the_byte() -> None:
+    tool_text = render_tool_manual(GEOCODE_DESCRIPTOR, "maps")
+    assert tool_text == EXPECTED_GEOCODE_MANUAL
+    assert tool_text.endswith("\n") and not tool_text.endswith("\n\n")
+    assert not any(line.endswith(" ") for line in tool_text.split("\n"))
     prompt_desc = {
         "name": "route",
         "description": "Plan a route between two places.",
@@ -186,6 +190,9 @@ def test_the_index_and_a_prompts_manual() -> None:
             {"name": "via", "required": False},
         ],
     }
+    # An argument that does not say whether it is required reads as one that is not.
+    unsaid = {**prompt_desc, "arguments": [prompt_desc["arguments"][0], {"name": "via"}]}
+    assert render_prompt_manual(unsaid, "maps") == EXPECTED_PROMPT_MANUAL
     snap = build_snapshot(
         server="maps",
         tools=(),
@@ -210,54 +217,10 @@ def test_the_index_and_a_prompts_manual() -> None:
     )
     assert snap.prompts["route"].manual == EXPECTED_PROMPT_MANUAL
     assert snap.index_text == EXPECTED_RESOURCES_INDEX
+    assert render_resources_index("maps", (), ()) == "resources of maps\n"
     # Templates appear in the index and have no file path under resources/.
     assert snap.resource_ids == ("b8a49f6ca97b653a",)
     assert all("tile" not in str(entry.face) for entry in snap.resources.values())
-
-
-def test_a_manual_reads_to_the_byte() -> None:
-    tool_text = render_tool_manual(GEOCODE_DESCRIPTOR, "maps")
-    assert tool_text == EXPECTED_GEOCODE_MANUAL
-    assert tool_text.endswith("\n") and not tool_text.endswith("\n\n")
-    assert not any(line.endswith(" ") for line in tool_text.split("\n"))
-
-    prompt_text = render_prompt_manual(
-        {
-            "name": "route",
-            "description": "Plan a route between two places.",
-            "arguments": [
-                {"name": "origin", "required": True, "description": "where to start"},
-                {"name": "via"},
-            ],
-        },
-        "maps",
-    )
-    assert prompt_text == EXPECTED_PROMPT_MANUAL
-
-    snap = build_snapshot(
-        server="maps",
-        tools=(),
-        resources=(
-            {
-                "uri": "maps://legend",
-                "name": "legend",
-                "mimeType": "text/plain",
-                "description": "The legend of every map",
-            },
-        ),
-        templates=(
-            {
-                "uriTemplate": "maps://tile/{z}",
-                "name": "tile",
-                "description": "One tile of the map",
-            },
-        ),
-        prompts=(),
-        taken_at=0.0,
-        min_ttl_ms=0,
-    )
-    assert snap.index_text == EXPECTED_RESOURCES_INDEX
-    assert render_resources_index("maps", (), ()) == "resources of maps\n"
 
 
 @pytest.mark.parametrize(

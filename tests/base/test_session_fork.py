@@ -260,20 +260,20 @@ REFUSED_ARGUMENTS: dict[str, dict[str, Any]] = {
 }
 
 
-@pytest.mark.parametrize("case", REFUSED_ARGUMENTS)
 async def test_each_refused_argument_sends_no_statement(
-    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: Recording, case: str
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: Recording
 ) -> None:
     sent = statements_of(fs._kernel_store)
-    arguments: dict[str, Any] = {"id": "thread-8", **REFUSED_ARGUMENTS[case]}
+    for case, refused in REFUSED_ARGUMENTS.items():
+        arguments: dict[str, Any] = {"id": "thread-8", **refused}
 
-    with pytest.raises(ValidationError) as raised:
-        await session.fork(**arguments)
+        with pytest.raises(ValidationError) as raised:
+            await session.fork(**arguments)
 
-    assert sent == []
-    assert raised.value.result is not None and raised.value.result.ops == ("fork",)
-    [error] = raised.value.result.errors
-    assert error.kind is ErrorKind.invalid
+        assert sent == [], case
+        assert raised.value.result is not None and raised.value.result.ops == ("fork",), case
+        [error] = raised.value.result.errors
+        assert error.kind is ErrorKind.invalid, case
 
 
 async def test_a_value_of_the_wrong_type_raises_type_error_and_sends_no_statement(

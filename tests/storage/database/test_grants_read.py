@@ -365,9 +365,9 @@ async def test_a_folder_joined_outside_every_seal_is_sent_with_the_callers_piece
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("env_var", EITHER_ENGINE)
+@pytest.mark.parametrize("env_var", ENGINE_LEGS)
 async def test_every_read_verb_answers_the_same_reading_grants_as_sent_them(
-    env_var: str | None, monkeypatch: pytest.MonkeyPatch
+    env_var: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Guards a verb whose answer moves when its statements read the caller's grants instead of being sent them.
 
@@ -386,7 +386,7 @@ async def test_every_read_verb_answers_the_same_reading_grants_as_sent_them(
             reads.clear()
             with _sent(storage) as read_through:
                 reading = await _answers(storage, ann)
-            assert len(reads) >= 8 if env_var is not None else reads == [], (step, len(reads))
+            assert len(reads) >= 8, (step, len(reads))
             with monkeypatch.context() as patched, _sent(storage) as bound:
                 patched.setattr(rights_module, "SENT_RANGES", 1_000_000)
                 patched.setattr(Visibility, "listing_read", lambda self, directory: None)

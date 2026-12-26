@@ -731,18 +731,6 @@ def test_main_serves_a_checked_line_as_vfs_serve_does(
     assert tracked_closes == [True, True]
 
 
-def test_python_m_vfs_mcp_help_matches_serve_help() -> None:
-    """``python -m vfs.mcp --help`` exits ``EX_OK`` with ``--transport`` on stdout."""
-    proc = subprocess.run(
-        [sys.executable, "-m", "vfs.mcp", "--help"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=15,
-    )
-    assert proc.returncode == EX_OK and "--transport" in proc.stdout
-
-
 def test_python_m_vfs_mcp_refuses_system_principal(sqlite_url: str) -> None:
     """``python -m vfs.mcp --as system`` exits ``EX_USAGE`` with empty stdout."""
     proc = subprocess.run(

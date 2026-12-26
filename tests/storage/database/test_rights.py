@@ -551,15 +551,6 @@ async def test_an_admin_write_decides_after_it_takes_the_lock(tmp_path, op: Lite
 # ---------------------------------------------------------------------------
 
 
-async def test_a_grant_write_invalidates_its_grantees_cached_resolution(storage: InMemoryStorage) -> None:
-    ann = Authority.of(Principal("ann"))
-    await storage.write(entries=[Entry(path=Path("/d/f.md"), content="x")], parents=True, authority=SYSTEM)
-    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
-    assert (await storage.read(path=Path("/d/f.md"), authority=ann)).success is False
-    assert (await storage.grant(path=Path("/d"), principal="ann", level="read", authority=SYSTEM)).success is True
-    assert (await storage.read(path=Path("/d/f.md"), authority=ann)).success is True
-
-
 async def test_a_grant_to_one_user_retires_that_users_compile_and_nobody_elses(
     storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -568,6 +559,7 @@ async def test_a_grant_to_one_user_retires_that_users_compile_and_nobody_elses(
     compiled = _recompiles(monkeypatch)
     callers = await _three_cached_callers(storage)
     assert compiled == [("ann",), ("bob",), ("carol",)]
+    assert (await storage.read(path=Path("/d/f.md"), authority=callers[0])).success is False
     assert (await storage.grant(path=Path("/d"), principal="ann", level="read", authority=SYSTEM)).success is True
     for who in callers:
         assert (await storage.read(path=Path("/d/f.md"), authority=who)).success is (who is callers[0])

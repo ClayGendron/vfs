@@ -66,7 +66,7 @@ This group is an instruction of how to code, not a record to produce. The order 
 ## 7. Tests
 
 - **Mirrored files.** A test file sits at the mirrored path of its source module (`src/vfs/storage/backends/database/reads.py` and `tests/storage/database/test_reads.py`); a new module is a new test file.
-- **One contract, zero per-engine conditionals, one subclass per backend.** Behaviour lives in `StorageContract` (`tests/support/storage_contract.py:1`); `test_conformance.py` only wires backends in (`tests/storage/test_conformance.py:1`).
+- **One contract, zero per-engine conditionals, one subclass per backend.** Behaviour lives in `StorageContract` (`tests/support/storage_contract.py:1`); `test_conformance.py` only wires backends in (`tests/storage/test_conformance.py:1`). A leg that sends the same SQL to the same engine asks only the contract tests marked for it (`tests/support/legs.py`).
 - **Count operations, never the clock.** See [AGENTS.md](../../AGENTS.md), "Performance tests". Record statements with `before_cursor_execute` and assert on the list (`tests/storage/database/test_engine.py:146`; `tests/models/test_rows.py:316`).
 - **Pins land with their mutant.** See [testing.md](testing.md).
 - **Never mock the database.** See [testing.md](testing.md).

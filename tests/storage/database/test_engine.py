@@ -315,10 +315,8 @@ class TestDurability:
             assert storage.traits()["durability"] == "full"
 
     @pytest.mark.postgres
-    @pytest.mark.parametrize(
-        ("value", "declared"),
-        [("on", "full"), ("remote_apply", "full"), ("remote_write", "full"), ("local", "full"), ("off", "relaxed")],
-    )
+    # One value of each kind proves the read; every value is judged where no server is asked.
+    @pytest.mark.parametrize(("value", "declared"), [("on", "full"), ("off", "relaxed")])
     async def test_a_postgres_mount_declares_what_synchronous_commit_says(self, value, declared) -> None:
         async with server_storage("VFS_TEST_POSTGRES_URL") as storage:
 
@@ -496,21 +494,29 @@ class TestFirstTouch:
         assert second.mount_identity == identity
         await second.close()
 
-    async def test_version_mismatch_refuses_loudly(self, tmp_path) -> None:
+    @pytest.mark.parametrize("other", [-1, 1], ids=["an older format", "a newer format"])
+    async def test_version_mismatch_refuses_loudly(self, tmp_path, other: int) -> None:
         seeded = DatabaseStorage(url=_fresh_url(tmp_path))
         await seeded.first_touch()
         meta = seeded._host.tables.meta
         async with writer_engine(seeded._host.engine).begin() as conn:
-            await conn.execute(update(meta).values(schema_format_version=SCHEMA_FORMAT_VERSION + 1))
+            await conn.execute(update(meta).values(schema_format_version=SCHEMA_FORMAT_VERSION + other))
         await seeded.close()
         stale = DatabaseStorage(url=_fresh_url(tmp_path))
+        statements: list[str] = []
+        event.listen(
+            stale._host.engine.sync_engine,
+            "before_cursor_execute",
+            lambda _c, _cur, sql, *_rest: statements.append(sql.lstrip().upper()),
+        )
         result = await stale.first_touch()
         assert result.success is False
         assert result.errors[0].kind == ErrorKind.schema_mismatch
         # No in-place repair: the refusal says to re-provision, as every format bump before it.
         assert "re-provision the mount" in result.errors[0].message
-        assert result.errors[0].data == {"found": SCHEMA_FORMAT_VERSION + 1, "expected": SCHEMA_FORMAT_VERSION}
+        assert result.errors[0].data == {"found": SCHEMA_FORMAT_VERSION + other, "expected": SCHEMA_FORMAT_VERSION}
         assert stale.mount_identity is None
+        assert statements and not [sql for sql in statements if sql.startswith("CREATE")]
         await stale.close()
 
     @pytest.mark.parametrize("encoding", ["UTF-16le", "UTF-8"])
@@ -538,20 +544,6 @@ class TestFirstTouch:
         assert (error.kind, error.retryable) == (ErrorKind.schema_mismatch, False)
         assert "stores text as UTF-16le" in error.message and "vfs stores text as UTF-8" in error.message
         assert error.data == {"found": "UTF-16le", "expected": "UTF-8"}
-
-    async def test_a_database_at_format_28_is_refused_at_first_touch(self, tmp_path) -> None:
-        """Guards: a database whose name keys hold no generation served as if they did."""
-        seeded = DatabaseStorage(url=_fresh_url(tmp_path))
-        await seeded.first_touch()
-        meta = seeded._host.tables.meta
-        async with writer_engine(seeded._host.engine).begin() as conn:
-            await conn.execute(update(meta).values(schema_format_version=28))
-        await seeded.close()
-        stale = DatabaseStorage(url=_fresh_url(tmp_path))
-        result = await stale.first_touch()
-        assert [error.kind for error in result.errors] == [ErrorKind.schema_mismatch]
-        assert result.errors[0].data == {"found": 28, "expected": SCHEMA_FORMAT_VERSION}
-        await stale.close()
 
     async def test_first_touch_writes_the_history_s_first_row(self, tmp_path) -> None:
         """First touch records revision 0 for the root posture with matching instant and zero subjects."""
@@ -581,29 +573,6 @@ class TestFirstTouch:
         ) == (0, 0, "first_touch", "/", EVERYONE_NAME, None, "list", None, None, "system", "system", "system", None)
         assert row["changed_at"] == grants[0]["granted_at"]
         await storage.close()
-
-    async def test_a_mount_of_the_earlier_format_is_refused(self, tmp_path) -> None:
-        """A mount provisioned under format 37 is refused without creating any new tables."""
-        seeded = DatabaseStorage(url=_fresh_url(tmp_path))
-        await seeded.first_touch()
-        meta = seeded._host.tables.meta
-        async with writer_engine(seeded._host.engine).begin() as conn:
-            await conn.execute(update(meta).values(schema_format_version=37))
-        await seeded.close()
-        stale = DatabaseStorage(url=_fresh_url(tmp_path))
-        statements: list[str] = []
-        event.listen(
-            stale._host.engine.sync_engine,
-            "before_cursor_execute",
-            lambda _c, _cur, sql, *_rest: statements.append(sql.lstrip().upper()),
-        )
-        result = await stale.first_touch()
-        assert result.success is False
-        assert [error.kind for error in result.errors] == [ErrorKind.schema_mismatch]
-        assert "re-provision the mount" in result.errors[0].message
-        assert result.errors[0].data == {"found": 37, "expected": SCHEMA_FORMAT_VERSION}
-        assert not [sql for sql in statements if sql.startswith("CREATE")]
-        await stale.close()
 
     async def test_history_days_is_seeded_and_changed_as_trash_days_is(
         self, tmp_path, caplog: pytest.LogCaptureFixture
@@ -690,18 +659,6 @@ class TestFirstTouch:
         assert result.rows[0].kind == "directory"
         assert storage.mount_identity is not None
         await storage.close()
-
-    async def test_ops_surface_the_mismatch_refusal(self, tmp_path) -> None:
-        seeded = DatabaseStorage(url=_fresh_url(tmp_path))
-        await seeded.first_touch()
-        meta = seeded._host.tables.meta
-        async with writer_engine(seeded._host.engine).begin() as conn:
-            await conn.execute(update(meta).values(schema_format_version=SCHEMA_FORMAT_VERSION + 1))
-        await seeded.close()
-        stale = DatabaseStorage(url=_fresh_url(tmp_path))
-        result = await stale.stat(path=Path("/"))
-        assert result.errors[0].kind == ErrorKind.schema_mismatch
-        await stale.close()
 
     async def test_half_provisioned_database_refuses_with_a_classified_error(self, tmp_path) -> None:
         # Root entry present but no meta row: the provision IntegrityError
@@ -1043,32 +1000,6 @@ class TestSchemaAtFirstTouch:
         assert "exceeds maximum length" in refused.errors[0].message
 
     @pytest.mark.postgres
-    async def test_a_pre_made_schema_gets_no_schema_statement(self) -> None:
-        """Guards: a schema statement sent for a schema that is there."""
-        async with server_storage(POSTGRES_URL) as storage:
-            trace = trace_of(storage.engine)
-            assert (await storage.first_touch()).success is True
-        assert starting(trace, "CREATE SCHEMA") == []
-
-    @pytest.mark.postgres
-    async def test_a_role_without_create_is_refused_naming_the_schema_and_the_privilege(self) -> None:
-        """Guards: a role that may not make the schema told "Internal error", or told to retry, or left a schema."""
-        async with absent_schema(POSTGRES_URL) as (url, name), server_role(POSTGRES_URL) as role_url:
-            storage = PostgresStorage(url=role_url, schema=name)
-            try:
-                refused = _refusals(await storage.write(entries=_a_file()))
-            finally:
-                await storage.close()
-            assert refused == [
-                (
-                    ErrorKind.unavailable,
-                    False,
-                    {"schema": name, "privilege": "CREATE", **engine_code("postgresql", "42501")},
-                )
-            ]
-            assert await tables_in(url, name) is None
-
-    @pytest.mark.postgres
     async def test_a_least_privilege_role_is_served_on_a_pre_made_schema(self) -> None:
         """Guards: an unconditional ``CREATE SCHEMA``, which refuses a role without database ``CREATE``."""
         async with absent_schema(POSTGRES_URL) as (url, name):
@@ -1083,44 +1014,9 @@ class TestSchemaAtFirstTouch:
         assert starting(trace, "CREATE SCHEMA") == []
 
     @pytest.mark.postgres
-    async def test_a_role_that_may_not_create_tables_is_refused_naming_create(self) -> None:
-        """Guards: a role with ``USAGE`` alone told "Internal error" at its first ``CREATE TABLE``."""
-        async with absent_schema(POSTGRES_URL) as (url, name):
-            await run_as_owner(url, f"CREATE SCHEMA {name}")
-            async with server_role(POSTGRES_URL, f"GRANT USAGE ON SCHEMA {name} TO {{role}}") as role_url:
-                storage = PostgresStorage(url=role_url, schema=name)
-                try:
-                    refused = _refusals(await storage.write(entries=_a_file()))
-                finally:
-                    await storage.close()
-        assert refused == [
-            (
-                ErrorKind.unavailable,
-                False,
-                {"schema": name, "privilege": "CREATE", **engine_code("postgresql", "42501")},
-            )
-        ]
-
-    @pytest.mark.postgres
-    async def test_a_role_that_may_not_use_a_provisioned_mount_names_the_schema_only(self) -> None:
-        """Guards: a role without ``USAGE`` on a provisioned mount told "Internal error", or a guessed privilege."""
-        async with absent_schema(POSTGRES_URL) as (url, name):
-            owner = PostgresStorage(url=url, schema=name)
-            try:
-                assert (await owner.first_touch()).success is True
-            finally:
-                await owner.close()
-            async with server_role(POSTGRES_URL) as role_url:
-                storage = PostgresStorage(url=role_url, schema=name)
-                try:
-                    refused = _refusals(await storage.write(entries=_a_file()))
-                finally:
-                    await storage.close()
-        assert refused == [(ErrorKind.unavailable, False, {"schema": name, **engine_code("postgresql", "42501")})]
-
-    @pytest.mark.postgres
     async def test_no_refusal_names_the_database_a_role_the_server_version_or_the_drivers_words(self) -> None:
-        """Guards: a refusal that carries the driver's text, which names the database, to an anonymous caller."""
+        """Guards: a refusal that carries the driver's text, which names the database, to an anonymous caller,
+        and one that does not name the schema and the privilege the role lacks, or that guesses at a privilege."""
         refusals: list[tuple[str, ResultError]] = []
 
         async def refused_write(url: Any, schema: str | None, role: str) -> None:
@@ -1142,6 +1038,7 @@ class TestSchemaAtFirstTouch:
                 finally:
                     await store.close()
                 refusals.append((str(role_url.username), raised.value.error))
+            assert await tables_in(url, name) is None
             await run_as_owner(url, f"CREATE SCHEMA {name}")
             async with server_role(POSTGRES_URL, f"GRANT USAGE ON SCHEMA {name} TO {{role}}") as role_url:
                 await refused_write(role_url, name, str(role_url.username))
@@ -1164,6 +1061,10 @@ class TestSchemaAtFirstTouch:
             finally:
                 await engine.dispose()
         assert [(error.kind, error.retryable) for _role, error in refusals] == [(ErrorKind.unavailable, False)] * 6
+        denied = engine_code("postgresql", "42501")
+        may_not_create = {"schema": name, "privilege": "CREATE", **denied}
+        no_schema, _, no_table, no_usage, *_ = (error.data for _role, error in refusals)
+        assert (no_schema, no_table, no_usage) == (may_not_create, may_not_create, {"schema": name, **denied})
         for role, error in refusals:
             own = dict(error.data or {})
             # The engine's code is read on its own: its key holds no name the server gave.
@@ -1504,20 +1405,15 @@ async def _stamps(storage: DatabaseStorage) -> list[tuple[str, int]]:
         return [(row.principal_id, row.revision) for row in found]
 
 
-@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
-async def test_provisioning_seeds_the_everyone_stamp(env_var: str | None, tmp_path) -> None:
+async def test_provisioning_seeds_the_everyone_stamp(tmp_path) -> None:
     """A fresh store holds the everyone stamp at zero: the row a mint's last statement locks must exist to be locked.
 
     Guards the seed in ``_provision``: without it the first mint on a
     fresh store finds no row to hold and is refused.
     """
-    if env_var is None:
-        storage = DatabaseStorage(url=_fresh_url(tmp_path))
-        assert await _stamps(storage) == [(EVERYONE_NAME, 0)]
-        await storage.close()
-        return
-    async with server_storage(env_var) as served:
-        assert await _stamps(served) == [(EVERYONE_NAME, 0)]
+    storage = DatabaseStorage(url=_fresh_url(tmp_path))
+    assert await _stamps(storage) == [(EVERYONE_NAME, 0)]
+    await storage.close()
 
 
 @pytest.mark.parametrize("env_var", ENGINE_LEGS)

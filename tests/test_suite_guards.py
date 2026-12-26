@@ -27,7 +27,7 @@ import sys
 import tomllib
 import zipfile
 from pathlib import Path
-from typing import Final, cast
+from typing import TYPE_CHECKING, Final, cast
 
 import pytest
 import yaml
@@ -55,6 +55,9 @@ from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.postgres import PostgresStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
 from vfs.sync import VirtualFileSystem
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 TESTS: Final = Path(__file__).parent
 REPO: Final = TESTS.parent
@@ -200,6 +203,13 @@ def test_a_failure_while_a_thread_waits_on_its_gate(pool, thread_gate):
     pool.submit(gate.wait)
     assert False
 """
+GUARDED: Final = {
+    "test_implicit_loop.py": IMPLICIT_LOOP,
+    "test_stopped_mid_work.py": STOPPED_MID_WORK,
+    "test_reads_then_writes.py": READS_THEN_WRITES,
+    "test_gated.py": GATED,
+}
+"""The child run that hangs on nothing: a file for each guard it holds."""
 RUNS_PROGRAMS: Final = """
 import pytest
 
@@ -346,40 +356,26 @@ def test_a_grace_that_is_not_a_number_of_seconds_above_zero_is_a_usage_error(
 
 
 @pytest.mark.slow
-def test_a_run_with_no_hang_leaves_no_file(tmp_path: Path) -> None:
-    ran = _run_child(tmp_path, HANGING, "-n", "1", "-k", "runs_on")
-    assert ran.returncode == 0, ran.stdout
-    assert not (tmp_path / "hangs").exists() or list((tmp_path / "hangs").iterdir()) == []
+def test_four_guards_hold_in_one_run_that_hangs_on_nothing_and_leaves_no_file(tmp_path: Path) -> None:
+    """One child serves the four, a file for each, since starting it is nearly all it costs.
 
-
-@pytest.mark.slow
-def test_no_test_leaves_a_loop_that_pytest_asyncio_made_unasked(tmp_path: Path) -> None:
-    ran = _run_child(tmp_path, IMPLICIT_LOOP, "-n", "0", deadline=QUIET_DEADLINE_SECONDS)
-    assert ran.returncode == 0, ran.stdout
-
-
-@pytest.mark.slow
-def test_a_driver_thread_stopped_unawaited_ends_on_its_tests_loop(tmp_path: Path) -> None:
-    ran = _run_child(tmp_path, STOPPED_MID_WORK, "-n", "0", deadline=QUIET_DEADLINE_SECONDS)
-    assert ran.returncode == 0, ran.stdout
-
-
-@pytest.mark.slow
-def test_a_plain_transaction_that_reads_then_writes_fails_its_test(tmp_path: Path) -> None:
-    ran = _run_child(tmp_path, READS_THEN_WRITES, "-n", "0", deadline=QUIET_DEADLINE_SECONDS)
+    No test leaves a loop that pytest-asyncio made unasked. A driver thread stopped unawaited ends on its
+    own test's loop. A plain transaction that reads and then writes fails its test. A test that fails before
+    it opens a gate frees the thread waiting there, or this run would hang and leave its stacks in a file.
+    """
+    ran = _run_child(tmp_path, GUARDED, "-n", "1", "-rA", deadline=QUIET_DEADLINE_SECONDS)
     assert ran.returncode == 1, ran.stdout
-    assert _outcomes(ran) == {"passed": 3, "error": 1}, ran.stdout
+    assert _outcomes(ran) == {"passed": 7, "failed": 1, "error": 1}, ran.stdout
+    ended = [line.partition(" - ")[0] for line in ran.stdout.splitlines() if line.startswith(("FAILED ", "ERROR "))]
+    assert sorted((line.split()[0], line.rpartition("/")[2]) for line in ended) == [
+        ("ERROR", "test_reads_then_writes.py::test_a_plain_session_that_reads_then_writes"),
+        ("FAILED", "test_gated.py::test_a_failure_while_a_thread_waits_on_its_gate"),
+    ], ran.stdout
     assert "ERROR at teardown of test_a_plain_session_that_reads_then_writes" in ran.stdout, ran.stdout
     assert "a plain SQLite transaction read and then wrote" in ran.stdout, ran.stdout
     assert "'UPDATE vfs_meta SET grant_revision = grant_revision'" in ran.stdout, ran.stdout
-    assert "test_hanging.py:16 in test_a_plain_session_that_reads_then_writes" in ran.stdout, ran.stdout
-
-
-@pytest.mark.slow
-def test_a_test_that_fails_before_it_opens_a_gate_frees_the_thread_waiting_there(tmp_path: Path) -> None:
-    ran = _run_child(tmp_path, GATED, "-n", "0", deadline=QUIET_DEADLINE_SECONDS)
-    assert ran.returncode == 1, ran.stdout
-    assert _outcomes(ran) == {"failed": 1}, ran.stdout
+    assert "test_reads_then_writes.py:16 in test_a_plain_session_that_reads_then_writes" in ran.stdout, ran.stdout
+    assert not (tmp_path / "hangs").exists() or list((tmp_path / "hangs").iterdir()) == []
 
 
 @pytest.fixture(scope="module")
@@ -624,22 +620,32 @@ def _wheel_gate(file: str) -> str:
 
 def _run_child(
     tmp_path: Path,
-    source: str,
+    source: str | Mapping[str, str],
     *arguments: str,
     deadline: int = HANG_DEADLINE_SECONDS,
     grace: int = QUIET_GRACE_SECONDS,
 ) -> subprocess.CompletedProcess[str]:
-    """Run *source* as a test file in a child pytest under this suite's hooks, each test under *deadline*.
+    """Run *source*, a test file or several by name, in a child pytest under this suite's hooks and *deadline*.
 
     A child that tests a hang takes the short deadline; one that hangs on nothing takes the run's own bound,
     so no machine is slow enough to fire it. The backstop follows the deadline by *grace*: a bound of the
     same kind, so a slow machine's failed test is never taken for a swallowed one, and short only where it
     must fire.
     """
-    (tmp_path / "test_hanging.py").write_text(source, encoding="utf-8")
+    files = {"test_hanging.py": source} if isinstance(source, str) else source
+    for name, body in files.items():
+        (tmp_path / name).write_text(body, encoding="utf-8")
     (tmp_path / "pytest.ini").write_text(CHILD_INI.format(deadline=deadline), encoding="utf-8")
     command = [sys.executable, "-m", "pytest", "-c", str(tmp_path / "pytest.ini"), "--rootdir", str(tmp_path)]
-    command += ["-p", "tests.conftest", "-p", "no:cacheprovider", "-q", *arguments, str(tmp_path / "test_hanging.py")]
+    command += [
+        "-p",
+        "tests.conftest",
+        "-p",
+        "no:cacheprovider",
+        "-q",
+        *arguments,
+        *(str(tmp_path / name) for name in files),
+    ]
     environment = dict(os.environ)
     environment.update({"PYTHONPATH": str(REPO), HANG_DIR_VAR: str(tmp_path / "hangs"), HANG_GRACE_VAR: str(grace)})
     environment.pop("PYTEST_XDIST_WORKER", None)

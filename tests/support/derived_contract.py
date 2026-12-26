@@ -186,7 +186,9 @@ EDIT_CASES = {
 }
 """Each case both sides answer alike, at a caller who holds ``read_write``."""
 
-EDIT_ROWS = [(caller, case) for caller in ("system", "writer") for case in EDIT_CASES]
+# The system actor asks one case an edit serves and the two whose refusal names no body; rights change no other.
+EDIT_ROWS = [("system", case) for case in ("two-in-sequence", "a-deleted-file", "absent-over-a-file")]
+EDIT_ROWS += [("writer", case) for case in EDIT_CASES]
 EDIT_ROWS += [("reader", "two-in-sequence"), ("lister", "two-in-sequence"), ("stranger", "two-in-sequence")]
 EDIT_RUNG_ANSWERS = {"reader": ErrorKind.permission_denied, "lister": ErrorKind.permission_denied}
 EDIT_RUNG_ANSWERS |= {"stranger": ErrorKind.not_found}

@@ -32,8 +32,6 @@ TREE = {
 }
 """Every file the lines start from, and what each holds."""
 
-ENGINES = [pytest.param("memory", id="memory"), pytest.param("sqlite", id="sqlite")]
-
 REPLACED = {"/w/b": "new\n"}
 MOVED = {"/w/b": "new\n", "/w/a": None}
 
@@ -52,9 +50,8 @@ LINES = [
 
 
 @asynccontextmanager
-async def _seeded(engine: str, tmp_path: Path) -> AsyncGenerator[AsyncVirtualFileSystem]:
-    storage = SQLiteStorage(path=tmp_path / "shell.db") if engine == "sqlite" else None
-    fs = AsyncVirtualFileSystem(storage=storage) if storage is not None else AsyncVirtualFileSystem()
+async def _seeded(tmp_path: Path) -> AsyncGenerator[AsyncVirtualFileSystem]:
+    fs = AsyncVirtualFileSystem(storage=SQLiteStorage(path=tmp_path / "shell.db"))
     try:
         for path, body in TREE.items():
             assert (await fs.write(path=path, content=body, parents=True, authority=SYSTEM)).success
@@ -100,21 +97,19 @@ def _counted(fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch) -> dic
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize(("line", "stdin", "stdout", "stderr", "changed"), LINES)
 async def test_an_occupied_target_is_replaced_or_kept_as_bash_does(
-    engine: str, line: str, stdin: bytes, stdout: str, stderr: str, changed: dict[str, str | None], tmp_path: Path
+    line: str, stdin: bytes, stdout: str, stderr: str, changed: dict[str, str | None], tmp_path: Path
 ) -> None:
-    async with _seeded(engine, tmp_path) as fs:
+    async with _seeded(tmp_path) as fs:
         result = await fs.cli(f"{line}; echo st=$?", stdin=stdin, cwd="/w", authority=ADA)
         assert (result.stdout, result.stderr) == (stdout, stderr)
         for path, body in {**TREE, **changed}.items():
             assert await _bytes(fs, path) == (None if body is None else body.encode()), path
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-async def test_cp_onto_a_file_writes_a_new_version_of_it(engine: str, tmp_path: Path) -> None:
-    async with _seeded(engine, tmp_path) as fs:
+async def test_cp_onto_a_file_writes_a_new_version_of_it(tmp_path: Path) -> None:
+    async with _seeded(tmp_path) as fs:
         before = (await fs.stat("/w/b", authority=SYSTEM)).rows[0].version
         assert (await fs.cli("cp a b", cwd="/w", authority=ADA)).exit_code == 0
         after = (await fs.stat("/w/b", authority=SYSTEM)).rows[0].version
@@ -129,13 +124,10 @@ BODIES = [
 ]
 
 
-@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("verb", ["cp", "mv"])
 @pytest.mark.parametrize("body", BODIES)
-async def test_a_bytes_row_lands_byte_for_byte_and_stays_bytes(
-    engine: str, verb: str, body: bytes, tmp_path: Path
-) -> None:
-    async with _seeded(engine, tmp_path) as fs:
+async def test_a_bytes_row_lands_byte_for_byte_and_stays_bytes(verb: str, body: bytes, tmp_path: Path) -> None:
+    async with _seeded(tmp_path) as fs:
         assert (await fs.write(path="/w/bin", data=body, authority=SYSTEM)).success
         result = await fs.cli(f"{verb} bin b; echo st=$?", cwd="/w", authority=ADA)
         assert (result.stdout, result.stderr) == ("st=0\n", "")
@@ -144,15 +136,13 @@ async def test_a_bytes_row_lands_byte_for_byte_and_stays_bytes(
         assert await _is_bytes(fs, "/w/b")
 
 
-@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("verb", ["cp", "mv"])
-async def test_a_text_row_stays_text(engine: str, verb: str, tmp_path: Path) -> None:
-    async with _seeded(engine, tmp_path) as fs:
+async def test_a_text_row_stays_text(verb: str, tmp_path: Path) -> None:
+    async with _seeded(tmp_path) as fs:
         assert (await fs.cli(f"{verb} a b", cwd="/w", authority=ADA)).exit_code == 0
         assert not await _is_bytes(fs, "/w/b")
 
 
-@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize(
     ("verb", "source_bit", "target_bit", "after"),
     [
@@ -163,9 +153,9 @@ async def test_a_text_row_stays_text(engine: str, verb: str, tmp_path: Path) -> 
     ],
 )
 async def test_cp_keeps_the_targets_bit_and_mv_carries_the_sources(
-    engine: str, verb: str, source_bit: bool, target_bit: bool, after: bool, tmp_path: Path
+    verb: str, source_bit: bool, target_bit: bool, after: bool, tmp_path: Path
 ) -> None:
-    async with _seeded(engine, tmp_path) as fs:
+    async with _seeded(tmp_path) as fs:
         assert (await fs.chmod("/w/a", executable=source_bit, authority=SYSTEM)).success
         assert (await fs.chmod("/w/b", executable=target_bit, authority=SYSTEM)).success
         assert (await fs.cli(f"{verb} a b", cwd="/w", authority=ADA)).exit_code == 0
@@ -173,15 +163,14 @@ async def test_cp_keeps_the_targets_bit_and_mv_carries_the_sources(
         assert await _bytes(fs, "/w/b") == b"new\n"
 
 
-@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize(
     ("verb", "calls"),
     [("cp", {"copy": 1}), ("mv", {"move": 1})],
 )
 async def test_a_replacement_costs_one_call_of_each_verb_it_needs(
-    engine: str, verb: str, calls: dict[str, int], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    verb: str, calls: dict[str, int], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async with _seeded(engine, tmp_path) as fs:
+    async with _seeded(tmp_path) as fs:
         counts = _counted(fs, monkeypatch)
         assert (await fs.cli(f"{verb} a b", cwd="/w", authority=ADA)).exit_code == 0
         assert counts == calls
@@ -193,9 +182,9 @@ async def test_a_replacement_costs_one_call_of_each_verb_it_needs(
 
 
 @asynccontextmanager
-async def _guarded(engine: str, tmp_path: Path) -> AsyncGenerator[AsyncVirtualFileSystem]:
+async def _guarded(tmp_path: Path) -> AsyncGenerator[AsyncVirtualFileSystem]:
     """``/rw`` the caller may write, ``/ro`` only read; each holds an ``a`` and a ``b``."""
-    async with _seeded(engine, tmp_path) as fs:
+    async with _seeded(tmp_path) as fs:
         for path, body in {"/rw/a": "rw-a\n", "/rw/b": "rw-b\n", "/ro/a": "ro-a\n", "/ro/b": "ro-b\n"}.items():
             assert (await fs.write(path=path, content=body, parents=True, authority=SYSTEM)).success
         assert (await fs.revoke("/", "ada", authority=SYSTEM)).success
@@ -209,10 +198,9 @@ async def _guarded(engine: str, tmp_path: Path) -> AsyncGenerator[AsyncVirtualFi
 GUARDED = {"/rw/a": b"rw-a\n", "/rw/b": b"rw-b\n", "/ro/a": b"ro-a\n", "/ro/b": b"ro-b\n"}
 
 
-@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("line", ["cp /rw/a /ro/b", "mv /rw/a /ro/b", "mv /ro/a /rw/b"])
-async def test_a_replacement_the_caller_may_not_make_leaves_both_files(engine: str, line: str, tmp_path: Path) -> None:
-    async with _guarded(engine, tmp_path) as fs:
+async def test_a_replacement_the_caller_may_not_make_leaves_both_files(line: str, tmp_path: Path) -> None:
+    async with _guarded(tmp_path) as fs:
         result = await fs.cli(f"{line}; echo st=$?", authority=ADA)
         assert result.stdout == "st=1\n"
         assert result.stderr.startswith(f"{line.split()[0]}: cannot ")
@@ -220,7 +208,6 @@ async def test_a_replacement_the_caller_may_not_make_leaves_both_files(engine: s
             assert await _bytes(fs, path) == body, path
 
 
-@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize(
     ("verb", "refused", "words", "target"),
     [
@@ -229,7 +216,6 @@ async def test_a_replacement_the_caller_may_not_make_leaves_both_files(engine: s
     ],
 )
 async def test_a_refused_step_of_a_replacement_is_reported_and_leaves_both_files(
-    engine: str,
     verb: str,
     refused: str,
     words: str,
@@ -237,7 +223,7 @@ async def test_a_refused_step_of_a_replacement_is_reported_and_leaves_both_files
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async with _seeded(engine, tmp_path) as fs:
+    async with _seeded(tmp_path) as fs:
         real = getattr(fs, refused)
 
         async def refusing(*args: Any, **kwargs: Any) -> Any:
@@ -251,7 +237,6 @@ async def test_a_refused_step_of_a_replacement_is_reported_and_leaves_both_files
         assert await _bytes(fs, "/w/b") == target
 
 
-@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize(
     ("line", "source_right", "words"),
     [
@@ -260,9 +245,9 @@ async def test_a_refused_step_of_a_replacement_is_reported_and_leaves_both_files
     ],
 )
 async def test_a_replacement_is_judged_as_the_caller_where_the_transfer_reaches_the_target(
-    engine: str, line: str, source_right: Literal["read", "read_write"], words: str, tmp_path: Path
+    line: str, source_right: Literal["read", "read_write"], words: str, tmp_path: Path
 ) -> None:
-    async with _seeded(engine, tmp_path) as fs:
+    async with _seeded(tmp_path) as fs:
         assert (await fs.write(path="/src/a", content="src-a\n", parents=True, authority=SYSTEM)).success
         assert (await fs.write(path="/dst/b", content="dst-b\n", parents=True, authority=SYSTEM)).success
         assert (await fs.revoke("/", "ada", authority=SYSTEM)).success
@@ -281,7 +266,6 @@ async def test_a_replacement_is_judged_as_the_caller_where_the_transfer_reaches_
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize(
     ("line", "stdin", "words"),
     [
@@ -293,9 +277,9 @@ async def test_a_replacement_is_judged_as_the_caller_where_the_transfer_reaches_
     ],
 )
 async def test_a_target_that_appears_after_the_look_is_kept(
-    engine: str, line: str, stdin: bytes, words: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    line: str, stdin: bytes, words: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async with _seeded(engine, tmp_path) as fs:
+    async with _seeded(tmp_path) as fs:
         for name in ("copy", "move"):
             real = getattr(fs, name)
 

@@ -38,11 +38,11 @@ def paths(fs: AsyncVirtualFileSystem) -> list[str]:
     return [str(mount.path) for mount in fs.mounts()]
 
 
-@pytest.mark.parametrize("face", [AsyncVirtualFileSystem, VirtualFileSystem])
-@pytest.mark.parametrize("method", MOUNT_METHODS)
-def test_every_mount_method_takes_an_authority(face: type, method: str) -> None:
-    authority = inspect.signature(getattr(face, method)).parameters["authority"]
-    assert (authority.kind, authority.default) == (inspect.Parameter.KEYWORD_ONLY, None)
+def test_every_mount_method_takes_an_authority() -> None:
+    for face in (AsyncVirtualFileSystem, VirtualFileSystem):
+        for method in MOUNT_METHODS:
+            authority = inspect.signature(getattr(face, method)).parameters["authority"]
+            assert (authority.kind, authority.default) == (inspect.Parameter.KEYWORD_ONLY, None), (face, method)
 
 
 async def test_on_an_open_file_system_a_mount_change_needs_no_name() -> None:

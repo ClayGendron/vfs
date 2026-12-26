@@ -178,13 +178,16 @@ async def test_a_refused_turn_id_sends_no_statement(fs: AsyncVirtualFileSystem, 
     assert error.kind is ErrorKind.invalid and "a turn id" in error.message
 
 
-@pytest.mark.parametrize("id", [None, 4, b"msg_4"])
 async def test_a_turn_id_that_is_no_str_raises_type_error_and_sends_no_statement(
-    fs: AsyncVirtualFileSystem, session: AsyncSession, id: Any
+    fs: AsyncVirtualFileSystem, session: AsyncSession
 ) -> None:
     sent = statements_of(fs._kernel_store)
-    with pytest.raises(TypeError):
-        await session.start_turn(id)
+    ids: list[Any] = [None, 4, b"msg_4"]
+    for id in ids:
+        with pytest.raises(TypeError):
+            await session.start_turn(id)
+            pytest.fail(f"no error for {id!r}")
+        assert sent == [] and session.turn is None, id
     with pytest.raises(TypeError):
         await session.start_turn()  # ty: ignore[missing-argument]
     assert sent == [] and session.turn is None

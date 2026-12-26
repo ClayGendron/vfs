@@ -313,8 +313,9 @@ async def test_two_calls_on_one_store_touch_it_first_once(stores: Callable[..., 
 
 
 @pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
+@pytest.mark.parametrize("moved", [6, -1], ids=["a-later-format", "the-one-before"])
 async def test_a_store_of_another_format_is_refused_and_named(
-    place: RecordPlace, stores: Callable[..., KernelStore], caplog: pytest.LogCaptureFixture
+    moved: int, place: RecordPlace, stores: Callable[..., KernelStore], caplog: pytest.LogCaptureFixture
 ) -> None:
     """Guards a store of another format that is served, repaired, or named by a prefix a person would drop by."""
     other = stores()
@@ -322,7 +323,7 @@ async def test_a_store_of_another_format_is_refused_and_named(
     meta = other.tables.meta
 
     async def age(transaction: Transaction) -> None:
-        await transaction.execute(update(meta).values(format_version=KERNEL_FORMAT_VERSION + 6))
+        await transaction.execute(update(meta).values(format_version=KERNEL_FORMAT_VERSION + moved))
 
     await other.commit(age)
     await other.close()
@@ -340,7 +341,7 @@ async def test_a_store_of_another_format_is_refused_and_named(
     error = refused.value.error
     assert (error.kind, error.data) == (
         ErrorKind.schema_mismatch,
-        {"found": KERNEL_FORMAT_VERSION + 6, "expected": KERNEL_FORMAT_VERSION},
+        {"found": KERNEL_FORMAT_VERSION + moved, "expected": KERNEL_FORMAT_VERSION},
     )
     assert all(name in error.message for name in build_kernel_tables().names_to_drop())
     assert [word for word in ("vfs_job", "prefix") if word in error.message] == []
@@ -1584,32 +1585,6 @@ async def test_query_once_opens_a_place_through_its_async_creator(place: RecordP
         assert len(opened) == before + 1
     finally:
         await store.close()
-
-
-@pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
-async def test_the_format_moves_by_one_and_a_store_at_the_last_refuses(
-    place: RecordPlace, stores: Callable[..., KernelStore]
-) -> None:
-    """Format version is 8 and a store stamped at format 7 is refused with schema_mismatch naming vfs_call_claims."""
-    assert KERNEL_FORMAT_VERSION == 8
-    prior = stores()
-    await prior.ensure_ready()
-    meta = prior.tables.meta
-    await prior.commit(lambda tx: tx.execute(update(meta).values(format_version=KERNEL_FORMAT_VERSION - 1)))
-    await prior.close()
-
-    reopened = stores()
-    try:
-        with pytest.raises(KernelStoreUnavailable) as refused:
-            await reopened.ensure_ready()
-        err = refused.value.error
-        assert (err.kind, err.data) == (
-            ErrorKind.schema_mismatch,
-            {"found": 7, "expected": 8},
-        )
-        assert "vfs_call_claims" in err.message
-    finally:
-        await reopened.close()
 
 
 @pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)

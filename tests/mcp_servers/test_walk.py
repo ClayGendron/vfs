@@ -87,6 +87,9 @@ async def test_a_walk_is_rejected_whole(monkeypatch: pytest.MonkeyPatch, caplog:
             return types.ListToolsResult(tools=[_tool("a")], next_cursor="same")
         if m == "empty_page":
             return types.ListToolsResult(tools=[], next_cursor="p2")
+        if m == "empty_second_page":
+            first = params is None or params.cursor is None
+            return types.ListToolsResult(tools=[_tool("a")] if first else [], next_cursor="p2" if first else "p3")
         if m == "too_many_pages":
             idx = int(params.cursor) if params and params.cursor else 0
             return types.ListToolsResult(tools=[_tool(f"p{idx}")], next_cursor=str(idx + 1))
@@ -110,7 +113,15 @@ async def test_a_walk_is_rejected_whole(monkeypatch: pytest.MonkeyPatch, caplog:
         assert initial_snap.tool_names == ("good",)
 
         monkeypatch.setattr(owner_module, "MCP_LIST_PAGES", 3)
-        for cause in ("repeat_cursor", "empty_page", "too_many_pages", "error", "timeout", "oversize_cat"):
+        for cause in (
+            "repeat_cursor",
+            "empty_page",
+            "empty_second_page",
+            "too_many_pages",
+            "error",
+            "timeout",
+            "oversize_cat",
+        ):
             mode[0] = cause
             caplog.clear()
             with caplog.at_level(logging.WARNING, logger="vfs.mcp_servers"):
@@ -436,23 +447,6 @@ async def test_a_walk_keeps_no_page_cursor_text(monkeypatch: pytest.MonkeyPatch)
     many = await _walk_peak_bytes(monkeypatch, 16, cursor_bytes)
     # Fourteen more pages of 1 MiB cursors must not raise the walk's peak by more than a few cursors' worth.
     assert many - few < 4 * cursor_bytes
-
-
-async def test_a_page_that_adds_nothing_rejects_the_walk(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def on_list_tools(ctx: Any, params: types.PaginatedRequestParams | None) -> types.ListToolsResult:
-        if params is None or params.cursor is None:
-            return types.ListToolsResult(tools=[_tool("first")], next_cursor="p2")
-        return types.ListToolsResult(tools=[], next_cursor="p3")
-
-    srv = Server("empty_mid", on_list_tools=on_list_tools)
-    _patch_server(monkeypatch, lambda _t: srv)
-
-    fs = AsyncVirtualFileSystem()
-    try:
-        with pytest.raises(ConnectionError, match="empty_mid: sent a list that was rejected"):
-            await fs.add_mcp("empty_mid", "https://empty.example/mcp")
-    finally:
-        await fs.close()
 
 
 async def test_a_lifetime_is_clamped_and_a_bad_floor_raises(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1060,11 +1060,8 @@ class TestBinaryPlaceholder:
         assert lines[2] == f"| /a.png | {PNG_LINE} |"
         assert lines[3] == f"| /b.md  | {' ' * len(PNG_LINE)} |"
 
-    @pytest.mark.parametrize("op", [*sorted(KNOWN_FUNCTIONS), "not_a_verb", None])
     @pytest.mark.parametrize("projection", [None, ("all",)])
-    def test_no_arrangement_prints_a_bytes_repr_or_base64(
-        self, op: str | None, projection: tuple[str, ...] | None
-    ) -> None:
+    def test_no_arrangement_prints_a_bytes_repr_or_base64(self, projection: tuple[str, ...] | None) -> None:
         body = b"\xfb\xff\xbf\x00\x01\x02"
         facts: dict[str, Any] = {
             "source": "bytes",
@@ -1073,10 +1070,11 @@ class TestBinaryPlaceholder:
             "version": 1,
             "data": body,
         }
-        # The row is the op's own, so an edge change holds none of these facts and prints its path.
-        text = answered(op, [row_for(op, "/a.bin", **facts)]).to_str(projection=projection)
         encodings = (base64.b64encode(body).decode(), base64.urlsafe_b64encode(body).decode())
-        assert "b'" not in text and not any(encoded in text for encoded in encodings)
+        for op in (*sorted(KNOWN_FUNCTIONS), "not_a_verb", None):
+            # The row is the op's own, so an edge change holds none of these facts and prints its path.
+            text = answered(op, [row_for(op, "/a.bin", **facts)]).to_str(projection=projection)
+            assert "b'" not in text and not any(encoded in text for encoded in encodings), op
 
     @pytest.mark.slow
     def test_ten_thousand_bytes_rows_render_ten_thousand_placeholders_and_no_base64(self) -> None:
@@ -1130,13 +1128,13 @@ class TestBinaryPlaceholder:
 class TestRowsOfAnotherType:
     """An answer whose rows are not its verb's own prints by the general arrangement, and never raises."""
 
-    @pytest.mark.parametrize("op", ["grep", "search", "tree", "read", "stat", "write", "ls"])
-    @pytest.mark.parametrize("row", [Row, EntryRow])
-    def test_a_row_the_verb_does_not_answer_with_prints_its_path(self, op: str, row: type[Row]) -> None:
+    def test_a_row_the_verb_does_not_answer_with_prints_its_path(self) -> None:
         # A payload read as an unparametrized Rows knows a row only as a path.
-        answer = Rows(ops=(op,), rows=[row(path=Path("/a/b.txt"))])
-        assert "b.txt" in answer.to_str(projection=("path",))
-        assert isinstance(answer.to_str(), str)
+        for row in (Row, EntryRow):
+            for op in ("grep", "search", "tree", "read", "stat", "write", "ls"):
+                answer = Rows(ops=(op,), rows=[row(path=Path("/a/b.txt"))])
+                assert "b.txt" in answer.to_str(projection=("path",)), (op, row)
+                assert isinstance(answer.to_str(), str), (op, row)
 
     def test_a_grep_of_rows_that_are_no_hits_is_a_path_list_with_its_note(self) -> None:
         answer = Rows[EntryRow](ops=("grep",), rows=[entry("/b.txt"), entry("/a.txt")])

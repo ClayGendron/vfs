@@ -57,12 +57,13 @@ async def test_the_storages_refusal_comes_back_in_the_result_with_its_mount() ->
     assert (error.kind, str(error.source)) == (ErrorKind.permission_denied, "/data")
 
 
-@pytest.mark.parametrize("path", ["/data/sub", "/nope", "/.vfs", "/data/.vfs"])
-async def test_a_path_that_is_not_a_mount_point_raises_and_installs_nothing(path: str) -> None:
+async def test_a_path_that_is_not_a_mount_point_raises_and_installs_nothing() -> None:
     fs, root, data = await two_mounts()
-    with pytest.raises(ValueError):
-        await fs.install_extensions(path)
-    assert (root.installs, data.installs) == (0, 0)
+    for path in ("/data/sub", "/nope", "/.vfs", "/data/.vfs"):
+        with pytest.raises(ValueError):
+            await fs.install_extensions(path)
+            pytest.fail(f"no error for {path!r}")
+        assert (root.installs, data.installs) == (0, 0), path
 
 
 async def test_a_closed_kernel_raises_and_installs_nothing() -> None:

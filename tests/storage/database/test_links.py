@@ -121,7 +121,9 @@ class TestExtraction:
         [note] = [error for error in result.errors if error.data and error.data.get("leg") == "links"]
         assert (note.severity, note.kind) == (Severity.info, ErrorKind.not_found)
         assert note.data == {"leg": "links", "sources": 3, "edges": 4, "unresolved": 1}
-        assert (await _stamps(storage, "/docs/guide.md"))[1] == links_model.link_generation()
+        # A file that is not Markdown gives no link, and is stamped as read all the same.
+        for path in ("/docs/guide.md", "/docs/readme.txt"):
+            assert (await _stamps(storage, path))[1] == links_model.link_generation()
         await storage.close()
 
     async def test_a_second_rebuild_touches_nothing(self, tmp_path) -> None:
@@ -141,14 +143,6 @@ class TestExtraction:
         assert result.success is True and _link_notes(result) == []
         assert await _edges(storage) == {}
         assert (await _stamps(storage, "/plain.md"))[1] == links_model.link_generation()
-        await storage.close()
-
-    async def test_non_markdown_bodies_are_never_read(self, tmp_path) -> None:
-        storage = _mount(tmp_path)
-        await _seed(storage)
-        assert (await storage.rebuild()).success is True
-        assert not any(source == "/docs/readme.txt" for source, _, _ in await _edges(storage))
-        assert (await _stamps(storage, "/docs/readme.txt"))[1] == links_model.link_generation()
         await storage.close()
 
 

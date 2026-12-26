@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select, update
 
 from tests.support.database_helpers import begin_as_writer
+from tests.support.legs import left_to_the_file
 from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
@@ -419,6 +420,7 @@ class ReplayContract:
         assert renewed["answer_id"] != head["answer_id"]
         assert (await answer_rows(storage))[1] == pages + 1
 
+    @left_to_the_file("the second storage is another database, and nothing is asserted of the first")
     async def test_a_storage_that_keeps_no_answers_refuses_a_key(self, storage: DatabaseStorage) -> None:
         """Breaks if ``replay_hours=0`` still declares the trait, or a direct keyed call of a verb runs a statement."""
         host = storage._host

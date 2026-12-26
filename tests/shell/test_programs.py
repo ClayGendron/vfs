@@ -396,10 +396,31 @@ async def test_grep_and_find_are_builtins_to_type_on_the_vfs_host() -> None:
     assert result.stdout == ("grep is a shell builtin\nfind is a shell builtin\nsearch is a shell builtin\nglob\n")
 
 
+# With no recursive flag grep is the shell's own library, which the reference host runs over every case.
+# One case each: a named file, a missing file, standard input, a dash operand and a count over several files.
+_LIBRARY_GREPS: frozenset[str] = frozenset(
+    {
+        "programs/grep/matching-lines-from-a-file",
+        "programs/grep/missing-file-is-status-two",
+        "programs/grep/reads-stdin-from-pipe",
+        "programs/grep/dash-operand-is-standard-input",
+        "programs/grep/count-with-multiple-files",
+    }
+)
+
+
 def _grep_and_find_cases() -> list[tuple[str, str, dict[str, Any], bool, bool]]:
+    """Every find case, every recursive grep case, and the few greps that stand for the library."""
     known = _known_failures()
     return [
-        case for case in _cases() if case[0].startswith(("programs/grep/", "programs/find/")) and case[0] not in known
+        case
+        for case in _cases()
+        if case[0] not in known
+        and (
+            case[0].startswith("programs/find/")
+            or (case[0].startswith("programs/grep/") and "recursive" in case[0])
+            or case[0] in _LIBRARY_GREPS
+        )
     ]
 
 
@@ -816,6 +837,7 @@ def _truncating(fs: AsyncVirtualFileSystem, verb: str, monkeypatch: pytest.Monke
     ("line", "verb", "stdout", "status"),
     [
         ("grep -rn alpha docs", "grep", "docs/a.md:1:# alpha\ndocs/a.md:2:first line of alpha\n", 2),
+        ("grep -rl alpha docs", "grep", "docs/a.md\n", 2),
         ("grep -rc alpha docs", "glob", "docs/a.md:2\n", 2),
         ("find docs -name '*.md'", "glob", "docs/a.md\n", 1),
     ],
@@ -831,10 +853,7 @@ async def test_a_verb_answer_cut_short_prints_what_it_holds_and_says_so(
     await fs.close()
     name = line.split()[0]
     assert (result.stdout, result.exit_code) == (stdout, status)
-    assert result.stderr.count("\n") == 1
-    assert result.stderr.startswith(f"{name}: ")
-    assert "the answer is incomplete: " in result.stderr
-    assert "the stage's time budget" in result.stderr
+    assert result.stderr == f"{name}: the answer is incomplete: the stage's time budget\n"
     assert calls == []
     assert kept == []
 

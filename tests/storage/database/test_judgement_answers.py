@@ -253,21 +253,13 @@ def _cases() -> list[
     return cases
 
 
-async def test_each_verbs_answers_are_unchanged() -> None:
-    """Every mutating verb answers identically to the recorded pre-refactor fixture."""
+async def test_each_verbs_answers_and_statements_are_unchanged() -> None:
+    """Every mutating verb answers as the recorded pre-refactor fixture does, in the same statements in one order."""
     expected = json.loads(FIXTURE.read_text(encoding="utf-8"))
     for name, setup, call in _cases():
-        answer, _ = await _run_case(setup, call)
+        answer, verbs = await _run_case(setup, call)
         assert answer == expected[name]["answer"], name
-
-
-async def test_each_verbs_statements_are_unchanged() -> None:
-    """Every mutating verb issues the exact recorded statement sequence."""
-    expected = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    for name, setup, call in _cases():
-        _, verbs = await _run_case(setup, call)
-        recorded_verbs = expected[name]["statements"]
-        assert verbs == recorded_verbs, (name, verbs, recorded_verbs)
+        assert verbs == expected[name]["statements"], name
 
 
 async def test_admits_covers_the_verb_preludes(monkeypatch: Any) -> None:

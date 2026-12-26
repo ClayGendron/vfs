@@ -15,7 +15,14 @@ from sqlalchemy import LargeBinary
 from sqlalchemy.dialects import postgresql, sqlite
 
 from vfs.models import vector as vector_module
-from vfs.models.vector import NativeEmbeddingConfig, Vector, VectorType, pack_vector, unpack_vector
+from vfs.models.vector import (
+    NATIVE_VECTOR_DIALECTS,
+    NativeEmbeddingConfig,
+    Vector,
+    VectorType,
+    pack_vector,
+    unpack_vector,
+)
 
 SQLITE = sqlite.dialect()
 POSTGRES = postgresql.dialect()
@@ -122,6 +129,7 @@ class TestVectorTypeConfiguration:
             VectorType(dimension=3).pgvector_sqlalchemy_type()
 
     def test_dialect_impl_is_native_only_on_postgres(self) -> None:
+        assert {"postgresql"} == NATIVE_VECTOR_DIALECTS
         column = VectorType(dimension=3, native=True)
         assert isinstance(column.load_dialect_impl(POSTGRES), PGVector)
         assert isinstance(column.load_dialect_impl(SQLITE), LargeBinary)
@@ -239,6 +247,7 @@ class TestVectorTypeResult:
     def test_native_accepts_list_tuple_and_tolist(self) -> None:
         column = VectorType(dimension=2, native=True)
         assert column.process_result_value([1.0, 2.0], POSTGRES) == [1.0, 2.0]
+        assert column.process_result_value(pack_vector([1.0, 2.0]), SQLITE) == [1.0, 2.0]
         assert column.process_result_value((1.0, 2.0), POSTGRES) == [1.0, 2.0]
 
         class NumpyLike:

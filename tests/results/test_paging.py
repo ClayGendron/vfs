@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import random
 
-import pytest
-
 from vfs.models import EntryRow
 from vfs.paths import Path
 from vfs.results import Rows
@@ -64,22 +62,22 @@ class TestFrontierPage:
     def test_no_stream_and_no_limit_lists_everything_in_path_order(self) -> None:
         assert frontier_page(["/b", "/a"], [], after=None, limit=None, path_of=str) == (["/a", "/b"], None)
 
-    @pytest.mark.parametrize("seed", range(1_000))
-    def test_drained_pages_equal_the_whole_listing(self, seed: int) -> None:
-        rng = random.Random(seed)
-        names = sorted({f"/{rng.choice('abcde')}/{rng.randrange(60):02d}" for _ in range(rng.randrange(1, 90))})
-        streams: list[list[str]] = [[] for _ in range(rng.randrange(1, 9))]
-        extras: list[str] = []
-        for name in names:
-            if rng.random() < 0.1:
-                extras.append(name)
-            else:
-                rng.choice(streams).append(name)
-        limit = rng.randrange(1, 12)
-        seen, pages = drain(streams, extras, limit, fetch=rng.choice([limit, limit + 1, 2 * limit]))
-        assert seen == names
-        assert len(seen) == len(set(seen))
-        assert pages <= len(names) + 1
+    def test_drained_pages_equal_the_whole_listing(self) -> None:
+        for seed in range(1_000):
+            rng = random.Random(seed)
+            names = sorted({f"/{rng.choice('abcde')}/{rng.randrange(60):02d}" for _ in range(rng.randrange(1, 90))})
+            streams: list[list[str]] = [[] for _ in range(rng.randrange(1, 9))]
+            extras: list[str] = []
+            for name in names:
+                if rng.random() < 0.1:
+                    extras.append(name)
+                else:
+                    rng.choice(streams).append(name)
+            limit = rng.randrange(1, 12)
+            seen, pages = drain(streams, extras, limit, fetch=rng.choice([limit, limit + 1, 2 * limit]))
+            assert seen == names, f"seed {seed}"
+            assert len(seen) == len(set(seen)), f"seed {seed}"
+            assert pages <= len(names) + 1, f"seed {seed}"
 
 
 class TestPaged:

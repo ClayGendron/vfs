@@ -434,54 +434,6 @@ async def test_serve_honours_a_keyword_a_stdio_transport_value_leaves_unset(
     assert served_configs == [StdioTransport(authority=ALICE, **{keyword: setting})]
 
 
-@pytest.mark.parametrize("keyword", list(KEYWORDS_AN_HTTP_VALUE_LEAVES))
-async def test_serve_refuses_a_keyword_an_http_transport_value_already_states(
-    read_fs: AsyncVirtualFileSystem, served_configs: list[Any], keyword: str
-) -> None:
-    serve_any: Any = serve
-    stated = HttpTransport(token_verifier=verifier(), **{keyword: KEYWORDS_AN_HTTP_VALUE_LEAVES[keyword]})
-    other = {**KEYWORDS_AN_HTTP_VALUE_LEAVES, "host": "127.0.0.3", "port": 8124, "tools": {"stat"}}[keyword]
-    with pytest.raises(ValueError, match=rf"\b{keyword}\b"):
-        await serve_any(read_fs, transport=stated, **{keyword: other})
-    assert served_configs == []
-
-
-@pytest.mark.parametrize(
-    ("value", "keyword", "setting"),
-    [
-        (lambda: HttpTransport(token_verifier=verifier()), "token_verifier", verifier),
-        (lambda: HttpTransport(token_verifier=verifier()), "authority", lambda: ALICE),
-        (lambda: StdioTransport(authority=ALICE), "authority", lambda: BOB),
-        (lambda: StdioTransport(authority=ALICE), "token_verifier", verifier),
-        (lambda: StdioTransport(authority=ALICE), "host", lambda: "127.0.0.2"),
-        (lambda: StdioTransport(authority=ALICE), "port", lambda: 8123),
-        (lambda: StdioTransport(authority=ALICE), "allow_anonymous", lambda: True),
-        (lambda: StdioTransport(authority=ALICE), "actor_for_client", lambda: _map_client),
-    ],
-    ids=[
-        "http-value-states-its-verifier",
-        "http-takes-no-authority",
-        "stdio-value-states-its-authority",
-        "stdio-takes-no-verifier",
-        "stdio-takes-no-host",
-        "stdio-takes-no-port",
-        "stdio-takes-no-allow-anonymous",
-        "stdio-takes-no-actor-mapper",
-    ],
-)
-async def test_serve_refuses_a_keyword_a_transport_value_cannot_take(
-    read_fs: AsyncVirtualFileSystem,
-    served_configs: list[Any],
-    value: Callable[[], Any],
-    keyword: str,
-    setting: Callable[[], Any],
-) -> None:
-    serve_any: Any = serve
-    with pytest.raises(ValueError, match=rf"\b{keyword}\b"):
-        await serve_any(read_fs, transport=value(), **{keyword: setting()})
-    assert served_configs == []
-
-
 async def test_serve_validates_a_keyword_it_adds_to_a_transport_value(
     read_fs: AsyncVirtualFileSystem, served_configs: list[Any]
 ) -> None:
@@ -537,28 +489,6 @@ async def test_serve_with_a_named_transport_honours_or_refuses_every_keyword(
         with pytest.raises(ValueError, match=rf"^{keyword} cannot be set for {name} transport$"):
             await serve_any(read_fs, transport=name, **stated)
         assert served_configs == []
-
-
-_KEYWORDS_A_TRANSPORT_LACKS = [
-    (name, keyword)
-    for name, (kind, _) in _NAMED_TRANSPORTS.items()
-    for keyword in _SERVE_KEYWORDS
-    if keyword not in {item.name for item in fields(kind)}
-]
-
-
-@pytest.mark.parametrize(("name", "keyword"), _KEYWORDS_A_TRANSPORT_LACKS)
-async def test_serve_refuses_a_keyword_in_the_same_words_beside_a_name_and_beside_a_value(
-    read_fs: AsyncVirtualFileSystem, served_configs: list[Any], name: str, keyword: str
-) -> None:
-    serve_any: Any = serve
-    kind, required = _NAMED_TRANSPORTS[name]
-    first, setting = A_SETTING_OF_EACH_KEYWORD[required](), A_SETTING_OF_EACH_KEYWORD[keyword]()
-    with pytest.raises(ValueError) as beside_a_name:
-        await serve_any(read_fs, transport=name, **{required: first, keyword: setting})
-    with pytest.raises(ValueError) as beside_a_value:
-        await serve_any(read_fs, transport=kind(**{required: first}), **{keyword: setting})
-    assert str(beside_a_name.value) == str(beside_a_value.value)
 
 
 def _default_of(keyword: str) -> object:

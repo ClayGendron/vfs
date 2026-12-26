@@ -36,6 +36,7 @@ from vfs.paths import Path
 from vfs.results import ErrorKind, Maintenance, ResultError, Severity, classified, refused
 from vfs.storage.backends.database import DatabaseStorage, indexing
 from vfs.storage.backends.database import flags as flags_module
+from vfs.storage.backends.database import lexical as lexical_store
 from vfs.storage.backends.database import maintenance as maintenance_module
 from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE
 from vfs.storage.backends.database.engine import EngineHost
@@ -866,6 +867,13 @@ class TestPublishRace:
         assert result.success is False
         assert result.errors[0].kind == ErrorKind.conflict
         assert await _epoch(storage) == 99  # the rival's publish stood
+        tables = storage._host.tables
+        assert await _count(storage, tables.posting_list) == 0  # the lost build left no residue
+        assert await _count(storage, tables.gram_epochs) == 0
+        # The release rides a finally: the lease is clear for the next claimant.
+        async with storage._host.engine.connect() as conn:
+            held = (await conn.execute(select(index_state.c.lease_holder, index_state.c.lease_heartbeat))).one()
+        assert tuple(held) == (None, None)
         await storage.close()
 
 
@@ -1022,24 +1030,6 @@ class TestBuildAgreement:
 
 
 class TestReclaim:
-    async def test_a_cas_loser_reclaims_its_own_built_epoch(self, tmp_path) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path))
-        await storage.write(entries=[Entry(path=Path("/a.txt"), content="raced body")])
-        index_state = storage._host.tables.index_state
-
-        async def rival() -> None:
-            async with writer_engine(storage._host.engine).begin() as conn:
-                await conn.execute(update(index_state).values(current_gram_epoch=99))
-
-        with installed("rebuild:before-publish", rival):
-            result = await storage.rebuild()
-        assert result.success is False
-        assert result.errors[0].kind == ErrorKind.conflict
-        tables = storage._host.tables
-        assert await _count(storage, tables.posting_list) == 0  # the lost build left no residue
-        assert await _count(storage, tables.gram_epochs) == 0
-        await storage.close()
-
     async def test_reclaim_never_destroys_a_rivals_newer_published_epoch(self, tmp_path) -> None:
         # A rival publishing between this publish and its reclaim must
         # keep its epoch: reclaim reads the live pointer, never a stale one.
@@ -1591,23 +1581,6 @@ class TestIndexLease:
         assert await self._lease(storage) == (None, None)
         await storage.close()
 
-    async def test_a_lost_publish_still_releases_the_lease(self, tmp_path) -> None:
-        # The release rides a finally: even a run that loses the CAS
-        # leaves the lease clear for the next claimant.
-        storage = DatabaseStorage(url=_url(tmp_path))
-        await storage.write(entries=[Entry(path=Path("/a.txt"), content="raced body")])
-        index_state = storage._host.tables.index_state
-
-        async def rival() -> None:
-            async with writer_engine(storage._host.engine).begin() as conn:
-                await conn.execute(update(index_state).values(current_gram_epoch=99))
-
-        with installed("rebuild:before-publish", rival):
-            result = await storage.rebuild()
-        assert result.success is False
-        assert await self._lease(storage) == (None, None)
-        await storage.close()
-
     async def test_a_preset_lost_flag_stops_at_the_phase_boundary(self, tmp_path) -> None:
         # The chunk pass reads the flag before every slice, the first
         # included: a lease already lost stops it before any chunk work.
@@ -2052,6 +2025,10 @@ class TestDeclaredBudgets:
     def test_budgets_keep_their_declared_identities(self) -> None:
         # Voiding a budget must fail without a monkeypatch: an insert's payload is far under a feed's.
         assert 0 < indexing._POSTING_BATCH_BYTES < indexing._EXTRACT_BATCH_BYTES
+        # The lexical feed's own three, which every other test of them patches.
+        assert 0 < lexical_store._LEXICAL_INSERT_ROWS <= 20_000
+        assert 0 < lexical_store._TOKENIZE_BATCH_BYTES <= 4 * 1024 * 1024
+        assert 0 < lexical_store._SCAN_PAGE_ROWS <= 4_096
 
 
 async def _stamp(storage: DatabaseStorage, path: str) -> int | None:

@@ -12,7 +12,6 @@ import tomllib
 from collections import Counter
 from typing import TYPE_CHECKING, NamedTuple
 
-import pytest
 import yaml
 
 from tests.lint.allowlist import PATH_STATEMENT_SIDES, UPWARD_IMPORT_ALLOWANCE
@@ -548,13 +547,6 @@ def test_the_readme_says_neither_face_can_be_mounted_and_points_at_no_spec() -> 
     assert "156-mount-admission" not in readme, "the README still links the mount admission specification"
 
 
-def test_the_review_skills_write_review_files() -> None:
-    assert (SKILLS / "spec_review" / "SKILL.md").exists(), "no spec_review skill"
-    code_review = (SKILLS / "code_review" / "SKILL.md").read_text()
-    assert "context/reviews/" in code_review, "code_review does not write to context/reviews/"
-    assert "Security" in code_review, "code_review has no Security section"
-
-
 def test_the_review_rubric_names_the_two_checks() -> None:
     """The review holds the gate's declarations one-way, so its rubric names both lines and every closing."""
     lines = ("Layer map:", "Size:", "ladder unchanged", "ladder changed", "allowlist unchanged", "allowlist changed")
@@ -563,7 +555,8 @@ def test_the_review_rubric_names_the_two_checks() -> None:
     structural_note = "placeholder memo or a spec"
     required = {
         SKILLS / "ownership_review" / "SKILL.md": (*lines, *declarations, command_paths),
-        SKILLS / "code_review" / "SKILL.md": lines,
+        SKILLS / "code_review" / "SKILL.md": (*lines, "context/reviews/", "Security"),
+        SKILLS / "spec_review" / "SKILL.md": ("context/reviews/",),
         REPO / "context" / "reviews" / "README.md": (*lines, structural_note),
         STANDARDS / "how-we-code.md": (structural_note, "LAYERS"),
     }
@@ -589,9 +582,12 @@ def test_imports_point_down_the_ladder() -> None:
     assert not faults, "\n".join(faults)
 
 
-@pytest.mark.parametrize(
-    ("importer", "imported", "type_checking", "from_the_ladder", "from_the_declared_set"),
-    [
+def test_the_ladder_refuses_what_the_retired_rule_refused() -> None:
+    """Each import the bottom-modules rule refused is still a fault, of either kind of import.
+
+    Guards: typing-only rows skipped, a shared rung admitted, and the declared set judged by rung.
+    """
+    refused: tuple[tuple[str, str, bool, int, int], ...] = (
         ("vfs.deadline", "vfs.results", False, 1, 1),
         ("vfs.batching", "vfs.paths", False, 1, 1),
         ("vfs.pattern_matching.glob", "vfs.offload", False, 1, 0),
@@ -600,21 +596,14 @@ def test_imports_point_down_the_ladder() -> None:
         ("vfs.deadline", "vfs.batching", True, 1, 1),
         ("vfs.batching", "vfs.deadline", False, 1, 1),
         ("vfs.deadline", "vfs.native", False, 0, 1),
-    ],
-)
-def test_the_ladder_refuses_what_the_retired_rule_refused(
-    importer: str, imported: str, type_checking: bool, from_the_ladder: int, from_the_declared_set: int
-) -> None:
-    """Each import the bottom-modules rule refused is still a fault, of either kind of import.
-
-    Guards: typing-only rows skipped, a shared rung admitted, and the declared set judged by rung.
-    """
-    row = _row(importer, imported, type_checking=type_checking)
-    ladder = ladder_faults([row], allowance=frozenset())
-    declared = no_vfs_import_faults([row])
-    assert (len(ladder), len(declared)) == (from_the_ladder, from_the_declared_set)
-    assert ladder or declared
-    assert all(fault.startswith(f"{row.path}:{row.line}: ") for fault in (*ladder, *declared))
+    )
+    for importer, imported, type_checking, from_the_ladder, from_the_declared_set in refused:
+        row = _row(importer, imported, type_checking=type_checking)
+        ladder = ladder_faults([row], allowance=frozenset())
+        declared = no_vfs_import_faults([row])
+        assert (len(ladder), len(declared)) == (from_the_ladder, from_the_declared_set), row
+        assert ladder or declared, row
+        assert all(fault.startswith(f"{row.path}:{row.line}: ") for fault in (*ladder, *declared)), row
 
 
 def test_the_ladder_names_a_stale_entry_and_an_unplaced_module() -> None:
