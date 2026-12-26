@@ -15,7 +15,14 @@ from sqlalchemy import LargeBinary
 from sqlalchemy.dialects import postgresql, sqlite
 
 from vfs.models import vector as vector_module
-from vfs.models.vector import NATIVE_VECTOR_DIALECTS, Vector, VectorType, pack_vector, unpack_vector
+from vfs.models.vector import (
+    NATIVE_VECTOR_DIALECTS,
+    NativeEmbeddingConfig,
+    Vector,
+    VectorType,
+    pack_vector,
+    unpack_vector,
+)
 
 SQLITE = sqlite.dialect()
 POSTGRES = postgresql.dialect()
@@ -134,6 +141,12 @@ class TestVectorTypeConfiguration:
         dup = column.copy()
         assert (dup.dimension, dup.model_name, dup.native) == (5, "m", True)
         assert dup.postgres_operator_class == "vector_l2_ops"
+
+    def test_the_index_is_hnsw_and_takes_no_method(self) -> None:
+        with pytest.raises(TypeError):
+            VectorType(dimension=5, native=True, postgres_index_method="ivfflat")  # ty: ignore[unknown-argument]
+        with pytest.raises(TypeError):
+            NativeEmbeddingConfig(dimension=8, index_method="hnsw")  # ty: ignore[unknown-argument]
 
 
 # ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-"""The engine core: what any database needs, built with no connection.
+"""The engine core: what any database needs, built with no connection, and the host built on it.
 
 The core is the part of the engine host that knows nothing of a mount:
 the engine, the dialect profile, the sessions and the attempts they run
@@ -28,12 +28,26 @@ from vfs.storage.backends.database import core as core_module
 from vfs.storage.backends.database.core import BUSY_TIMEOUT_CAP, EngineCore
 from vfs.storage.backends.database.dialects import SQLITE, SQLITE_VEC_PROBE
 from vfs.storage.backends.database.drivers import ClosingCursor, load_sqlite_vec
+from vfs.storage.backends.database.engine import EngineHost
 
 if TYPE_CHECKING:
     import pathlib
 
 SETTINGS_PER_CONNECTION = len(SQLITE.session_settings) + 1
 """The profile's settings and the vector probe, sent when a connection opens."""
+
+# The members any database needs, as the core declares them.
+CORE_MEMBERS = (
+    "engine",
+    "session_factory",
+    "profile",
+    "parameter_budget",
+    "membership_budget",
+    "with_retry",
+    "classify_failure",
+    "apply_file_settings",
+    "close",
+)
 
 
 def _file_url(tmp_path: pathlib.Path) -> str:
@@ -262,8 +276,32 @@ class TestSessionSettings:
 
 
 # ---------------------------------------------------------------------------
-# A connection never finished
+# The host is a core
 # ---------------------------------------------------------------------------
+
+
+class TestTheHost:
+    async def test_the_engine_host_is_an_engine_core(self, tmp_path: pathlib.Path) -> None:
+        """Guards a second copy of the engine set-up in the host: each member the host does not extend is the core's."""
+        host = EngineHost(url=_file_url(tmp_path))
+        assert isinstance(host, EngineCore)
+        assert [name for name in CORE_MEMBERS if not hasattr(host, name)] == []
+        shared = [name for name in CORE_MEMBERS if name not in {"engine", "session_factory", "close"}]
+        assert [name for name in shared if getattr(EngineHost, name) is not getattr(EngineCore, name)] == []
+        await host.close()
+
+    async def test_the_engine_cannot_be_replaced(self, tmp_path: pathlib.Path) -> None:
+        host = EngineHost(url=_file_url(tmp_path))
+        with pytest.raises(AttributeError):
+            host.engine = host.engine  # ty: ignore[invalid-assignment]
+        await host.close()
+
+    async def test_a_session_keeps_its_rows_after_a_commit(self, tmp_path: pathlib.Path) -> None:
+        """Pins the configuration: no storage session loads an ORM instance, so nothing else observes it."""
+        host = EngineHost(url=_file_url(tmp_path))
+        async with host.session_factory() as session:
+            assert session.sync_session.expire_on_commit is False
+        await host.close()
 
 
 async def test_a_connection_abandoned_mid_connect_is_force_closed(

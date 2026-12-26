@@ -111,6 +111,14 @@ def test_a_token_that_could_break_a_header_is_refused_without_being_repeated() -
     assert repr(Credential.bearer("a")) == "Credential(bearer=<hidden>)"
 
 
+def test_a_credential_in_an_errors_data_stops_the_payload() -> None:
+    cred = Credential.bearer(SECRET)
+    with pytest.raises(TypeError) as caught:
+        json.dumps({"kind": "vfs.unavailable", "data": {"credential": cred}})
+    assert "Credential" in str(caught.value)
+    assert SECRET not in str(caught.value)
+
+
 def test_a_named_header_is_one_header_and_its_value_is_hidden() -> None:
     cred = Credential.header("X-Api-Key", SECRET)
     headers: dict[str, str] = {}

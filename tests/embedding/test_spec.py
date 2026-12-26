@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+import vfs.embedding
 import vfs.embedding.model2vec as m2v_mod
 from vfs.embedding import (
     HashEmbeddingProvider,
@@ -52,6 +53,11 @@ def offline_providers(monkeypatch: pytest.MonkeyPatch) -> None:
         return real_import(name, package)
 
     monkeypatch.setattr(importlib, "import_module", _patched_import)
+
+
+def test_embedder_from_spec_reexported_at_package_root() -> None:
+    """``vfs.embedding.embedder_from_spec`` re-exports the canonical resolver."""
+    assert vfs.embedding.embedder_from_spec is embedder_from_spec
 
 
 @pytest.mark.parametrize(

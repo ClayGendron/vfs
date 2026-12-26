@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import inspect
 import itertools
 import json
 import re
@@ -366,6 +367,15 @@ def _terminal_png_row() -> EntryRow:
 
 
 @pytest.mark.parametrize("line", ["false", "grep nomatch /notes/a.md"])
+async def test_a_line_that_exits_one_is_not_a_tool_error(notes_fs: AsyncVirtualFileSystem, line: str) -> None:
+    """Breaks if a non-zero command exit code flips is_error on a healthy run."""
+    reply = to_call_tool_result(await notes_fs.cli(line), revision=MODERN)
+    structured = _structured(reply)
+    assert reply.is_error is False
+    assert (structured["success"], structured["exit_code"], structured["statuses"]) == (True, 1, [[1]])
+
+
+@pytest.mark.parametrize("line", ["false", "grep nomatch /notes/a.md"])
 async def test_a_line_that_exits_one_prints_its_status_line(notes_fs: AsyncVirtualFileSystem, line: str) -> None:
     """Breaks if a line that exited 1 omits its status line."""
     reply = to_call_tool_result(await notes_fs.cli(line), revision=MODERN)
@@ -517,6 +527,13 @@ def test_a_line_that_fits_is_sent_whole_with_no_warning() -> None:
     assert structured["errors"][-1]["data"] == {"vfs.rollup": {"count": 3, "sources": []}}
 
 
+def test_exec_says_nothing_was_saved_in_its_warning() -> None:
+    answer = Run(ops=("exec",), stdout=_numbered(30_000))
+    structured = _structured(to_call_tool_result(answer, revision=MODERN))
+    [warning] = _elided(structured)
+    assert warning["message"] == "Truncated: nothing was saved"
+
+
 def test_tiny_text_budget_preserves_exit_status_line() -> None:
     tiny = _text(to_call_tool_result(_medium_line(), revision=MODERN, budgets=WireBudgets(text=1)))
     assert tiny.endswith("[exit status: 1]")
@@ -581,6 +598,20 @@ def test_a_revision_is_one_of_the_placed_revisions() -> None:
     for unplaced in ("2099-01-01", "", "2025-11-25 ", "2025-11-25\n"):
         with pytest.raises(ValueError, match="unknown MCP protocol revision"):
             revision_of(unplaced)
+
+
+def test_every_function_that_takes_a_revision_takes_a_revision_type() -> None:
+    """Breaks if a public function goes back to a bare string revision."""
+    takers = (
+        vfs.mcp.reply.to_call_tool_result,
+        vfs.mcp.schemas.output_schema,
+        vfs.mcp.schemas.tool_annotations,
+        vfs.mcp.schemas.tool_descriptor,
+        vfs.mcp.schemas.verb_tools,
+        vfs.mcp.line_tool.cli_tool_definition,
+        vfs.mcp.line_tool.call_cli,
+    )
+    assert [inspect.signature(taker).parameters["revision"].annotation for taker in takers] == ["Revision"] * 7
 
 
 def test_a_revision_that_is_not_text_raises_type_error() -> None:
@@ -694,6 +725,11 @@ def test_the_projection_changes_nothing_of_the_answer(answer_factory: Callable[[
     before = answer.model_dump()
     to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=500))
     assert answer.model_dump() == before
+
+
+def test_custom_text_budget_bounds_run_text() -> None:
+    answer = Run(ops=("cli",), stdout=_numbered(200))
+    assert len(_text(to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=500)))) <= 500
 
 
 def test_the_structured_answer_serializes_only_the_shown_streams(monkeypatch: pytest.MonkeyPatch) -> None:

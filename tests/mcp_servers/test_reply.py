@@ -494,6 +494,38 @@ async def test_a_lines_call_saves_its_blocks(monkeypatch: pytest.MonkeyPatch) ->
         await fs.close()
 
 
+async def test_a_failed_write_keeps_no_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When saving a reply's binary blocks fails, every block prints not kept: the save failed and 0 SavedBlock."""
+
+    def two(_args: dict[str, Any]) -> types.CallToolResult:
+        return types.CallToolResult(
+            content=[
+                types.ImageContent(type="image", data=base64.b64encode(b"one").decode(), mime_type="image/png"),
+                types.AudioContent(type="audio", data=base64.b64encode(b"two").decode(), mime_type="audio/wav"),
+            ]
+        )
+
+    srv = _make_server({"two": two})
+    _patch_server(monkeypatch, lambda _t: srv)
+
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("srv", "https://srv.example/mcp")
+        await fs.grant("/mcp/srv/tools", "ann", "contribute", authority=SYSTEM)
+        session = await fs.session("s1", principal="ann")
+        assert (await session.write(path="/tmp/ann/s1/output", content="file-blocks-dir")).success
+
+        run = await session.exec("/mcp/srv/tools/two")
+        assert (run.success, run.exit_code, run.saved) == (True, 0, ())
+        assert len(run.errors) == 1 and run.errors[0].severity is Severity.warning
+        assert run.stdout.splitlines() == [
+            "[image/png, 3 bytes, not kept: the save failed]",
+            "[audio/wav, 3 bytes, not kept: the save failed]",
+        ]
+    finally:
+        await fs.close()
+
+
 def test_a_line_feed_in_a_links_name_is_a_space() -> None:
     """Line feeds and tabs in a ResourceLink's uri or name collapse to single spaces."""
     parsed = parse_tool_reply(

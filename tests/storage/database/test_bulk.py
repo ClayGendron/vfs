@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime
 from math import ceil
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import Column, Integer, MetaData, String, Table, event, insert, select
@@ -35,6 +35,7 @@ from vfs.storage.backends.database.dialects import (
     POSTGRESQL,
     SQLITE,
     BulkInsertMode,
+    DialectProfile,
     is_retryable,
     rows_per_statement,
 )
@@ -405,6 +406,17 @@ class TestBulkInsert:
         assert calls == []
         await storage.close()
 
+    async def test_mixed_key_sets_are_refused(self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.mkdir(path=Path("/warm"))
+        self._pin_mode(monkeypatch, "driver")
+        rows = _block_rows(2)
+        del rows[1]["dls"]
+        async with storage._host.session_factory() as session, session.begin():
+            with pytest.raises(TypeError, match="one key set"):
+                await bulk_insert(session, storage._host.tables.lex_postings, rows)
+        await storage.close()
+
     async def test_callable_defaults_are_refused(self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.mkdir(path=Path("/warm"))
@@ -495,11 +507,16 @@ class TestBulkInsertMode:
         assert bulk_insert_mode(POSTGRESQL, PGDialectAsync_psycopg()) == "core"
         assert bulk_insert_mode(POSTGRESQL, self._named(PGDialect_asyncpg(), "other")) == "core"
 
-    @pytest.mark.parametrize("mode", ["driver", "core"])
-    def test_a_profile_that_prefers_another_mode_keeps_it(self, mode: Literal["driver", "core"]) -> None:
-        # On the one driver that takes copy, so only the profile's own mode can answer.
-        dialect = self._named(PGDialect_asyncpg(), "asyncpg")
-        profile = replace(POSTGRESQL, bulk_insert=mode)
+    @pytest.mark.parametrize("driver", ["asyncpg", "psycopg"])
+    @pytest.mark.parametrize(
+        "profile",
+        [SQLITE, GENERIC, replace(POSTGRESQL, bulk_insert="driver"), replace(POSTGRESQL, bulk_insert="core")],
+        ids=["sqlite", "generic", "postgres-driver", "postgres-core"],
+    )
+    def test_a_profile_that_prefers_another_mode_keeps_it_on_any_driver(
+        self, profile: DialectProfile, driver: str
+    ) -> None:
+        dialect = self._named(PGDialect_asyncpg(), driver)
         assert bulk_insert_mode(profile, dialect) == profile.bulk_insert
 
 

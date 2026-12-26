@@ -347,14 +347,9 @@ _REFUSED_AT_FIRST_CONNECT: dict[str, str] = {
 }
 
 
-# One function opens the database for all three commands, so ``sh`` meets every refusal and the others one.
+@pytest.mark.parametrize("url_id", sorted(_REFUSED_AT_FIRST_CONNECT))
 @pytest.mark.parametrize(
-    ("command", "url_id"),
-    [
-        *((["sh", "-c", "ls /"], url_id) for url_id in sorted(_REFUSED_AT_FIRST_CONNECT)),
-        (["rebuild"], "sqlite-not-a-database"),
-        (["serve", "--transport", "stdio", "--as", "alice"], "sqlite-not-a-database"),
-    ],
+    "command", [["sh", "-c", "ls /"], ["rebuild"], ["serve", "--transport", "stdio", "--as", "alice"]]
 )
 def test_a_database_refused_at_first_connect_exits_config_in_one_line(
     command: list[str], url_id: str, tmp_path: FsPath, tracked_closes: list[bool]

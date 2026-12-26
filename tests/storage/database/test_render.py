@@ -528,6 +528,19 @@ class TestLanding:
         assert (await _row(storage, "/q.pdf")).render_status == "pending"
         await storage.close()
 
+    async def test_a_failing_landing_ends_the_run_classified(self, tmp_path, monkeypatch) -> None:
+        storage = _mount(tmp_path)
+        await _put(storage, "/q.pdf", QUOKKA_PDF)
+
+        async def refusing(*args: Any, **kwargs: Any) -> Maintenance:
+            return refused("rebuild", backend_module.ResultError(kind=ErrorKind.unavailable, message="disk"))
+
+        monkeypatch.setattr(maintenance_module, "land_renderings", refusing)
+        result = await storage.rebuild()
+        assert result.success is False
+        assert result.errors[0].message == "disk"
+        await storage.close()
+
     async def test_an_identical_rival_stamp_is_a_no_op(self, tmp_path) -> None:
         # The guard: a row already carrying this exact stamp is not rewritten.
         storage = _mount(tmp_path)

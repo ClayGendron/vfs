@@ -985,6 +985,28 @@ def test_the_sync_face_and_a_session_search_the_paths_handed_on() -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_the_management_allowlist_is_owned_by_ops() -> None:
+    expected = {
+        "add_mount",
+        "remove_mount",
+        "update_mount",
+        "install_extensions",
+        "close",
+        "locate",
+        "locate_edge",
+        "open_mounts",
+        "session",
+        "sessions",
+        "remove_session",
+        "add_mcp",
+        "remove_mcp",
+        "remove_tool",
+    }
+    assert frozenset(expected) == MANAGEMENT_METHODS
+    assert frozenset({"cli"}) == FRONT_METHODS
+    assert "MANAGEMENT_METHODS = " not in (REPO / "tests" / "test_ops.py").read_text()
+
+
 def test_the_facade_is_the_only_thread_hop_in_the_package() -> None:
     hops = sorted(
         str(path.relative_to(REPO))
@@ -1000,12 +1022,31 @@ def test_the_facade_is_the_only_thread_hop_in_the_package() -> None:
     assert threads == ["src/vfs/grammar.py", "src/vfs/offload.py", "src/vfs/programs/image.py", "src/vfs/sync.py"]
 
 
+def test_the_reference_page_is_in_the_nav() -> None:
+    assert (REPO / "docs" / "reference" / "sync.md").exists()
+    nav = (REPO / "mkdocs.yml").read_text()
+    assert "- Kernel API (async): reference/api.md" in nav
+    assert "- Synchronous face: reference/sync.md" in nav
+    assert "- AsyncSession: reference/session.md" in nav
+
+
 # ---------------------------------------------------------------------------
 # The two faces named
 # ---------------------------------------------------------------------------
 
 OLD_NAMES = ("SyncVirtualFileSystem", "SyncSession")
 TEXT = {".py", ".pyi", ".md", ".yml"}
+HEADINGS = {
+    "api.md": "# `AsyncVirtualFileSystem`: the kernel's API",
+    "sync.md": "# `VirtualFileSystem` and `Session`: the synchronous face",
+    "session.md": "# `AsyncSession`",
+}
+
+
+def _first_heading_and_paragraph(page: FsPath) -> tuple[str, str]:
+    chunks = [chunk.strip() for chunk in page.read_text().split("\n\n") if chunk.strip()]
+    index = next(i for i, chunk in enumerate(chunks) if chunk.startswith("# "))
+    return chunks[index], chunks[index + 1]
 
 
 def test_the_four_names_are_exported_and_the_old_ones_are_gone() -> None:
@@ -1097,6 +1138,23 @@ async def test_close_inside_a_running_loop_emits_no_warning() -> None:
         fs.close()
     assert fs.closed is True
     assert caught == []
+
+
+def test_the_docs_name_the_two_faces() -> None:
+    reference = REPO / "docs" / "reference"
+    for name, heading in HEADINGS.items():
+        found, paragraph = _first_heading_and_paragraph(reference / name)
+        assert found == heading, name
+        if name == "api.md":
+            assert "AsyncVirtualFileSystem" in paragraph and "VirtualFileSystem" in paragraph
+    sync_page = (reference / "sync.md").read_text()
+    assert "VirtualFileSystem" in sync_page and "Session" in sync_page
+    assert sync_page.count("RuntimeWarning") == 1
+    assert "AsyncSession" in (reference / "session.md").read_text()
+    readme = (REPO / "README.md").read_text()
+    sync_fence = readme.index("VirtualFileSystem(")
+    assert "await" not in readme[readme.rfind("```python", 0, sync_fence) : sync_fence]
+    assert sync_fence < readme.index("AsyncVirtualFileSystem(")
 
 
 def test_the_policy_methods_have_plain_twins() -> None:

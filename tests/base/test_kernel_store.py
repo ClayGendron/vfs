@@ -10,6 +10,7 @@ or errors, and none reads a clock.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -37,7 +38,9 @@ from tests.support.kernel_store import (
 )
 from vfs import AsyncVirtualFileSystem, Entry, SQLiteStorage
 from vfs.kernel_store import KernelStore, KernelStoreUnavailable, Transaction
+from vfs.session import AsyncSession
 from vfs.storage.backends.database import seams
+from vfs.sync import Session
 
 if TYPE_CHECKING:
     import pathlib
@@ -380,6 +383,18 @@ async def test_no_verb_shows_a_kernel_table(tmp_path: pathlib.Path) -> None:
     assert (await shown(), await count_rows(store, table)) == (before, 3)
     assert [len(paths) > 0 for paths in before[:2]] == [True, True]
     await fs.close()
+
+
+@pytest.mark.parametrize("face", [AsyncSession, Session])
+def test_a_session_cannot_reach_the_kernel_store(face: type) -> None:
+    """Guards a session member that is, or returns, the kernel's store, which would go around every rights rule."""
+    public = sorted(name for name in dir(face) if not name.startswith("_"))
+    for name in public:
+        member = inspect.getattr_static(face, name)
+        assert not isinstance(member, KernelStore), name
+        returns = inspect.signature(member.fget if isinstance(member, property) else member).return_annotation
+        assert "KernelStore" not in str(returns), name
+    assert public
 
 
 async def test_first_call_on_sqlite_file_root_succeeds_when_kernel_store_first_touch_holds_write_lock(

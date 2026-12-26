@@ -758,6 +758,13 @@ class TestEligibilityGates:
         assert [str(o.path) for o in found.rows] == ["/tiny.txt"]
         await storage.close()
 
+    async def test_eligible_content_is_stamped_indexable(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.write(entries=[Entry(path=Path("/ok.txt"), content="plenty of body")])
+        assert (await storage.rebuild()).success is True
+        assert await _indexable_flag(storage, "/ok.txt") is True
+        await storage.close()
+
     async def test_options_drift_forces_a_rebuild_with_no_dirty_rows(self, tmp_path, monkeypatch) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="steady body")])
@@ -802,6 +809,16 @@ async def _seed_built_epoch(storage: DatabaseStorage, epoch: int, *, with_finger
                 "options_hash": indexing.index_options_hash(),
             }
             await conn.execute(tables.gram_epochs.insert(), [fingerprint])
+
+
+class TestStatementLegality:
+    async def test_pending_probe_is_row_presence_not_bare_exists(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        tables = storage._host.tables
+        sql = str(indexing._pending_probe(tables.entry).compile(dialect=postgresql.dialect())).upper()
+        assert not sql.startswith("SELECT EXISTS")
+        assert "WHERE" in sql and "INDEXABLE" in sql
+        await storage.close()
 
 
 class TestPublishRace:
@@ -1176,6 +1193,14 @@ class TestSliceSizeRead:
 
 
 class TestPostingBatches:
+    async def test_posting_inserts_split_by_byte_cap(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.setattr(indexing, "_POSTING_BATCH_BYTES", 1)
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.write(entries=[Entry(path=Path("/a.txt"), content="abcd")])
+        assert (await storage.rebuild()).success is True  # every row its own statement
+        assert await _count(storage, storage._host.tables.posting_list) > 1
+        await storage.close()
+
     async def test_extraction_feeds_flush_mid_stream_at_the_byte_budget(self, tmp_path, monkeypatch) -> None:
         # Several engine feeds, one build: the corpus outgrows a shrunken
         # extract budget, and the flushed batches still index completely.

@@ -116,6 +116,12 @@ async def test_a_scoped_call_carries_only_its_own_op_and_renders_natively() -> N
     await fs.close()
 
 
+async def test_scoped_grep_reaches_across_the_seam() -> None:
+    fs = await _mounted_world()
+    result = await fs.grep("needle", paths=("/data",))
+    assert sorted(result.paths) == ["/data/a.txt", "/data/deep/b.py"]
+
+
 async def test_a_file_operand_is_grepped_itself() -> None:
     # find parity: the operand's own content joins the scan; a glob
     # filter the operand fails drops it as clean success.

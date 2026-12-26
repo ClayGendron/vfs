@@ -529,6 +529,12 @@ class GrantsContract:
         folded = await storage.glob(patterns=(), scope=scope, case_mode="insensitive", authority=ANON)
         assert _kind(folded) == ErrorKind.unauthenticated
 
+    @needs("grant", "read")
+    async def test_anonymous_is_unauthenticated_on_a_private_mount(self, storage: GrantsBackend) -> None:
+        await _world(storage)
+        result = await storage.read(path=Path("/pub/readme.md"), authority=ANON)
+        assert _kind(result) == ErrorKind.unauthenticated
+
     @needs("grant", "write", "mkedge", "search", "destroy", "move", "copy", "restore", "chmod")
     async def test_anonymous_is_unauthenticated_on_every_verb_of_a_private_mount(self, storage: GrantsBackend) -> None:
         """One world serves every verb, since a refused call changes nothing; the listing at the end shows it."""

@@ -28,6 +28,12 @@ def test_the_page_states_the_corpus_counts() -> None:
     )
 
 
+def test_the_counts_add_up() -> None:
+    counts = shell_page_counts.corpus_counts()
+    assert counts.passing + counts.failing == counts.total
+    assert 0 < counts.found < counts.total
+
+
 def test_a_page_without_the_counts_is_refused() -> None:
     counts = shell_page_counts.corpus_counts()
     with pytest.raises(ValueError, match="corpus counts"):

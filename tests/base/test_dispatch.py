@@ -44,13 +44,13 @@ from vfs import steps as steps_module
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import WriteConflictError, raise_if_failed
-from vfs.models import MEASURE_OFFLOAD_BYTES, Change, Edge, Entry, EntryRow
+from vfs.models import MEASURE_OFFLOAD_BYTES, Change, Edge, Entry, EntryRow, GrepHit
 from vfs.ops import ALL_OPS, ByteRange, Op, TwoPathOperation
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.permissions import read_write
 from vfs.results import ANSWERS, ErrorKind, Graph, Outcome, ResultError, RetryClass, Rows, Severity, refused
-from vfs.storage import ResolvedPair, slicing
+from vfs.storage import MkdirCall, ResolvedPair, slicing
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.replace import EditOperation
@@ -1480,10 +1480,23 @@ async def test_write_append_reaches_the_storage_with_the_tail_as_its_one_entry()
     assert child.calls[1][1]["append"] is False
 
 
+async def test_if_vids_go_to_the_mount_of_each_key() -> None:
+    root = AsyncVirtualFileSystem()
+    a, b, c = RecorderStorage(), RecorderStorage(), RecorderStorage()
+    for storage, path in ((a, "/a"), (b, "/b"), (c, "/c")):
+        await root.add_mount(storage, path)
+    entries = [Entry(path=Path(f"/{mount}/{name}.txt"), content="x") for mount in "abc" for name in ("f", "g")]
+    required = {"/a/f.txt": VID, "/a/g.txt": ABSENT, "/b/g.txt": OTHER_VID}
+    assert (await root.write(entries, if_vids=required)).success is True
+    assert a.calls[0][1]["if_vids"] == {Path("/f.txt"): VID, Path("/g.txt"): ABSENT}
+    assert b.calls[0][1]["if_vids"] == {Path("/g.txt"): OTHER_VID}
+    assert "if_vids" not in c.calls[0][1]
+
+
 @pytest.mark.parametrize(
     "key",
-    ["/a/d", "/z/f.txt", "f.txt"],
-    ids=["a-directory-entry", "another-mount", "not-a-path"],
+    ["/a/other.txt", "/a/d", "/z/f.txt", "f.txt"],
+    ids=["no-entry", "a-directory-entry", "another-mount", "not-a-path"],
 )
 async def test_a_key_that_names_no_target_of_the_call_is_invalid(key: str) -> None:
     root = AsyncVirtualFileSystem()
@@ -1494,6 +1507,42 @@ async def test_a_key_that_names_no_target_of_the_call_is_invalid(key: str) -> No
     assert [(error.kind, error.data) for error in result.errors] == [(ErrorKind.invalid, {"raw": key})]
     assert result.errors[0].message.endswith("each key of if_vids must be the path of a file in entries")
     assert a.calls == []
+
+
+async def test_write_if_vids_with_no_entries_is_invalid() -> None:
+    root = AsyncVirtualFileSystem()
+    a = RecorderStorage()
+    await root.add_mount(a, "/a")
+    result = await root.write([], if_vids={"/a/f.txt": VID})
+    assert [error.kind for error in result.errors] == [ErrorKind.invalid]
+    assert "if_vids" in result.errors[0].message
+    assert (await root.write([])).success is True
+    assert a.calls == []
+
+
+async def test_if_vids_that_names_one_path_twice_is_invalid() -> None:
+    root = AsyncVirtualFileSystem()
+    a = RecorderStorage()
+    await root.add_mount(a, "/a")
+    entries = [Entry(path=Path("/a/f.txt"), content="x")]
+    result = await root.write(entries, if_vids={"/a/f.txt": VID, "/a//f.txt": OTHER_VID})
+    assert [(error.kind, error.data) for error in result.errors] == [(ErrorKind.invalid, {"raw": "/a//f.txt"})]
+    assert result.errors[0].message.endswith("if_vids names one path twice")
+    assert a.calls == []
+
+
+async def test_a_mount_whose_storage_issues_no_vid_refuses_a_required_change() -> None:
+    root = AsyncVirtualFileSystem()
+    plain = RecorderStorage(vid=False)
+    await root.add_mount(plain, "/p")
+    refused = await root.write(path="/p/f.txt", content="x", if_vid=VID)
+    assert [(error.kind, error.path) for error in refused.errors] == [(ErrorKind.unsupported, "/p")]
+    assert refused.errors[0].message.endswith(
+        "the storage mounted here issues no vid, so a change there cannot require one"
+    )
+    assert plain.calls == []
+    assert (await root.write(path="/p/f.txt", content="x")).success is True
+    assert len(plain.calls) == 1
 
 
 # The single and the batch form of each verb that takes a required vid, called at the router.
@@ -1811,6 +1860,21 @@ async def test_dispatch_reaches_the_backend_method() -> None:
     assert result.paths == ("/f.txt",)
 
 
+async def test_funnel_backstop_answers_unsupported_when_capability_overclaims() -> None:
+    # A capability snapshot may overclaim what the backend implements (a
+    # policy bug); the funnel's own family check backstops it — unsupported,
+    # never a raw AttributeError.
+    class OverclaimingStorage(ReadFamilyStorage):
+        def capabilities(self) -> frozenset[Op]:
+            return ALL_OPS
+
+    fs = AsyncVirtualFileSystem(storage=OverclaimingStorage())
+    gated = await fs.write(path="/f.txt", content="x")  # passes the gate (caps lie)
+    assert gated.success is False
+    assert gated.errors[0].kind is ErrorKind.unsupported
+    assert gated.op == "write"
+
+
 @pytest.mark.parametrize("op", sorted(ALL_OPS - {"read", "stat", "ls", "tree"}))
 async def test_every_guarded_funnel_arm_backstops_a_missing_family(op: str) -> None:
     # Each non-read arm's family guard answers unsupported for a backend that
@@ -2126,6 +2190,140 @@ async def test_multiple_impl_bugs_raise_an_exception_group() -> None:
 # ----------------------------------------------------------------------
 
 
+def _live(path: str) -> Rows[GrepHit]:
+    return Rows[GrepHit](ops=("grep",), rows=[GrepHit(path=Path(path), kind="file")])
+
+
+def _dead() -> Rows[GrepHit]:
+    return refused("grep", ResultError(kind=ErrorKind.backend_unavailable, message="dead peer"))
+
+
+def test_merge_fanout_pinned_failure_stays_fatal() -> None:
+    # A branch the caller also named merges plain — no demotion pool.
+    merged = AsyncVirtualFileSystem._merge_fanout(
+        [],
+        [(Path("/dead"), _dead()), (Path("/live"), _live("/live/a.txt"))],
+        frozenset({Path("/dead")}),
+        "grep",
+        Rows[GrepHit],
+    )
+    assert merged.success is False
+    [fatal] = merged.failures
+    assert fatal.kind is ErrorKind.backend_unavailable
+
+
+def test_merge_fanout_unpinned_failure_demotes_beside_live_branches() -> None:
+    merged = AsyncVirtualFileSystem._merge_fanout(
+        [],
+        [(Path("/dead"), _dead()), (Path("/live"), _live("/live/a.txt"))],
+        frozenset(),
+        "grep",
+        Rows[GrepHit],
+    )
+    assert merged.success is True
+    [warning] = [e for e in merged.errors if e.severity is Severity.warning]
+    assert warning.kind is ErrorKind.backend_unavailable
+
+
+def test_merge_fanout_all_dead_unpinned_stays_loud() -> None:
+    merged = AsyncVirtualFileSystem._merge_fanout(
+        [],
+        [(Path("/d1"), _dead()), (Path("/d2"), _dead())],
+        frozenset(),
+        "grep",
+        Rows[GrepHit],
+    )
+    assert merged.success is False
+
+
+def test_merge_fanout_named_results_merge_plain() -> None:
+    merged = AsyncVirtualFileSystem._merge_fanout([_dead()], [], frozenset(), "grep", Rows[GrepHit])
+    assert type(merged) is Rows[GrepHit]
+    assert merged.success is False
+
+
+async def test_classify_no_paths_sweeps_table_and_skips_incapable() -> None:
+    root = AsyncVirtualFileSystem()
+    await root.add_mount(RecorderStorage(), "/full")
+    await root.add_mount(ReadFamilyStorage(), "/thin")
+    plan = root._classify_fanout_scopes("glob", (), root._listing)
+    assert plan.refusal is None
+    assert set(plan.unscoped) == {Path("/"), Path("/full")}
+    assert plan.scoped == {}
+    [skip] = plan.skips
+    assert skip.path == "/thin"
+    assert skip.severity is Severity.info
+
+
+async def test_classify_region_scopes_owner_and_unscopes_deeper_binds() -> None:
+    root = AsyncVirtualFileSystem()
+    await root.add_mount(RecorderStorage(), "/a/b", parents=True)
+    plan = root._classify_fanout_scopes("glob", ("/a",), root._listing)
+    assert plan.refusal is None
+    binding, rels = plan.scoped[Path("/")]
+    assert binding.path == "/" and rels == [Path("/a")]
+    assert set(plan.unscoped) == {Path("/a/b")}
+
+
+async def test_classify_plain_path_is_scoped_to_its_terminal() -> None:
+    root = AsyncVirtualFileSystem()
+    await root.add_mount(RecorderStorage(), "/m")
+    plan = root._classify_fanout_scopes("glob", ("/m/sub",), root._listing)
+    assert plan.refusal is None
+    binding, rels = plan.scoped[Path("/m")]
+    assert binding.path == "/m" and rels == [Path("/sub")]
+    assert plan.unscoped == {}
+
+
+async def test_classify_invalid_path_refuses_with_empty_plan() -> None:
+    root = AsyncVirtualFileSystem()
+    plan = root._classify_fanout_scopes("glob", ("/" + "x" * (MAX_PATH_LENGTH + 1),), root._listing)
+    assert plan.refusal is not None
+    assert plan.refusal.kind is ErrorKind.invalid
+    assert plan.scoped == {} and plan.unscoped == {} and plan.skips == []
+
+
+async def test_classify_scoped_incapable_refuses_with_empty_plan() -> None:
+    root = AsyncVirtualFileSystem()
+    await root.add_mount(ReadFamilyStorage(), "/thin")
+    plan = root._classify_fanout_scopes("glob", ("/thin/sub",), root._listing)
+    assert plan.refusal is not None
+    assert plan.refusal.kind is ErrorKind.unsupported
+    assert plan.scoped == {} and plan.unscoped == {} and plan.skips == []
+
+
+async def test_classify_dedups_skips_across_region_paths() -> None:
+    root = AsyncVirtualFileSystem()
+    await root.add_mount(ReadFamilyStorage(), "/a/thin", parents=True)
+    plan = root._classify_fanout_scopes("glob", ("/", "/a"), root._listing)
+    assert plan.refusal is None
+    assert len(plan.skips) == 1
+
+
+async def test_hop_grant_exhaustion_refuses_without_token() -> None:
+    fs = AsyncVirtualFileSystem(hop_budget=0)
+    grant = fs._enter_hop(op="glob")
+    assert grant.token is None
+    assert grant.refusal is not None
+    assert grant.refusal.kind is ErrorKind.budget_exhausted
+
+
+async def test_hop_grant_exit_restores_the_callers_budget() -> None:
+    fs = AsyncVirtualFileSystem(hop_budget=1)
+    first = fs._enter_hop(op="glob")
+    assert first.refusal is None and first.token is not None
+    nested = fs._enter_hop(op="glob")
+    assert nested.refusal is not None
+    fs._exit_hop(first.token)
+    again = fs._enter_hop(op="glob")
+    assert again.refusal is None
+    fs._exit_hop(again.token)
+
+
+def test_exit_hop_accepts_none() -> None:
+    AsyncVirtualFileSystem._exit_hop(None)
+
+
 async def test_two_path_invalid_dest_beats_busy_src() -> None:
     # Per-pair precedence is a contract: resolve both endpoints, then
     # busy-guard — a bind-site src with an invalid dest reports invalid.
@@ -2271,6 +2469,18 @@ async def test_a_vid_guards_a_restore_named_by_its_trash_path() -> None:
         vid = vid_in(await root.stat(trash))
         assert (await root.restore(paths=listed, if_vids={trash: vid})).success is True, mount
         assert await alive() == 1
+
+
+async def test_the_recorder_answers_admits() -> None:
+    recorder = RecorderStorage()
+    call = MkdirCall(path=Path("/m"))
+    answer = await recorder.admits(call, authority=ALICE)
+    assert type(answer) is Outcome
+    assert answer.ops == ("mkdir",)
+    assert answer.success is True
+    assert answer.errors == []
+    assert recorder.calls == [("admits", {"op": "mkdir", "call": call})]
+    assert recorder.authorities == [ALICE]
 
 
 async def test_non_finite_edge_values_are_refused_before_dispatch() -> None:

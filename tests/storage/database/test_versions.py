@@ -16,7 +16,7 @@ from tests.support.integrity_contract import plant_rewrite
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from vfs.authority import Authority, Principal
 from vfs.models import Entry
-from vfs.models.rows import build_vfs_tables
+from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
 from vfs.models.versioning import SNAPSHOT_INTERVAL
 from vfs.paths import Path
 from vfs.results import ErrorKind
@@ -296,6 +296,24 @@ async def test_edit_pages_in_hand_pre_images_and_text_completions(
             v2["payload_kind"] == "live" and v2["actor"] == "bob" and (v2["lines_added"], v2["lines_removed"]) == (2, 1)
         )
     await storage.close()
+
+
+async def test_schema_refuses_v35_mount(tmp_path: FsPath) -> None:
+    """Opening a format-35 database fails on first touch with vfs.unavailable.schema."""
+    assert SCHEMA_FORMAT_VERSION == 45
+    storage = DatabaseStorage(url=_url(tmp_path))
+    await storage.first_touch()
+    meta = storage._host.tables.meta
+    async with writer_engine(storage._host.engine).begin() as conn:
+        await conn.execute(update(meta).values(schema_format_version=35))
+    await storage.close()
+
+    reopened = DatabaseStorage(url=_url(tmp_path))
+    result = await reopened.stat(path=Path("/"))
+    assert result.success is False
+    assert result.errors[0].kind == ErrorKind.schema_mismatch
+    assert result.errors[0].data == {"found": 35, "expected": SCHEMA_FORMAT_VERSION}
+    await reopened.close()
 
 
 async def test_appends_keep_their_tails(tmp_path: FsPath) -> None:

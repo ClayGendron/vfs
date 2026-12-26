@@ -271,8 +271,9 @@ class TestDurability:
         assert storage.traits()["durability"] == "full"
         await storage.close()
 
-    # One setting of each kind proves the read; every value is judged where no file is opened.
-    @pytest.mark.parametrize(("setting", "declared"), [("OFF", "relaxed"), ("FULL", "full")])
+    @pytest.mark.parametrize(
+        ("setting", "declared"), [("OFF", "relaxed"), ("NORMAL", "relaxed"), ("FULL", "full"), ("EXTRA", "full")]
+    )
     async def test_a_sqlite_file_declares_what_its_synchronous_setting_says(self, tmp_path, setting, declared) -> None:
         storage = DatabaseStorage(url=_fresh_url(tmp_path))
         _sets_on_checkout(storage, f"PRAGMA synchronous = {setting}")
@@ -408,6 +409,16 @@ async def _storage_on(tmp_path, env_var: str | None) -> AsyncGenerator[DatabaseS
 
 
 class TestFirstTouch:
+    async def test_first_touch_applies_a_declared_topology_isolation_pin(self, tmp_path, monkeypatch) -> None:
+        # SERIALIZABLE is a level the SQLite dialect accepts, so the pinned
+        # provisioning transaction exercises the same wiring a real pin takes.
+        pinned = replace(SQLITE, topology_isolation="SERIALIZABLE")
+        monkeypatch.setattr(core_module, "profile_for", lambda _name: pinned)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path))
+        assert (await storage.first_touch()).success is True
+        assert storage._host.profile.topology_isolation == "SERIALIZABLE"
+        await storage.close()
+
     async def test_provisions_meta_and_root_rows(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_fresh_url(tmp_path))
         result = await storage.first_touch()
@@ -483,12 +494,13 @@ class TestFirstTouch:
         assert second.mount_identity == identity
         await second.close()
 
-    async def test_version_mismatch_refuses_loudly(self, tmp_path) -> None:
+    @pytest.mark.parametrize("other", [-1, 1], ids=["an older format", "a newer format"])
+    async def test_version_mismatch_refuses_loudly(self, tmp_path, other: int) -> None:
         seeded = DatabaseStorage(url=_fresh_url(tmp_path))
         await seeded.first_touch()
         meta = seeded._host.tables.meta
         async with writer_engine(seeded._host.engine).begin() as conn:
-            await conn.execute(update(meta).values(schema_format_version=SCHEMA_FORMAT_VERSION + 1))
+            await conn.execute(update(meta).values(schema_format_version=SCHEMA_FORMAT_VERSION + other))
         await seeded.close()
         stale = DatabaseStorage(url=_fresh_url(tmp_path))
         statements: list[str] = []
@@ -502,7 +514,7 @@ class TestFirstTouch:
         assert result.errors[0].kind == ErrorKind.schema_mismatch
         # No in-place repair: the refusal says to re-provision, as every format bump before it.
         assert "re-provision the mount" in result.errors[0].message
-        assert result.errors[0].data == {"found": SCHEMA_FORMAT_VERSION + 1, "expected": SCHEMA_FORMAT_VERSION}
+        assert result.errors[0].data == {"found": SCHEMA_FORMAT_VERSION + other, "expected": SCHEMA_FORMAT_VERSION}
         assert stale.mount_identity is None
         assert statements and not [sql for sql in statements if sql.startswith("CREATE")]
         await stale.close()

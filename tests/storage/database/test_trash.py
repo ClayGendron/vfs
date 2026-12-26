@@ -915,6 +915,10 @@ class TestDestroy:
         assert set(await _rows(storage)) == {"/", "/keep.txt"}
         await storage.close()
 
+    async def test_negative_trash_days_refuses_at_construction(self, tmp_path) -> None:
+        with pytest.raises(ValueError, match="trash_days"):
+            DatabaseStorage(url=_url(tmp_path), trash_days=-1)
+
     async def test_destroy_of_a_trash_path_that_holds_nothing_is_not_found_there(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])
@@ -1209,9 +1213,12 @@ def _spy(storage: DatabaseStorage, statements: list[str]):
     return record
 
 
+SIZES = [pytest.param(1_000, id="1k"), pytest.param(2_000, id="2k", marks=pytest.mark.slow)]
+
+
 class TestScale:
-    async def test_delete_and_restore_issue_a_flat_number_of_statements(self, tmp_path) -> None:
-        count = 1_000
+    @pytest.mark.parametrize("count", SIZES)
+    async def test_delete_and_restore_issue_a_flat_number_of_statements(self, tmp_path, count: int) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         entries = [Entry(path=Path(f"/d/f{i:04}.txt"), content="x") for i in range(count)]
         assert (await storage.write(entries=entries, parents=True)).success is True

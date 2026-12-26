@@ -727,6 +727,13 @@ def test_the_rights_cache_evicts_by_bytes_past_its_budget() -> None:
     assert small.ids(("a",)) is None and small.ids(("b",)) == ("b",) and small.held == weight(light)
 
 
+def test_weight_counts_the_pieces_a_view_will_hold() -> None:
+    narrow = _resolution_over(["/a"])
+    wide = _resolution_over([f"/a/{n:04d}" for n in range(50)])
+    assert weight(narrow) < weight(wide)
+    assert weight(wide) == weight(wide)
+
+
 async def test_a_cached_resolution_is_sealed_and_joins_without_a_statement(storage: InMemoryStorage) -> None:
     # A keeper seals a compile before it is cached, and a call through a session joins its folder in memory.
     ann = Authority.of(Principal("ann"))

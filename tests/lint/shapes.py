@@ -44,10 +44,22 @@ NUMBERED_RE = re.compile(r"^[0-9]{3}-")
 HEADING_RE = re.compile(r"^## (.+?)\s*$", re.M)
 SUBHEADING_RE = re.compile(r"^### (.+?)\s*$", re.M)
 DECISION_RE = re.compile(r"^### (\d+)\. ", re.M)
+NUMBERED_ITEM_RE = re.compile(r"^\d+\. ")
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+LABEL_RE = re.compile(r"\b(EXECUTED|READ|INFERRED)\b")
 TBD_TODO_RE = re.compile(r"\b(TBD|TODO)\b")
 MARKER = "[NEEDS CLARIFICATION"
 
+INTENTION_SECTIONS = (
+    "The story",
+    "The problem today",
+    "What we intend to achieve",
+    "Part of the story",
+    "What this is not",
+    "Done when",
+    "What the research must answer",
+)
+INTENTION_OPTIONAL = frozenset({"Part of the story"})
 SPEC_SECTIONS = (
     "The problem",
     "Architecture",
@@ -105,6 +117,7 @@ AUDIT_RUN_FILES = ("run-metadata.json", "findings.json", "coverage-ledger.json")
 # critical, high and any value the schema does not spell, such as a mis-cased "High", block the release.
 AUDIT_VERDICTS = ("confirmed", "needs_validation", "rejected")
 AUDIT_CLEARING_SEVERITIES = ("informational", "low", "medium")
+PIPELINE_STAGES = ("intent", "research", "spec", "review", "code", "review", "commit")
 
 
 # ---------------------------------------------------------------------------
@@ -275,6 +288,19 @@ def header_errors(path: Path) -> list[str]:
             break
         if line.startswith("- **"):
             errors.append(f"{relative(path)}: header line before the first section: {line[:60]}")
+    return errors
+
+
+def intention_errors(path: Path) -> list[str]:
+    """An intention has its sections in order, a numbered Done when, and a last section that is a list or None."""
+    text = path.read_text()
+    errors: list[str] = section_order_errors(relative(path), headings(text), INTENTION_SECTIONS, INTENTION_OPTIONAL)
+    done = [line.strip() for line in section_text(text, "Done when").splitlines() if line.strip()]
+    if not done or not all(NUMBERED_ITEM_RE.match(line) for line in done):
+        errors.append(f"{relative(path)}: 'Done when' is not a numbered list")
+    last = [line.strip() for line in section_text(text, INTENTION_SECTIONS[-1]).splitlines() if line.strip()]
+    if last != ["None."] and not (last and all(NUMBERED_ITEM_RE.match(line) for line in last)):
+        errors.append(f"{relative(path)}: '{INTENTION_SECTIONS[-1]}' is neither a numbered list nor 'None.'")
     return errors
 
 
@@ -454,4 +480,32 @@ def link_errors(path: Path) -> list[str]:
             errors.append(f"{relative(path)}: dead link (outside the repository) {target}")
         elif not resolved.exists() and not moved.exists():
             errors.append(f"{relative(path)}: dead link {target}")
+    return errors
+
+
+def memo_label_errors(path: Path) -> list[str]:
+    """A new memo labels at least one claim, unless it is a placeholder."""
+    text = path.read_text()
+    if "placeholder" in first_paragraph(text).lower() or LABEL_RE.search(strip_code(text)):
+        return []
+    return [f"{relative(path)}: no EXECUTED, READ or INFERRED label and not a placeholder"]
+
+
+def process_page_errors() -> list[str]:
+    """The process pages say what the spec requires of them."""
+    readme = (CONTEXT / "README.md").read_text()
+    errors: list[str] = [
+        f"context/README.md: does not name the stage '{s}'" for s in PIPELINE_STAGES if s not in readme
+    ]
+    if "```mermaid" not in readme:
+        errors.append("context/README.md: no mermaid fence")
+    reviews_readme = CONTEXT / "reviews" / "README.md"
+    templates = reviews_readme.read_text() if reviews_readme.exists() else ""
+    errors += [
+        f"context/reviews/README.md: no template beginning '{t}'"
+        for t in ("# Spec review:", "# Code review of")
+        if t not in templates
+    ]
+    if "froze" not in first_paragraph((CONTEXT / "specifications/STATUS.md").read_text()):
+        errors.append("context/specifications/STATUS.md: first paragraph does not say it froze")
     return errors

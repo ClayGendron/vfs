@@ -113,3 +113,19 @@ def test_the_check_workflow_runs_the_docs_check() -> None:
     browser = next(index for index, run in enumerate(steps) if "playwright install" in run and "chromium" in run)
     check = next(index for index, run in enumerate(steps) if run.strip() == "scripts/docs.sh check")
     assert browser < check
+
+
+def test_mkdocs_no_longer_builds_the_new_pages() -> None:
+    """Two renderers for one set of pages means every page is checked by two tools with two sets of rules."""
+    gone = (
+        "mkdocs-documentation.yml",
+        "overrides",
+        "documentation/stylesheets",
+        "documentation/javascripts",
+        "documentation/index.md",
+        "documentation/introduction.md",
+    )
+    assert [path for path in gone if (REPO / path).exists()] == []
+    groups = _pyproject()["dependency-groups"]
+    named = [str(requirement) for group in groups.values() for requirement in group]
+    assert [name for name in named if "mkdocs-material" in name or "mkdocstrings" in name] == []

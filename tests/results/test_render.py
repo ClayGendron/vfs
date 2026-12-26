@@ -564,6 +564,13 @@ class TestGrepRendering:
         )
         assert str(result) == "/a.py:2:l2"
 
+    def test_empty_region_text_without_fallback_renders_empty_lines(self) -> None:
+        result = Rows[GrepHit](
+            ops=("grep",),
+            rows=[grep_hit("/a.py", GrepLine(number=2, start=2, end=2, content=""))],
+        )
+        assert str(result) == "/a.py:2:"
+
     def test_nonempty_region_text_wins_over_empty_duplicate(self) -> None:
         result = Rows[GrepHit](
             ops=("grep",),
@@ -878,6 +885,9 @@ class TestTraverseRendering:
         assert "\n\nWARNING: cut — " in text
         assert "NOTE:" not in result.to_str(projection=("path", "score"))
 
+    def test_an_empty_graph_says_no_rows(self) -> None:
+        assert Graph(ops=("traverse",)).to_str() == "(no rows)"
+
     def test_a_walk_of_edges_alone_still_says_what_it_holds(self) -> None:
         assert Graph(ops=("traverse",), edges=(edge("/a", "/b"),)).to_str() == "edges: 1 among 0 nodes"
 
@@ -965,6 +975,13 @@ class TestActionRendering:
     def test_write_single_file_without_status_reads_as_created(self) -> None:
         result = Rows[Change](ops=("write",), rows=[change("/a.md", kind="file")])
         assert str(result) == "write success: 1 file\n\n  created /a.md"
+
+    def test_write_directories_only_has_no_file_part(self) -> None:
+        result = Rows[Change](
+            ops=("write",),
+            rows=[change("/docs", kind="directory"), change("/docs/sub", kind="directory")],
+        )
+        assert str(result) == "write success: 2 directories"
 
     def test_write_results_still_validate_projection(self) -> None:
         result = Rows[Change](ops=("write",), rows=[change("/a.md", kind="file")])

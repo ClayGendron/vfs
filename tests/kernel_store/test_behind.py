@@ -590,8 +590,7 @@ async def test_put_behind_sends_nothing_before_it_returns(probe: Probe) -> None:
     assert (returned, held, await count_rows(store, probe.table)) == (0, 0, 3)
 
 
-# A fact of the buffer in this process: where the store keeps its rows cannot matter.
-@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+@pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
 async def test_the_task_runs_in_a_context_of_its_own(probe: Probe) -> None:
     """Guards a task that copies its starter's context: it would carry an attempt's mark and a call's variables."""
     store = probe.store
@@ -610,8 +609,7 @@ async def test_the_task_runs_in_a_context_of_its_own(probe: Probe) -> None:
     assert [task.get_name() for task in store_tasks()] == ["vfs-kernel-store"]
 
 
-# A fact of the buffer in this process: where the store keeps its rows cannot matter.
-@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+@pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
 @pytest.mark.parametrize(("rows", "flushes"), [(300, 1), (3_000, 3)])
 async def test_rows_put_in_one_turn_ride_one_flush(probe: Probe, rows: int, flushes: int) -> None:
     """Guards a writer that sends a transaction for each put, or waits for a count of rows or a timer."""
@@ -624,8 +622,7 @@ async def test_rows_put_in_one_turn_ride_one_flush(probe: Probe, rows: int, flus
     assert await count_rows(store, probe.table) == rows
 
 
-# A fact of the buffer in this process: where the store keeps its rows cannot matter.
-@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+@pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
 async def test_rows_with_one_key_become_one_row(stores: Callable[..., KernelStore]) -> None:
     """Guards a keyed kind that sends every row it was given, so one flush updates one row many times."""
     probe = await _probe(stores(), keyed=True)
@@ -635,8 +632,7 @@ async def test_rows_with_one_key_become_one_row(stores: Callable[..., KernelStor
     assert [call.rows for call in probe.seen] == [[{**probe_rows(1)[0], "counter": 49}]]
 
 
-# A fact of the buffer in this process: where the store keeps its rows cannot matter.
-@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+@pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
 async def test_keyed_rows_reach_the_writer_sorted(stores: Callable[..., KernelStore]) -> None:
     """Guards a keyed kind handed its rows as they were put: two processes would lock its rows crosswise."""
     probe = await _probe(stores(), keyed=True)
@@ -647,8 +643,7 @@ async def test_keyed_rows_reach_the_writer_sorted(stores: Callable[..., KernelSt
     assert [row["name"] for row in probe.seen[0].rows] == [f"n{index:05d}" for index in range(40)]
 
 
-# A fact of the buffer in this process: where the store keeps its rows cannot matter.
-@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+@pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
 async def test_kinds_flush_in_the_order_they_were_registered(probe: Probe) -> None:
     """Guards a flush that writes kinds in the order their rows arrived, so a kind runs before one it needs."""
     store = probe.store
@@ -661,8 +656,7 @@ async def test_kinds_flush_in_the_order_they_were_registered(probe: Probe) -> No
     assert probe.seen[0].transaction is probe.seen[1].transaction
 
 
-# A fact of the buffer in this process: where the store keeps its rows cannot matter.
-@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+@pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
 async def test_a_full_buffer_drops_its_oldest_and_counts_them(stores: Callable[..., KernelStore]) -> None:
     """Guards a bound that drops the newest rows, or none, while the store cannot be written."""
     probe = await _probe(stores(behind_capacity=8))
@@ -680,8 +674,7 @@ async def test_a_full_buffer_drops_its_oldest_and_counts_them(stores: Callable[.
     )
 
 
-# A fact of the buffer in this process: where the store keeps its rows cannot matter.
-@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+@pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
 async def test_one_put_past_the_bound_keeps_its_last_rows(stores: Callable[..., KernelStore]) -> None:
     """Guards a put larger than the bound that keeps its first rows, or every row."""
     probe = await _probe(stores(behind_capacity=8))
@@ -691,8 +684,7 @@ async def test_one_put_past_the_bound_keeps_its_last_rows(stores: Callable[..., 
     assert BEHIND_CAPACITY == 16_384
 
 
-# A fact of the buffer in this process: where the store keeps its rows cannot matter.
-@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+@pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
 async def test_one_put_past_the_bound_never_holds_more_than_the_bound(stores: Callable[..., KernelStore]) -> None:
     """Guards a put that adds every row before it trims, so the buffer holds the whole put until it returns.
 
@@ -1078,8 +1070,7 @@ async def test_a_row_in_flight_is_not_withdrawn(probe: Probe) -> None:
     assert (withdrawn, await count_rows(store, probe.table)) == (0, 1)
 
 
-# A fact of the buffer in this process: where the store keeps its rows cannot matter.
-@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+@pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
 async def test_waiting_and_discard_with_no_scope_and_no_key_are_refused(probe: Probe) -> None:
     """Guards a call with neither a scope nor keys that reads or withdraws every row of a kind."""
     store = probe.store
@@ -1089,8 +1080,7 @@ async def test_waiting_and_discard_with_no_scope_and_no_key_are_refused(probe: P
         store.discard_behind(probe.kind)
 
 
-# A fact of the buffer in this process: where the store keeps its rows cannot matter.
-@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+@pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
 async def test_a_kind_is_registered_once_and_used_only_when_registered(probe: Probe) -> None:
     """Guards two kinds of one name, a row put for a kind no kernel registered, and a key of a kind with none."""
     store = probe.store

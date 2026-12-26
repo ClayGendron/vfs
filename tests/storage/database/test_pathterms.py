@@ -554,3 +554,12 @@ class TestAllowListSeam:
     async def test_an_expired_deadline_voids_a_literal_channel_whole(self, storage: DatabaseStorage) -> None:
         # Never a partial union: the lookup reads the deadline before each chunk.
         assert await _allow_list(storage, ("/src/app", "/src/main.py"), deadline=Deadline(at=-1.0)) is None
+
+    async def test_exclusions_never_shrink_the_allow_list(self, storage: DatabaseStorage) -> None:
+        # The seam takes no exclusion channel at all: rows an exclusion
+        # would remove are still nominated — the authority removes them.
+        ids = await _allow_list(storage, ("src/**",))
+        assert ids is not None
+        by_id = await _paths_by_id(storage)
+        admitted = {by_id[doc_id] for doc_id in ids}
+        assert any(_admits("src/**/*.py", Path(path)) for path in admitted)

@@ -129,6 +129,22 @@ class TestConstructionValidation:
             with pytest.raises(ValidationError, match="kind"):
                 Entry(path=Path("/x"), kind=retired)  # ty: ignore[invalid-argument-type]
 
+    def test_metadata_fields_left_the_model(self) -> None:
+        dropped = {
+            "version_diff",
+            "version_number",
+            "is_snapshot",
+            "created_by",
+            "line_start",
+            "line_end",
+            "edge_type",
+            "edge_weight",
+            "edge_distance",
+            "embedding",
+        }
+        assert not dropped & set(Entry.model_fields)
+        assert set(Entry.model_computed_fields) == {"parent_dir"}
+
     def test_parent_dir_is_the_containing_directory(self) -> None:
         assert Entry(path=Path("/a/b.txt"), content="x").parent_dir == Path("/a")
         assert Entry(path=Path("/top.txt"), content="x").parent_dir == Path("/")
@@ -351,6 +367,13 @@ class TestRowMirrors:
             row = _inner_types(VersionRow.model_fields[name].annotation)
             owned = _inner_types(Version.model_fields[owner_field].annotation)
             assert row == owned, f"type drift on {name!r}: VersionRow {row} != Version.{owner_field} {owned}"
+
+    def test_non_entry_mirrors_resolve_to_version_and_edge(self) -> None:
+        assert ENTRY_ROW_MIRROR_OWNERS["version"] == (Version, "number")
+        assert EDGE_ROW_MIRROR_OWNERS["type"] == "edge_type"
+        assert EDGE_ROW_MIRROR_OWNERS["target"] == "target"
+        assert EDGE_ROW_MIRROR_OWNERS["weight"] == "weight"
+        assert EDGE_ROW_MIRROR_OWNERS["distance"] == "distance"
 
     def test_query_fields_never_exist_on_any_model(self) -> None:
         models: tuple[type[BaseModel], ...] = (Entry, Chunk, Version, Edge)
@@ -716,6 +739,23 @@ class TestChunk:
             Chunk.split(file=file, content=content, ext=ext, grammars=grammars) for file, content, ext in files
         ]
         assert batch[3] == []
+
+    def test_notebooks_split_by_cell_source(self, grammars: GrammarPool) -> None:
+        notebook = json.dumps(
+            {
+                "cells": [
+                    {"cell_type": "code", "source": ["print('hello')\n", "print('world')\n"]},
+                    {"cell_type": "markdown", "source": ["# Title\n"]},
+                ],
+                "metadata": {},
+                "nbformat": 4,
+            },
+        )
+        chunks = Chunk.split(file=Path("/nb.ipynb"), content=notebook, ext="ipynb", grammars=grammars)
+        assert chunks
+        joined = "\n".join(c.content for c in chunks)
+        assert "print('hello')" in joined
+        assert '"cells"' not in joined  # cell sources, never the raw JSON
 
     def test_shape_validation(self) -> None:
         with pytest.raises(ValidationError, match="null bytes"):

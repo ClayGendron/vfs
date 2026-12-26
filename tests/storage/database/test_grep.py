@@ -102,6 +102,10 @@ async def _fresh(tmp_path, files: dict[str, str]) -> DatabaseStorage:
     return storage
 
 
+# int64's maximum as a varint: two of these as deltas wrap the id space.
+_VARINT_MAX = bytes([0xFF] * 8 + [0x7F])
+
+
 def _paths(result: Rows[E]) -> list[str]:
     return [str(o.path) for o in result.rows]
 
@@ -244,6 +248,15 @@ class TestRefusalGate:
         assert [m.content for m in matches] == ["keep"]
         await storage.close()
 
+    async def test_allow_scan_after_rebuild_still_scans_everything(self, tmp_path) -> None:
+        # The opt-out runs the whole scope on the scan tier — encoded
+        # entries included — so it can never lose an indexed row.
+        storage = await _fresh(tmp_path, {"/a.txt": "ab here"})
+        assert (await storage.rebuild()).success is True
+        result = await storage.grep(pattern="ab", allow_scan=True)
+        assert _paths(result) == ["/a.txt"]
+        await storage.close()
+
 
 class TestOverlayPartition:
     async def test_dirty_and_encoded_entries_union_without_double_serving(self, tmp_path) -> None:
@@ -345,17 +358,29 @@ class TestOverlayPartition:
         assert _paths(published) == ["/a.txt"]
         await storage.close()
 
-    # One damage of the codec's seven: each reaches grep as one kind of error, and the codec's own tests hold them.
-    async def test_a_corrupt_posting_blob_classifies_internal(self, tmp_path) -> None:
+    @pytest.mark.parametrize(
+        ("blob", "message"),
+        [
+            (b"", "empty posting blob"),
+            (b"\x01\x81", "truncated varint"),
+            (b"\x01" + b"\x80" * 10 + b"\x01", "over-wide varint"),
+            (b"\x01\x81\x00", "non-canonical varint spelling"),
+            (b"\x05\x01", "count header says 5, blob holds 1"),
+            (b"\x02\x01\x00", "non-positive delta"),
+            (b"\x02" + _VARINT_MAX + _VARINT_MAX, "doc ids not monotone"),
+        ],
+        ids=["empty", "truncated", "over-wide", "non-canonical", "count", "delta", "wrap"],
+    )
+    async def test_a_corrupt_posting_blob_classifies_internal(self, tmp_path, blob: bytes, message: str) -> None:
         storage = await _fresh(tmp_path, {"/a.txt": "needle body"})
         assert (await storage.rebuild()).success is True
         posting = storage._host.tables.posting_list
         async with writer_engine(storage._host.engine).begin() as conn:
-            await conn.execute(update(posting).values(postings=b"\x01\x81"))
+            await conn.execute(update(posting).values(postings=blob))
         result = await storage.grep(pattern="needle")
         assert result.success is False
         assert result.errors[0].kind == ErrorKind.internal
-        assert "truncated varint" in result.errors[0].message
+        assert message in result.errors[0].message
         await storage.close()
 
 
@@ -427,6 +452,16 @@ class TestStructuralGates:
         walls = [error for error in result.errors if WALL_TIME_CAUSE in error.message]
         assert len(walls) == 1
         assert (walls[0].kind, walls[0].severity) == (ErrorKind.truncated, Severity.warning)
+        await storage.close()
+
+
+class TestGlobChannelScoping:
+    async def test_a_composed_glob_confines_the_scan_to_its_subtree(self, tmp_path) -> None:
+        # Scope arrives purely as pattern text: the router's composed
+        # glob confines candidates exactly as the old root channel did.
+        storage = await _fresh(tmp_path, {"/data/a.txt": "needle", "/other/b.txt": "needle"})
+        result = await storage.grep(pattern="needle", globs=("/data/**",))
+        assert _paths(result) == ["/data/a.txt"]
         await storage.close()
 
 
@@ -557,6 +592,16 @@ class TestScopedNomination:
         assert result.errors == []
         await storage.close()
 
+    async def test_an_unbounded_glob_arm_falls_back_whole(self, tmp_path) -> None:
+        # "*.txt" yields no segment term: pruning is void for the call
+        # and the ext/name facts alone narrow the fetch — same results.
+        storage = await _fresh(tmp_path, {"/a/one.txt": "needle", "/a/two.py": "needle"})
+        for _ in range(2):
+            result = await storage.grep(pattern="needle", globs=("*.txt",))
+            assert _paths(result) == ["/a/one.txt"]
+            assert (await storage.rebuild()).success is True
+        await storage.close()
+
     async def test_a_dead_scope_short_circuits_the_index_side(self, tmp_path) -> None:
         storage = await _fresh(tmp_path, {"/src/a.txt": "needle"})
         assert (await storage.rebuild()).success is True
@@ -666,6 +711,12 @@ class TestOutputModes:
         [match] = matches
         assert (match.start, match.number, match.end) == (1, 3, 4)
         assert match.content == "one\ntwo\nneedle\nfour"
+        await storage.close()
+
+    async def test_word_regexp_wraps_the_compiled_pattern(self, tmp_path) -> None:
+        storage = await _fresh(tmp_path, {"/whole.txt": "cat scratched", "/sub.txt": "concatenate"})
+        result = await storage.grep(pattern="cat", word_regexp=True)
+        assert _paths(result) == ["/whole.txt"]
         await storage.close()
 
     async def test_max_count_caps_lines_mode_matches(self, tmp_path) -> None:
@@ -939,6 +990,32 @@ class TestLiveSet:
 
 
 class TestEpochLadder:
+    async def test_a_moved_pointer_redrives_the_call_once(self, tmp_path, monkeypatch) -> None:
+        # The post-scan re-read sees the pointer move on attempt one; the
+        # redrive re-reads everything from current state and serves correctly.
+        storage = await _fresh(tmp_path, {"/a.txt": "needle body"})
+        monkeypatch.setattr(storage._host, "_retry_base_delay", 0.0)  # the classification is pinned, not the backoff
+        assert (await storage.rebuild()).success is True
+        assert (await storage.write(entries=[Entry(path=Path("/fresh.txt"), content="needle late")])).success is True
+        real = grep_module.current_generation
+        calls = {"n": 0}
+
+        async def moved_once(session, tables):
+            calls["n"] += 1
+            current = await real(session, tables)
+            if calls["n"] == 1:  # the first attempt's post-scan re-read
+                return current + 1
+            return current
+
+        monkeypatch.setattr(grep_module, "current_generation", moved_once)
+        result = await storage.grep(pattern="needle")
+        assert result.success is True
+        assert _paths(result) == ["/a.txt", "/fresh.txt"]
+        # Generation reads ride the combined overlay statement, so
+        # current_generation serves only the busy-store post-scan re-read.
+        assert calls["n"] == 2  # one re-read per attempt: exactly one redrive
+        await storage.close()
+
     async def test_a_pointer_that_never_settles_classifies_conflict(self, tmp_path, monkeypatch) -> None:
         # Bounded retries, then loud: the exhausted redrive leaves as a
         # retryable conflict, never a silent empty success.
@@ -1091,6 +1168,15 @@ class TestOverlayGate:
 
         monkeypatch.setattr(grep_module, "entries_for_scan", spying)
         return calls
+
+    async def test_unencoded_rows_run_the_scan(self, tmp_path: Any, scan_spy: list[bool]) -> None:
+        storage = await _fresh(tmp_path, {"/a.txt": "needle body"})
+        assert (await storage.rebuild()).success is True
+        assert (await storage.write(entries=[Entry(path=Path("/fresh.txt"), content="needle late")])).success is True
+        result = await storage.grep(pattern="needle")
+        assert _paths(result) == ["/a.txt", "/fresh.txt"]
+        assert scan_spy == [False]
+        await storage.close()
 
     async def test_trashed_rows_keep_the_gate_honest(self, tmp_path: Any, scan_spy: list[bool]) -> None:
         storage = await _fresh(tmp_path, {"/keep.txt": "needle keep", "/gone.txt": "needle gone"})

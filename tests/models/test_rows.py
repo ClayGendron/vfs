@@ -273,6 +273,10 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
         assert keys["ix_vfs_entries_owner_id"] == ["owner_id", "path"]
 
+    def test_the_schema_format_is_45(self) -> None:
+        # Adds the table that holds what a write derives for the readers that come before the index.
+        assert SCHEMA_FORMAT_VERSION == 45
+
     def test_a_fresh_row_is_keyed_by_its_entry_and_names_its_text(self, tables: VFSTables) -> None:
         fresh = tables.fresh
         assert [column.name for column in fresh.columns] == [
@@ -940,6 +944,13 @@ class TestFixedNames:
         scoped = build_vfs_tables(schema="tenant")
         assert sorted(self._identifiers(scoped)) == sorted(self._identifiers(tables))
         assert scoped.entry.fullname == "tenant.vfs_entries"
+
+    def test_the_family_ddl_compiles_on_postgres(self, tables: VFSTables) -> None:
+        dialect = postgresql.dialect()
+        for table in tables.metadata.tables.values():
+            CreateTable(table).compile(dialect=dialect)
+            for index in table.indexes:
+                CreateIndex(index).compile(dialect=dialect)
 
 
 class TestDDL:

@@ -2854,6 +2854,16 @@ class StorageContract:
         searched = await storage.search(query="buried", globs=trashed)
         assert [str(o.path) for o in searched.rows] == ["/.vfs/trash/lit/dir/a.txt"]
 
+    @needs("write", "search")
+    async def test_search_accepts_an_authority_and_applies_no_grant(self, storage: ConformanceBackend) -> None:
+        # Row-level grants are a later concern of their own; today every
+        # read on a backend accepts an ``authority`` and scopes nothing by it.
+        await storage.write(entries=[Entry(path=Path("/a.txt"), content="needle body")])
+        anonymous = await storage.search(query="needle")
+        named = await storage.search(query="needle", authority=Authority.of(Principal("someone-else")))
+        assert named.success is True
+        assert [str(o.path) for o in named.rows] == [str(o.path) for o in anonymous.rows] == ["/a.txt"]
+
     @needs("write", "grep")
     async def test_a_needle_with_interior_whitespace_survives_a_rebuild(self, storage: ConformanceBackend) -> None:
         # Splitters may drop whitespace-only spans; extraction must see

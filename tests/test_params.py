@@ -113,6 +113,18 @@ def test_parents_hint_ops_match_params_table() -> None:
     assert expected == _PARENTS_OPS
 
 
+def test_the_version_preconditions_are_gone_from_every_face_and_the_table() -> None:
+    """A version alone names no file, so no face offers it as a precondition."""
+    gone = {"if_version", "if_versions"}
+    assert all(gone.isdisjoint(spec.name for spec in specs) for specs in PARAMS.values())
+    for face in (AsyncVirtualFileSystem, VirtualFileSystem, AsyncSession, Session):
+        for op in PARAMS:
+            verb = getattr(face, op, None)
+            if verb is not None:
+                assert gone.isdisjoint(inspect.signature(verb).parameters), (face.__name__, op)
+    assert {spec.name for spec in PARAMS["write"]} >= {"if_vid", "if_vids", "if_absent"}
+
+
 def test_columns_is_annotated_alike_on_every_face() -> None:
     """Breaks if one face's type is narrower than the shapes the gate admits, which a type checker then refuses."""
     faces = (AsyncVirtualFileSystem, VirtualFileSystem, AsyncSession, Session, VerbHost, AsyncToolContext, ToolContext)

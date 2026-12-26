@@ -162,8 +162,7 @@ def test_validate_cli_arguments_refuses_invalid_payload(payload: object) -> None
     assert "\ud800" not in (validated.errors[0].message or "")
 
 
-# The check above meets every bad payload; two show that its refusal ends the call.
-@pytest.mark.parametrize("payload", [None, {"line": "echo hi", "argv": ["echo"]}])
+@pytest.mark.parametrize("payload", BAD_CLI_PAYLOADS)
 async def test_call_cli_refuses_invalid_payload_without_dispatch(
     cli_fs: AsyncVirtualFileSystem,
     monkeypatch: pytest.MonkeyPatch,
@@ -219,6 +218,9 @@ def test_tighten_deadline_ms_never_loosens_budget(
     [
         (None, 7_500),
         (1, 1),
+        (7_500, 7_500),
+        (10_001, 7_500),
+        (10**1000, 7_500),
     ],
 )
 async def test_call_cli_forwards_tightened_deadline_limit(

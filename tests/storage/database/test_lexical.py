@@ -312,6 +312,10 @@ class TestFingerprint:
         assert await _epoch(storage) == 3
         await storage.close()
 
+    def test_the_declared_format_version(self) -> None:
+        assert indexing.INDEX_FORMAT_VERSION == 4
+        assert "tokenizer=1" in lexical_model.options_fingerprint()
+
 
 class TestReclaim:
     async def test_a_rewrite_reclaims_the_old_epochs_lexical_rows(self, tmp_path) -> None:

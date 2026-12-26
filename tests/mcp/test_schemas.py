@@ -8,7 +8,7 @@ import json
 import re
 import sys
 from pathlib import Path as FilePath
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
 import jsonschema
 import mcp_types
@@ -41,7 +41,7 @@ from vfs.mcp.schemas import (
 from vfs.mcp.testing import from_call_tool_result
 from vfs.models import Change, Edge, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, SearchHit
 from vfs.ops import AGENT_OPS, DESTRUCTIVE_OPS, DEVELOPER_OPS, EXEC_OPS, READ_OPS, ByteRange, Op, TwoPathOperation
-from vfs.params import PARAMS, ParamSpec
+from vfs.params import PARAMS, ParamKind, ParamSpec
 from vfs.paths import Path
 from vfs.results import (
     ANSWERS,
@@ -126,9 +126,10 @@ def test_input_schema_projects_non_withheld_params_portably(op: Op) -> None:
     assert FORBIDDEN_SCHEMA_KEYWORDS.isdisjoint(_walk_keys(schema)), op
 
 
-def test_input_schema_returns_independent_copy() -> None:
-    first = input_schema("write")
-    second = input_schema("write")
+@pytest.mark.parametrize("op", sorted(AGENT_OPS))
+def test_input_schema_returns_independent_copy(op: Op) -> None:
+    first = input_schema(op)
+    second = input_schema(op)
     first["properties"]["_mutated"] = True
     assert "_mutated" not in second["properties"]
 
@@ -743,6 +744,14 @@ async def test_call_args_dispatches_exec(seeded_router_fs: AsyncVirtualFileSyste
 # ---------------------------------------------------------------------------
 # ParamKind table exhaustiveness and missing optional extra
 # ---------------------------------------------------------------------------
+
+
+def test_kind_schema_table_covers_every_param_kind() -> None:
+    assert frozenset(schemas_mod._KIND_SCHEMAS) == frozenset(get_args(ParamKind))
+
+
+def test_kind_parser_table_covers_every_param_kind() -> None:
+    assert frozenset(schemas_mod._KIND_PARSERS) == frozenset(get_args(ParamKind))
 
 
 @pytest.mark.parametrize(

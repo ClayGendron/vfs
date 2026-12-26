@@ -568,8 +568,7 @@ def test_a_worker_that_ends_before_its_hello_is_refused(make_pool) -> None:
     assert (pool.counts.started, pool.counts.round_trips) == (1, 0)
 
 
-# One errno stands for the rest, which are looked up for the text alone.
-CANNOT: Final = ["EAGAIN", "interpreter", "hello", "thread"]
+CANNOT: Final = ["EAGAIN", "ENOMEM", "EMFILE", "ENFILE", "EACCES", "interpreter", "hello", "thread"]
 
 
 def _prevent_starts(monkeypatch: pytest.MonkeyPatch, pool: GrammarPool, cause: str) -> list[int]:

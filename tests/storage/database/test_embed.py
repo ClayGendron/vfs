@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from vfs.results import EmbeddingReport
+    from vfs.storage.backends.database.dialects import DialectProfile
 
 CORPUS = {
     "/a.txt": "alpha bravo charlie\n",
@@ -740,10 +741,8 @@ class TestRefusals:
         assert embed_module.EMBED_CANARY not in _sent(provider)
         await storage.close()
 
-    # The place is read first and the status after it, so one status is enough for the second place.
-    @pytest.mark.parametrize(
-        ("shape", "status"), [("exception", 400), ("exception", 413), ("exception", 422), ("response", 400)]
-    )
+    @pytest.mark.parametrize("status", [400, 413, 422])
+    @pytest.mark.parametrize("shape", ["exception", "response"])
     async def test_an_input_refusal_is_read_from_either_place(self, tmp_path: Any, status: int, shape: str) -> None:
         def refusal() -> Exception:
             return InputRefusedError(status) if shape == "exception" else ResponseStatusError(status)
@@ -877,7 +876,10 @@ class TestEmbedDialectPaths:
         assert "CAST(" in gen_sql
 
     @pytest.mark.parametrize("native_cfg", [NativeEmbeddingConfig(dimension=4), None], ids=["pgvector", "bytea"])
-    async def test_a_page_of_vectors_binds_one_vector_to_a_row(self, native_cfg: NativeEmbeddingConfig | None) -> None:
+    @pytest.mark.parametrize("profile", [POSTGRESQL, SQLITE], ids=["postgres", "sqlite"])
+    async def test_a_page_of_vectors_binds_one_vector_to_a_row(
+        self, native_cfg: NativeEmbeddingConfig | None, profile: DialectProfile
+    ) -> None:
         """Guards: a page of vectors packed into one statement, a message and a memory peak that grow with the page.
 
         At 4,096 rows of 1,536 dimensions that was one 133.8 MB message, refused whole under a statement timeout.
@@ -904,7 +906,7 @@ class TestEmbedDialectPaths:
             None,
             refused=(),
             key=("m", -1, -1),
-            profile=POSTGRESQL,
+            profile=profile,
             membership_budget=100,
         )
         [(stmt, params)] = executed

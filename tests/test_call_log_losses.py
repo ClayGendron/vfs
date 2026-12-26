@@ -20,8 +20,6 @@ from tests.support.cancelled_callers import turns_of_the_loop
 from tests.support.kernel_store import (
     BOTH_ENGINES,
     IN_A_FILE,
-    ON_POSTGRES,
-    ON_POSTGRES_PSYCOPG,
     START,
     Gate,
     HeldWriter,
@@ -870,7 +868,7 @@ async def test_the_writers_row_is_on_its_way_before_the_first_call_ends(
     await fs.close()
 
 
-@pytest.mark.parametrize("place", [ON_POSTGRES, ON_POSTGRES_PSYCOPG], indirect=True)
+@pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
 async def test_no_verb_call_sends_a_kernel_store_statement_before_returning(
     place: RecordPlace, monkeypatch: pytest.MonkeyPatch
 ) -> None:

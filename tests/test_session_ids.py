@@ -52,6 +52,11 @@ UNLAWFUL = {
 }
 
 
+@pytest.mark.parametrize("value", LAWFUL.values(), ids=LAWFUL.keys())
+def test_a_lawful_id_comes_back_unchanged(value: str) -> None:
+    assert check_session_id(value) == value
+
+
 @pytest.mark.parametrize("value", UNLAWFUL.values(), ids=UNLAWFUL.keys())
 def test_an_unlawful_id_is_refused(value: str) -> None:
     """Mutant: drop one clause of the rule, and the id it guards comes back unchanged."""

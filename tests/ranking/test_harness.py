@@ -1,6 +1,7 @@
 """The harness on its corpora: fixture shape, the BM25 baseline against the
 recorded numbers (the 0.005 nDCG@10 gate), the determinism pin on the
-sqlite and memory legs, and the merge held above its recorded floors.
+sqlite and memory legs, the merge floors, the control arm, and ranx's
+significance report.
 
 Set ``VFS_RANKING_REBASELINE=1`` to rewrite ``baselines.json`` from the
 current numbers and ``VFS_RANKING_REPIN=1`` to rewrite ``top10.json`` —
@@ -18,11 +19,12 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import func, select
 
+from tests.ranking.controls import uninformative_prior
 from tests.ranking.corpora import VFS_NATIVE, Corpus, beir, vfs_native
 from tests.ranking.driver import Loaded, Run, bm25_run, load_corpus, search_run
 from tests.ranking.embedders import HASH_DIMENSION, PIN_SENTENCE, POTION_MODEL, potion_embed
-from tests.ranking.merge import halves, merged_search_run
-from tests.ranking.metrics import evaluate
+from tests.ranking.merge import halves, merged_search_run, naive_score_sort, round_robin
+from tests.ranking.metrics import METRICS, compare, evaluate
 from tests.ranking.pins import MERGE_MOUNTS, assert_merge_top10_pin, assert_top10_pin, rewriting
 from tests.storage.database.test_signals import ENGINE_LEGS
 from tests.support.server_schemas import server_storage
@@ -120,6 +122,11 @@ class TestFixture:
             assert set(graded) <= set(golden.docs), qid
             assert all(0 <= grade <= 3 for grade in graded.values()), qid
             assert any(grade > 0 for grade in graded.values()), qid
+
+    def test_beir_loader_skips_when_the_cache_is_absent(self, tmp_path: pathlib.Path, monkeypatch) -> None:
+        monkeypatch.setenv("VFS_RANKING_CACHE", str(tmp_path))
+        with pytest.raises(pytest.skip.Exception):
+            beir("scifact")
 
 
 def assert_arms_agree(left: dict[str, float], right: dict[str, float]) -> None:
@@ -287,11 +294,16 @@ class TestSignalArms:
 
 @pytest.mark.asyncio(loop_scope="module")
 class TestArms:
-    """The router's merge, held above the floors recorded beside the baseline."""
+    """The named floors and the control, recorded beside the baseline."""
 
     @pytest.fixture
     def mounts(self, golden_mounts: tuple[Loaded, Loaded]) -> tuple[Loaded, Loaded]:
         return golden_mounts
+
+    async def test_the_merge_floors_are_recorded(self, mounts: tuple[Loaded, Loaded], golden: Corpus) -> None:
+        runs = [await bm25_run(mount) for mount in mounts]
+        for arm, merge in (("naive_score_sort", naive_score_sort), ("round_robin", round_robin)):
+            gate("vfs_native", f"merge/{arm}", evaluate(golden.qrels, merge(runs, 50)))
 
     async def test_the_router_merge_beats_the_floors(self, mounts: tuple[Loaded, Loaded], golden: Corpus) -> None:
         """The verb over two mounts: the union reranked under the order law, within
@@ -309,3 +321,14 @@ class TestArms:
             floors["merge/naive_score_sort"]["ndcg@10"], floors["merge/round_robin"]["ndcg@10"]
         )
         assert numbers["ndcg@10"] >= floors["search"]["ndcg@10"] - 0.02
+
+    async def test_the_uninformative_prior_control_is_recorded(self, golden_loaded: Loaded, golden: Corpus) -> None:
+        run = await bm25_run(golden_loaded)
+        gate("vfs_native", "control/uninformative_prior", evaluate(golden.qrels, uninformative_prior(run)))
+
+    async def test_compare_reports_the_arms(self, golden_loaded: Loaded, golden: Corpus) -> None:
+        run = await bm25_run(golden_loaded)
+        report = compare(golden.qrels, {"bm25": run, "control": uninformative_prior(run)})
+        table = report.to_dict()
+        assert set(table["model_names"]) == {"bm25", "control"}
+        assert set(table["metrics"]) == set(METRICS)

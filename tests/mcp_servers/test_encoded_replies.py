@@ -83,8 +83,9 @@ async def _settled(fs: AsyncVirtualFileSystem) -> list[bool]:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(("status", "media_type"), SHAPES)
 async def test_a_server_that_would_compress_is_asked_not_to(
-    monkeypatch: pytest.MonkeyPatch,
+    status: int, media_type: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     server = RecordingServer()
     encodings: list[str | None] = []
@@ -92,8 +93,8 @@ async def test_a_server_that_would_compress_is_asked_not_to(
     def _answer(request: httpx2.Request, body: Any) -> httpx2.Response:
         encoding = "gzip" if "gzip" in request.headers.get("accept-encoding", "") else None
         encodings.append(encoding)
-        said = _refusal(body["id"], JSON)
-        return _reply(request, 200, JSON, encoding, said if encoding is None else gzip.compress(said))
+        said = _refusal(body["id"], media_type)
+        return _reply(request, status, media_type, encoding, said if encoding is None else gzip.compress(said))
 
     server.override["tools/call"] = _answer
     fs = await _connected(monkeypatch, server)
@@ -106,11 +107,8 @@ async def test_a_server_that_would_compress_is_asked_not_to(
     assert (called.exit_code, called.errors[0].kind) == (2, ErrorKind.invalid)
 
 
-# The body is decoded before its shape is read, so each shape meets one encoder and one shape meets them all.
-@pytest.mark.parametrize(
-    ("status", "media_type", "encoding"),
-    [*((*shape, "gzip") for shape in SHAPES), (200, JSON, "deflate"), (200, JSON, "deflate, gzip")],
-)
+@pytest.mark.parametrize("encoding", list(_ENCODERS))
+@pytest.mark.parametrize(("status", "media_type"), SHAPES)
 async def test_a_compressed_refusal_is_answered_as_the_plain_one(
     status: int, media_type: str, encoding: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

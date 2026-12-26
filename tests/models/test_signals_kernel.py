@@ -88,3 +88,9 @@ class TestParity:
             assert engine == pytest.approx(expected, rel=1e-12, abs=1e-12), (name, seed, gamma)
             assert all(value == 0.0 for value, file in zip(engine, files, strict=True) if not file)
             assert all(0.0 <= value <= 1.0 for value in engine)
+
+    def test_the_oracle_refuses_what_the_engine_refuses(self) -> None:
+        with pytest.raises(ValueError, match="cycle"):
+            oracle_prior(2, [], [], [1, 0], [True, True], "in_degree", 0.0)
+        with pytest.raises(ValueError, match="unknown measure"):
+            oracle_prior(1, [], [], [NO_PARENT], [True], "hits", 0.0)

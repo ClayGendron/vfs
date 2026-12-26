@@ -164,6 +164,13 @@ async def test_a_start_writes_every_entry_once_and_marks_it(monkeypatch: pytest.
     await fs.close()
 
 
+async def test_the_first_calls_share_one_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    await asyncio.gather(*(fs._tools_ready() for _ in range(20)))
+    assert (spied.reads, spied.writes) == (1, 1)
+    await fs.close()
+
+
 async def test_the_start_is_no_part_of_the_call_that_makes_it() -> None:
     storage = InMemoryStorage()
     fs = AsyncVirtualFileSystem(storage=storage)

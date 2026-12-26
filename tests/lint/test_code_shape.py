@@ -46,6 +46,8 @@ _TIMEOUT_NO_ARG_LONG_FLAGS = frozenset({"--verbose", "--preserve-status", "--for
 _TIMEOUT_ARG_LONG_FLAGS = frozenset({"--signal", "--kill-after"})
 
 DOCUMENT_CITATION = re.compile(r"\b(spec|ADR|story) [0-9]{3}\b")
+# The answer type and the row every verb once shared, with the names that went with them.
+REMOVED_ANSWER_NAMES = r"(?<!\w)Result\(|\bObservation\b|\.observations\b|\bto_observation\b|\bOBSERVATION_"
 # vfs's own SHA-256 over the installed skill folder: sorted relative paths and bytes.
 SECURITY_SKILL_SHA256 = "ac796659de231c3ab76f6ee012836072bdc82928fb019199925c9062800e16c1"
 
@@ -397,6 +399,43 @@ def test_src_names_no_context_document() -> None:
     assert not hits, "\n".join(hits)
 
 
+def test_src_names_no_removed_answer_type() -> None:
+    """No module builds a ``Result``, names ``Observation`` or reads ``.observations``, in code or in a docstring.
+
+    Guards the one answer type, or the one row every verb shared, brought back beside the verbs' own types.
+    """
+    sources = {str(path.relative_to(SRC)): path.read_text() for path in sorted(SRC.rglob("*.py"))}
+    hits = _line_hits(sources, REMOVED_ANSWER_NAMES, "src/vfs", "names a removed answer type")
+    assert not hits, "\n".join(hits)
+
+
+def test_src_and_readme_hold_no_agents_namespace() -> None:
+    """No file under ``src/`` and no line of ``README.md`` holds ``/.agents`` or its retired constants.
+
+    Guards ``/.agents``, ``".agents"``, ``AGENTS_ROOT`` and ``AGENT_FAMILIES`` without banning attribute ``agents``.
+    """
+    pattern = r"/\.agents|[\"']\.agents[\"']|\b(?:AGENTS_ROOT|AGENT_FAMILIES)\b"
+    sources = {str(path.relative_to(SRC)): path.read_text() for path in sorted(SRC.rglob("*.py"))}
+    hits = _line_hits(sources, pattern, "src/vfs", "names retired /.agents namespace")
+    readme = {"README.md": (REPO / "README.md").read_text()}
+    hits += _line_hits(readme, pattern, ".", "names retired /.agents namespace")
+    assert not hits, "\n".join(hits)
+
+
+def test_the_removed_names_are_read_whole_and_no_other_name_is() -> None:
+    """Guards a pattern that passes over a removed name, or reads one inside a name that stays."""
+    removed = {
+        "found.py": "answer = Result(rows=rows)\nrow: Observation | None\nfor row in found.observations:\n",
+        "entry.py": "row = entry.to_observation()\nfields = OBSERVATION_QUERY_FIELDS\n",
+    }
+    hits = _line_hits(removed, REMOVED_ANSWER_NAMES, "src/vfs", "names a removed answer type")
+    assert [hit.partition(": ")[0] for hit in hits] == [f"src/vfs/found.py:{n}" for n in (1, 2, 3)] + [
+        f"src/vfs/entry.py:{n}" for n in (1, 2)
+    ]
+    kept = "cursor = CursorResult(raw)\nerror = ResultError(kind=kind)\nobservations = result.rows\nan observation\n"
+    assert _line_hits({"kept.py": kept}, REMOVED_ANSWER_NAMES, "src/vfs", "names a removed answer type") == []
+
+
 def test_src_types_every_answer_by_its_own_rows() -> None:
     """No module names ``Rows[Any]`` or casts to an answer's type, but the one that builds an answer from a row type.
 
@@ -444,6 +483,45 @@ def test_the_lint_workflow_covers_context() -> None:
         assert needle in text, f"lint.yml does not mention {needle!r}"
 
 
+def test_the_standards_agree_with_the_tree() -> None:
+    errors: list[str] = [
+        f"standards/{gone} still exists"
+        for gone in ("commits-and-prs.md", "contributing.md")
+        if (STANDARDS / gone).exists()
+    ]
+    errors += [
+        f"standards/{page} is missing" for page in ("how-we-code.md", "landing.md") if not (STANDARDS / page).exists()
+    ]
+    forbidden = {
+        "python-style.md": ("src_old", "there is no sync facade", "SyncVirtualFileSystem"),
+        "roadmap.md": ("SyncVirtualFileSystem", "SyncSession"),
+        "testing.md": ("--mssql", "fail_under = 99"),
+        "tooling.md": ("uvx", "uv pip"),
+        "constitution.md": ("context/decisions/", "open-questions.md"),
+        # the hop and its tests live at package level; a row naming the adapter's module replays nothing
+        "mutant-ledger.md": ("storage/backends/database/offload.py", "tests/storage/database/test_offload.py"),
+        # the bump script rewrites pyproject.toml alone and locks by itself; the lane has started
+        "release.md": ("src/vfs/__init__.py", "macos-13", "Before the first v2 release", "No release is planned"),
+    }
+    for page, needles in forbidden.items():
+        text = (STANDARDS / page).read_text() if (STANDARDS / page).exists() else ""
+        errors += [f"standards/{page} still says {needle!r}" for needle in needles if needle in text]
+    # a release audit's record waits on the fixes it reproduces; both standards say so, and the gate holds the words
+    required = {
+        "testing.md": ("fail_under = 100",),
+        "release.md": (
+            *("--pre", "--final", "--set", "workflow_dispatch", "--prerelease", "0.1.0a1", "0.1.0b1", "musl"),
+            *("never lands while", "Blocks the release"),
+        ),
+        "landing.md": ("that audit's record",),
+        "python-style.md": ("vfs.sync", "AsyncVirtualFileSystem"),
+    }
+    for page, needles in required.items():
+        text = (STANDARDS / page).read_text() if (STANDARDS / page).exists() else ""
+        errors += [f"standards/{page} does not say {needle!r}" for needle in needles if needle not in text]
+    assert not errors, "\n".join(errors)
+
+
 def test_the_readme_tells_the_truth_after_the_yank() -> None:
     """The README ships in the wheel and names no dead release; the install guide carries the pin and the musl note."""
     readme = (REPO / "README.md").read_text()
@@ -456,6 +534,17 @@ def test_the_readme_tells_the_truth_after_the_yank() -> None:
     assert "vfs-py>=0.1.0a1,<0.2" in guide, "the install guide gives no pin with a pre-release marker"
     assert "python:3.13-slim" in guide, "the install guide does not name a glibc image for the Alpine note"
     assert "how-to/install.md" in (REPO / "mkdocs.yml").read_text(), "the install guide is not in the docs nav"
+
+
+def test_the_readme_says_neither_face_can_be_mounted_and_points_at_no_spec() -> None:
+    """The Known limits bullet states the kernel refusal as built and links no specification."""
+    readme = (REPO / "README.md").read_text()
+    bullet = (
+        "- **Neither face is a storage and neither can be mounted.** `add_mount` and `storage=` take a storage"
+        " backend, and either face handed to them raises a `TypeError`; mount the storages a kernel holds instead.\n"
+    )
+    assert bullet in readme, "the README's Known limits bullet on mounting a face is not the built refusal"
+    assert "156-mount-admission" not in readme, "the README still links the mount admission specification"
 
 
 def test_the_review_rubric_names_the_two_checks() -> None:
@@ -712,6 +801,15 @@ def test_the_kernel_store_reads_the_system_clock_once_and_no_other_clock() -> No
     other = _line_hits(sources, r"\bmonotonic\b|\.time\(\)|perf_counter", "src/vfs/kernel_store", "reads a clock")
     assert (len(system), other) == (1, [])
     assert "def system_clock" in sources["store.py"]
+
+
+def test_the_kernel_store_holds_no_name_with_sweep() -> None:
+    """The kernel store's permanent act is the destroy pass: no file under it holds the word, in any case."""
+    files = sorted(SRC.glob("kernel_store/**/*.py"))
+    named = [str(path.relative_to(SRC)) for path in files if "sweep" in str(path.relative_to(SRC)).lower()]
+    sources = {str(path.relative_to(SRC / "kernel_store")): path.read_text() for path in files}
+    hits = _line_hits(sources, r"(?i)sweep", "src/vfs/kernel_store", "holds the word sweep")
+    assert (named, hits) == ([], [])
 
 
 def test_only_the_kernel_calls_in_session() -> None:

@@ -193,6 +193,9 @@ class TestSerializationPoint:
 class TestSeams:
     """Named no-op points; a test-installed handler stages a rival mid-window."""
 
+    async def test_a_seam_with_no_handler_is_a_no_op(self) -> None:
+        await seam("never-installed")
+
     async def test_an_installed_handler_fires_and_clears(self) -> None:
         fired: list[str] = []
 

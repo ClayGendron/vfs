@@ -13,6 +13,7 @@ from typing import Any, Literal, get_args, get_origin, get_type_hints
 
 import pytest
 
+import vfs.params as params_module
 import vfs.steps as steps_module
 from vfs import AsyncVirtualFileSystem, Authority, Principal
 from vfs.models import Edge, Entry
@@ -123,6 +124,11 @@ def test_the_rules_are_unchanged() -> None:
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
     assert {op: [repr(r) for r in rules] for op, rules in RULES.items()} == fixture["rules"]
     assert {op: [repr(r) for r in rules] for op, rules in VALUE_RULES.items()} == fixture["value_rules"]
+
+
+def test_params_py_writes_no_row() -> None:
+    source = FilePath(params_module.__file__).read_text(encoding="utf-8")
+    assert source.count("ParamSpec(") == 0
 
 
 def test_the_call_rows_close_each_verb() -> None:

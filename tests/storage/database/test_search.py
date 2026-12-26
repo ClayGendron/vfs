@@ -286,6 +286,17 @@ class TestRefusals:
         assert result.errors[0].kind == ErrorKind.invalid
         await storage.close()
 
+    async def test_a_defective_glob_classifies_invalid(self, tmp_path: Any) -> None:
+        storage = await _fresh(tmp_path)
+        result = await storage.search(query="tokens", globs=("a**b",))
+        assert result.success is False
+        assert result.errors[0].kind == ErrorKind.invalid
+        await storage.close()
+
+    def test_the_wall_budget_must_be_positive(self, tmp_path: Any) -> None:
+        with pytest.raises(ValueError, match="search_wall_seconds"):
+            DatabaseStorage(url=_url(tmp_path), search_wall_seconds=0)
+
 
 class TestRanking:
     async def test_entries_come_best_first_on_a_unit_scale(self, tmp_path: Any) -> None:

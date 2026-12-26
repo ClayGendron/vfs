@@ -1,6 +1,7 @@
 # The language-tier cases that also run on the vfs host; the Rust reference host runs every case.
 # A case is here because its script asks the host for something: a file, a directory or a glob.
-# Beside those stands one case of each remaining folder. A new case that touches a file is added here.
+# Beside those stands one case of each remaining folder. A new case that touches a file is added here by hand:
+# no test names one that is left out, so a review of a new case looks for it.
 arithmetic/addition-and-subtraction
 arrays/unset-unquoted-subscript-can-match-a-file
 brace-expansion/brace-expansion-in-double-brackets-is-literal

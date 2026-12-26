@@ -62,6 +62,7 @@ async def test_a_path_that_is_not_a_mount_point_raises_and_installs_nothing() ->
     for path in ("/data/sub", "/nope", "/.vfs", "/data/.vfs"):
         with pytest.raises(ValueError):
             await fs.install_extensions(path)
+            pytest.fail(f"no error for {path!r}")
         assert (root.installs, data.installs) == (0, 0), path
 
 

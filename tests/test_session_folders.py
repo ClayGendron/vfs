@@ -188,17 +188,8 @@ def refusal(kind: ErrorKind, path: str) -> Outcome:
     return Outcome(ops=("read",), errors=[classified(kind, Path(path))])
 
 
-# The hint reads the path and hands the kind on, so every path is asked with one kind and the other kind once.
-@pytest.mark.parametrize(
-    ("path", "kind"),
-    [
-        ("/tmp", ErrorKind.not_found),
-        ("/tmp/ann", ErrorKind.not_found),
-        ("/tmp/ann/s1/out.txt", ErrorKind.not_found),
-        ("/.vfs/trash/tmp/ann/s1/out.txt", ErrorKind.not_found),
-        ("/tmp", ErrorKind.permission_denied),
-    ],
-)
+@pytest.mark.parametrize("kind", [ErrorKind.not_found, ErrorKind.permission_denied])
+@pytest.mark.parametrize("path", ["/tmp", "/tmp/ann", "/tmp/ann/s1/out.txt", "/.vfs/trash/tmp/ann/s1/out.txt"])
 def test_a_refusal_beneath_tmp_names_the_callers_folder(kind: ErrorKind, path: str) -> None:
     plain = refusal(kind, path)
 

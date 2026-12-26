@@ -278,6 +278,19 @@ async def test_without_the_extra_add_mcp_raises_and_the_head_is_served(monkeypat
         await fs.close()
 
 
+async def test_a_hundred_servers_connect(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_in_process_clients(monkeypatch, lambda _t, _o: _minimal_server())
+    fs = AsyncVirtualFileSystem()
+    try:
+        for idx in range(100):
+            await fs.add_mcp(f"srv_{idx:03d}", f"https://s{idx}.example/mcp")
+        assert len(fs.mcp_servers()) == 100
+        assert fs.mcp_servers()[0] == "srv_000"
+        assert fs.mcp_servers()[-1] == "srv_099"
+    finally:
+        await fs.close()
+
+
 async def test_remove_withdraws_the_name_before_the_connection_ends(monkeypatch: pytest.MonkeyPatch) -> None:
     exit_entered = asyncio.Event()
     allow_exit = asyncio.Event()

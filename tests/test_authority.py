@@ -544,6 +544,12 @@ def test_invalid_principal_claims_return_one_classified_refusal(claims: Any) -> 
     assert (refused.path, refused.source, refused.data) == (None, None, None)
 
 
+def test_a_reserved_kind_never_yields_a_system_or_anonymous_actor() -> None:
+    for kind in ("system", "anonymous"):
+        for claims in (_claims(kind=kind), _claims(act={"sub": "worker", "kind": kind})):
+            assert authority_from_token(claims) == INVALID_IDENTITY
+
+
 def test_an_id_at_the_length_limit_is_admitted_in_each_position() -> None:
     at_limit = "x" * MAX_PRINCIPAL_ID_LENGTH
     as_subject = authority_from_token(_claims(sub=at_limit))
@@ -576,6 +582,12 @@ def test_only_the_signed_subject_receives_its_scopes(change: dict[str, Any], sco
     # The actor repeats the subject's id and asserts its own scope; it still holds none.
     assert built.actor == Principal("member-7") and built.actor.scopes == frozenset()
     assert built.actor != subject or not scopes
+
+
+def test_the_token_door_is_named_with_the_doors() -> None:
+    assert "authority_from_token" in _DOORS
+    with pytest.raises(TypeError, match="authority_from_token"):
+        Authority(subjects=frozenset({MEMBER}), actor=MEMBER, provenance="edge")
 
 
 def test_authority_from_token_adopts_default_actor_for_plain_user() -> None:

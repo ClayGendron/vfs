@@ -286,6 +286,9 @@ BAD_STDIO_OPTIONS: dict[str, tuple[dict[str, Any], type[Exception], str]] = {
     "bad-budgets": ({"authority": ALICE, "budgets": {}}, TypeError, "budgets"),
     "missing-authority": ({}, TypeError, "Authority"),
     "system-authority": ({"authority": SYSTEM}, ValueError, "system"),
+    "token-verifier-set": ({"authority": ALICE, "token_verifier": verifier}, ValueError, "token_verifier"),
+    "allow-anonymous-true": ({"authority": ALICE, "allow_anonymous": True}, ValueError, "allow_anonymous"),
+    "actor-for-client-set": ({"authority": ALICE, "actor_for_client": lambda c: c}, ValueError, "actor_for_client"),
     "non-service-actor": (
         {"authority": Authority.on_behalf_of({ALICE_USER}, actor=Principal("bob", kind="user"))},
         ValueError,
@@ -313,6 +316,7 @@ async def test_serve_rejects_invalid_stdio_options(
 BAD_HTTP_OPTIONS: dict[str, tuple[dict[str, Any], type[Exception], str]] = {
     "non-bool-allow-anonymous": ({"allow_anonymous": "yes"}, TypeError, "allow_anonymous"),
     "missing-verifier": ({"token_verifier": None}, TypeError, "TokenVerifier"),
+    "authority-set": ({"authority": ALICE}, ValueError, "authority"),
     "blank-host": ({"host": "   "}, ValueError, "host"),
     "non-str-host": ({"host": 8000}, TypeError, "host"),
     "negative-port": ({"port": -1}, ValueError, "port"),
@@ -1057,13 +1061,15 @@ async def test_cli_endpoint_rejects_verb_call(
     assert exc_info.value.code == -32602
 
 
+@pytest.mark.parametrize("method", ["list_resources", "list_resource_templates", "read_resource"])
 async def test_cli_endpoint_rejects_resource_methods(
     dual_endpoint_env: tuple[InMemoryStorage, AsyncVirtualFileSystem, Any, str],
+    method: str,
 ) -> None:
     _, _, app, tok = dual_endpoint_env
     async with app.lifespan(), _mcp_session(app, "/mcp", token=tok) as sess:
         with pytest.raises(MCPError) as exc_info:
-            await _call_resource_method(sess, "read_resource")
+            await _call_resource_method(sess, method)
     assert exc_info.value.code == -32601
 
 
@@ -1100,13 +1106,15 @@ async def test_verbs_endpoint_rejects_forbidden_tools(
     assert exc_info.value.code == -32602
 
 
+@pytest.mark.parametrize("method", ["list_resources", "list_resource_templates", "read_resource"])
 async def test_verbs_endpoint_rejects_resource_methods(
     dual_endpoint_env: tuple[InMemoryStorage, AsyncVirtualFileSystem, Any, str],
+    method: str,
 ) -> None:
     _, _, app, tok = dual_endpoint_env
     async with app.lifespan(), _mcp_session(app, "/mcp/verbs", token=tok) as sess:
         with pytest.raises(MCPError) as exc_info:
-            await _call_resource_method(sess, "read_resource")
+            await _call_resource_method(sess, method)
     assert exc_info.value.code == -32601
 
 
@@ -1173,6 +1181,14 @@ async def test_empty_tools_selection_empties_both_endpoints(
         init = await sess.initialize()
         assert init.capabilities.resources is None
         assert (await sess.list_tools()).tools == []
+
+
+async def test_subset_tools_selection_filters_verbs_endpoint(read_fs: AsyncVirtualFileSystem) -> None:
+    assert (await read_fs.grant("/", "alice", "read_write", authority=SYSTEM)).success
+    tok = sign(lawful_claims(sub="alice"))
+    app = await http_app(read_fs, HttpTransport(token_verifier=verifier(), tools=frozenset({"read", "stat"})))
+    async with app.lifespan(), _mcp_session(app, "/mcp/verbs", token=tok) as sess:
+        assert [tool.name for tool in (await sess.list_tools()).tools] == ["read", "stat"]
 
 
 # ---------------------------------------------------------------------------
@@ -1367,9 +1383,11 @@ async def test_stdio_serve_dispatches_cli(
     assert out.structured_content["stdout"] == "hello"
 
 
+@pytest.mark.parametrize("method", ["list_resources", "list_resource_templates", "read_resource"])
 async def test_stdio_serve_rejects_resource_methods(
     read_fs: AsyncVirtualFileSystem,
     monkeypatch: pytest.MonkeyPatch,
+    method: str,
 ) -> None:
     assert (await read_fs.write(path="/a.txt", content="hello", authority=SYSTEM)).success
     assert (await read_fs.grant("/", "alice", "read_write", authority=SYSTEM)).success
@@ -1386,7 +1404,7 @@ async def test_stdio_serve_rejects_resource_methods(
     async with ClientSession(cast("Any", s2c_recv), cast("Any", c2s_send)) as sess:
         await sess.initialize()
         with pytest.raises(MCPError) as exc_info:
-            await _call_resource_method(sess, "read_resource", uri="vfs:///a.txt")
+            await _call_resource_method(sess, method, uri="vfs:///a.txt")
     await c2s_send.aclose()
     await stdio_task
     assert exc_info.value.code == -32601
@@ -1461,6 +1479,10 @@ def test_admits_cli_returns_false_for_verbs_selection() -> None:
     assert serve_mod._admits_cli("verbs") is False
 
 
+def test_security_settings_disabled_for_non_loopback_host() -> None:
+    assert serve_mod._security_settings_for("0.0.0.0") is None
+
+
 def test_security_settings_enabled_for_loopback_host_case_insensitively() -> None:
     loopback_sec = serve_mod._security_settings_for("LOCALHOST")
     assert loopback_sec is not None and loopback_sec.enable_dns_rebinding_protection is True
@@ -1488,6 +1510,12 @@ def test_request_auth_refuses_a_request_the_middleware_did_not_mark() -> None:
     with pytest.raises(MCPError) as exc_info:
         serve_mod._request_auth_for(cast("Any", _ScopedCtx({})), stdio_auth=None)
     assert exc_info.value.code == -32603
+
+
+def test_request_auth_reads_the_requests_own_authority() -> None:
+    req_auth = RequestAuth(authority=ALICE)
+    ctx = _ScopedCtx({"vfs.mcp.request_auth": req_auth})
+    assert serve_mod._request_auth_for(cast("Any", ctx), stdio_auth=None) is req_auth
 
 
 async def test_http_auth_middleware_forwards_non_http_scope(read_fs: AsyncVirtualFileSystem) -> None:
@@ -1570,6 +1598,10 @@ async def test_mutation_tracker_drain_waits_for_pending_task() -> None:
     gate.set()
     await drain_task
     await mut_task
+
+
+def test_validate_tools_normalizes_collection_to_frozenset() -> None:
+    assert serve_mod._validate_tools(["read", "stat"], transport="http") == frozenset({"read", "stat"})
 
 
 def test_missing_mcp_extra_raises_import_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1827,6 +1859,20 @@ async def test_tool_schemas_omit_identity_fields(attest_env: _AttestEnv) -> None
     for tool in tools_list:
         props = tool["inputSchema"].get("properties", {})
         assert "members" not in props and "dev.vfs/members" not in props and "authority" not in props
+
+
+@pytest.mark.parametrize("method", ["resources/list", "resources/templates/list"])
+async def test_resource_methods_reject_even_with_attestation_meta(attest_env: _AttestEnv, method: str) -> None:
+    async with attest_env.app_strict.lifespan(), mcp_http_client(attest_env.app_strict) as hc:
+        sid = await _init_http_session(hc, "/mcp/verbs", headers={"Authorization": f"Bearer {attest_env.bridge_tok}"})
+        resp = await _post_rpc(
+            hc,
+            "/mcp/verbs",
+            method,
+            {"_meta": {ATTEST_MEMBERS_META_KEY: ["a", "b"]}},
+            headers={"Authorization": f"Bearer {attest_env.bridge_tok}", "Mcp-Session-Id": sid},
+        )
+    assert _extract_jsonrpc(resp)["error"]["code"] == -32601
 
 
 async def test_attestation_is_request_local_across_interleaved_calls(

@@ -75,6 +75,12 @@ class TestResultError:
         assert restored.data == {"expected": 3, "actual": 5}
         assert restored == err
 
+    def test_mount_rebase_round_trip(self) -> None:
+        err = ResultError(kind=ErrorKind.not_found, message="gone", path=Path("/docs/a.md"))
+        rebased = err.with_mount("/data")
+        assert rebased.path == "/data/docs/a.md"
+        assert rebased.without_mount("/data") == err
+
     def test_mount_rebase_always_stamps_provenance(self) -> None:
         # with_mount is never the identity: the first hop stamps source and
         # every later hop re-roots it; without_mount inverts the round-trip.
@@ -150,6 +156,19 @@ class TestRowAccess:
 
 
 class TestSetAlgebra:
+    def test_intersection_keeps_common_paths(self) -> None:
+        a = Rows[EntryRow](ops=("glob",), rows=[entry("/a.md"), entry("/b.md")])
+        b = Rows[EntryRow](ops=("glob",), rows=[entry("/b.md"), entry("/c.md")])
+        assert (a & b).paths == ("/b.md",)
+
+    def test_union_left_wins_and_fills_nulls(self) -> None:
+        # Both sides are one verb's rows: a join of two row types is refused.
+        a = Ranking(ops=("search",), rows=[search_hit("/a.md", 0.9)])
+        b = Ranking(ops=("search",), rows=[search_hit("/a.md", 0.1, size_bytes=42)])
+        merged = (a | b).one()
+        assert merged.score == 0.9  # left wins
+        assert merged.size_bytes == 42  # right fills the null
+
     def test_cross_op_union_keeps_both_ops(self) -> None:
         # Ordered union, no in-band sentinel: both producing ops survive,
         # and .op reads None so renderers fall back to the generic shape.
@@ -173,6 +192,12 @@ class TestSetAlgebra:
         combined = a | b
         assert not combined.success
         assert combined.errors == [err]
+
+    def test_union_with_empty_preserves_duplicate_paths(self) -> None:
+        dup = Rows[GrepHit](ops=("grep",), rows=[grep_hit("/a.md", count=9), grep_hit("/a.md", count=1)])
+        empty = Rows[GrepHit](ops=("grep",))
+        assert (dup | empty).rows == dup.rows
+        assert (empty | dup).rows == dup.rows
 
     def test_diamond_chains_do_not_duplicate_errors(self) -> None:
         err = ResultError(kind=ErrorKind.unavailable, message="mount down")
@@ -231,6 +256,10 @@ class TestMountRebasing:
         assert rebased.paths == ("/data/a.md", "/data")
         assert rebased.errors[0].path == "/data/b.md"
 
+    def test_without_mount_inverts_with_mount(self) -> None:
+        result = Rows[EntryRow](ops=("ls",), rows=[entry("/a.md")])
+        assert result.with_mount("/data").without_mount("/data") == result
+
     def test_empty_mount_is_identity_and_root_is_a_real_hop(self) -> None:
         # "" is the identity; "/" is a real hop for provenance even though
         # row paths are unchanged — an errorless result stays equal.
@@ -272,6 +301,20 @@ class TestRebaseOverflow:
         assert err.source == LONG_MOUNT
         assert str(MAX_PATH_LENGTH) in err.message
         assert err.data == {"vfs.overflow": {"local_path": DEEP_LOCAL}}
+
+    def test_row_at_exactly_the_limit_survives(self) -> None:
+        mount = "/" + "m" * 19  # 20 + 1004 == 1024
+        rebased = Rows[EntryRow](rows=[entry(DEEP_LOCAL)]).with_mount(mount)
+        assert rebased.success is True
+        assert rebased.errors == []
+        assert len(rebased.paths[0]) == MAX_PATH_LENGTH
+
+    def test_overflow_rebase_is_pure(self) -> None:
+        result = Rows[EntryRow](rows=[entry(DEEP_LOCAL)])
+        result.with_mount(LONG_MOUNT)
+        assert result.paths == (DEEP_LOCAL,)
+        assert result.success is True
+        assert result.errors == []
 
     def test_error_path_overflow_drops_to_none_and_keeps_location_in_data(self) -> None:
         err = ResultError(
@@ -383,6 +426,12 @@ class TestWireContract:
         assert Ranking.from_payload(ranked.to_payload()) == ranked
         changed = Rows[Change](ops=("write",), rows=[Change(path=Path("/src/db.py"), status="updated")])
         assert Rows[Change].from_payload(changed.to_payload()) == changed
+
+    def test_payload_round_trip_without_exclude_none(self) -> None:
+        result = rich_result()
+        assert Rows[GrepHit].from_payload(result.to_payload(exclude_none=False)) == result
+        ranked = ranked_result()
+        assert Ranking.from_payload(ranked.to_payload(exclude_none=False)) == ranked
 
     def test_payload_is_json_safe(self) -> None:
         payload = rich_result().to_payload()
@@ -612,6 +661,23 @@ async def test_stale_vid_is_the_refusal_a_storage_gives() -> None:
     assert now.version is not None and now.vid is not None
     assert refused.errors == [stale_vid(Path("/a.txt"), now.version, now.vid)]
     await storage.close()
+
+
+def test_reexported_error_objects_keep_their_identity() -> None:
+    """Every old import path of the error vocabulary names the very object the extracted module defines."""
+    moved = ("ErrorKind", "Severity", "RetryClass", "KindContract", "KIND_CONTRACTS", "kind_family")
+    for name in moved:
+        defined = getattr(vfs.result_errors, name)
+        assert getattr(vfs.results.kinds, name) is defined, name
+        assert getattr(vfs.results.envelope, name) is defined, name
+        assert getattr(vfs.results, name) is defined, name
+    for name in ("TRASHED_KEY", "DELETED_AT_KEY", "TRASH_ROOT_KEY", "TRASH_PATH_KEY"):
+        assert getattr(vfs.results.kinds, name) is getattr(vfs.result_errors, name), name
+    for name in ("ResultError", "classified"):
+        assert getattr(vfs.results.envelope, name) is getattr(vfs.result_errors, name), name
+        assert getattr(vfs.results, name) is getattr(vfs.result_errors, name), name
+    for name in ("ErrorKind", "ResultError", "RetryClass", "Severity"):
+        assert getattr(vfs, name) is getattr(vfs.result_errors, name), name
 
 
 def test_an_item_answer_with_a_bad_envelope_field_still_salvages_its_rows_with_a_warning() -> None:

@@ -340,6 +340,10 @@ class TestManifestHead:
             head = ManifestHead(name=skill.name, description=skill.description)
             assert manifest_head(skill.render_manifest()) == head
 
+    def test_manifest_head_answers_none_for_each_malformed_text(self) -> None:
+        for text, _field, _code in _MALFORMED:
+            assert manifest_head(text) is None, text[:80]
+
     def test_manifest_head_reads_crlf_a_quoted_name_and_the_last_of_a_repeated_key(self) -> None:
         lf = _manifest("name: a\ndescription: one line", "body\n")
         assert manifest_head(lf.replace("\n", "\r\n")) == manifest_head(lf) == ManifestHead("a", "one line")

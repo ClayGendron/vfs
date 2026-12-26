@@ -513,18 +513,18 @@ class TestWhichWritesCountWords:
         assert await _searched(storage, "zebracorn") == [name]
         assert [len(ids) for ids in searched_bodies] == ([1] if worded else [1, 1])
 
-    @on_one_engine
     @pytest.mark.parametrize(
         ("files", "worded"),
         [
             ({f"/n{n}.md": "plain words\n" for n in range(100)}, True),
             ({f"/n{n}.md": "plain words\n" for n in range(101)}, False),
+            ({"/big.txt": "é " * 87_381, "/small.md": "plain words\n"}, True),
             ({"/big.txt": "é " * 87_381 + "\n", "/small.md": "plain words\n"}, True),
             ({"/big.txt": "é " * 87_381 + "\nx", "/small.md": "plain words\n"}, False),
             ({f"/n{n}.txt": "plain word\n" * 11_915 + "\n" * 7 for n in range(8)}, True),
             ({**{f"/n{n}.txt": "plain word\n" * 11_915 + "\n" * 7 for n in range(8)}, "/small.md": "abc"}, False),
         ],
-        ids=["100", "101", "at-256k", "over-256k", "at-1m", "over-1m"],
+        ids=["100", "101", "under-256k", "at-256k", "over-256k", "at-1m", "over-1m"],
     )
     async def test_a_call_past_a_limit_counts_no_words_for_any_file(
         self, storage: DatabaseStorage, files: dict[str, str], worded: bool

@@ -129,6 +129,10 @@ class TestDialectPolicy:
         assert profile == replace(GENERIC, name="duckdb")
         assert profile.arbitration == "catch_retry"
 
+    @pytest.mark.parametrize("name", ["mysql", "mariadb", "mssql", "oracle"])
+    def test_a_dropped_engine_is_served_by_the_floor_under_its_own_name(self, name: str) -> None:
+        assert profile_for(name) == replace(GENERIC, name=name)
+
     def test_the_floor_keeps_the_sqlstate_arm_and_reads_no_driver_number(self) -> None:
         """Guards the floor's SQLSTATE arm: ``args[0]`` classifies, and a bare class 23 is no unique violation."""
         assert is_retryable(GENERIC, Exception("40001", "deadlock victim")) is True
@@ -156,6 +160,10 @@ class TestDialectPolicy:
 
     def test_unique_violation_is_never_retryable(self) -> None:
         assert is_retryable(POSTGRESQL, _PgError("23505")) is False
+
+    def test_pyodbc_style_sqlstate_in_args_classifies(self) -> None:
+        exc = Exception("40001", "deadlock victim")
+        assert is_retryable(GENERIC, exc) is True
 
     def test_an_exception_with_no_sqlstate_is_not_retryable(self) -> None:
         assert is_retryable(GENERIC, Exception()) is False
