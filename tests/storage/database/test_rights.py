@@ -3270,6 +3270,11 @@ async def test_a_deleted_share_stops_being_a_road_and_a_sealed_tmp_stays_out_of_
     storage._host.keeps_folders = True
     try:
         caller, _ = await _seed_shared_mount(storage, user_dirs=45, shares=40)
+        # Everyone may read /tmp by its posture, so the seal alone keeps it out.
+        assert (await storage.set_posture(path=Path("/tmp"), posture="read", authority=SYSTEM)).success is True
+        # The caller's own directory, and each share's: 40 of the 45, u0001's told apart as it goes.
+        roads = {"/users/alice", "/users/u0000", *(f"/users/u{i:04d}" for i in range(2, 40))}
+        documents = {"/users/alice/home.txt", *(f"{road}/doc.txt" for road in roads if road != "/users/alice")}
         # Add a second share under u0001 and an entry under /tmp to exercise keeps_folders sealing.
         assert (
             await storage.write(
@@ -3291,34 +3296,43 @@ async def test_a_deleted_share_stops_being_a_road_and_a_sealed_tmp_stays_out_of_
         assert (await storage.delete(path=Path("/users/u0001/doc.txt"), authority=SYSTEM)).success is True
         # /users/u0001 still has second.txt alive, so ls /users, ls /users/u0001, and glob /users/* still show it.
         ls_u = await storage.ls(path=Path("/users"), authority=caller)
-        assert "/users/u0001" in {str(r.path) for r in ls_u.rows}
+        assert {str(r.path) for r in ls_u.rows} == {*roads, "/users/u0001"}
         ls_sub = await storage.ls(path=Path("/users/u0001"), authority=caller)
         assert [str(r.path) for r in ls_sub.rows] == ["/users/u0001/second.txt"]
         glob_u = await storage.glob(patterns=("/users/*",), authority=caller)
-        assert "/users/u0001" in {str(r.path) for r in glob_u.rows}
+        assert {str(r.path) for r in glob_u.rows} == {*roads, "/users/u0001"}
 
         # Deleting the second share too removes /users/u0001 as a road.
         assert (await storage.delete(path=Path("/users/u0001/second.txt"), authority=SYSTEM)).success is True
         ls_gone = await storage.ls(path=Path("/users"), authority=caller)
-        assert "/users/u0001" not in {str(r.path) for r in ls_gone.rows}
+        assert {str(r.path) for r in ls_gone.rows} == roads
         glob_gone = await storage.glob(patterns=("/users/*",), authority=caller)
-        assert "/users/u0001" not in {str(r.path) for r in glob_gone.rows}
+        assert {str(r.path) for r in glob_gone.rows} == roads
 
-        # The sealed /tmp is in no listing, and every glob shape over the shares still answers.
-        assert (await storage.ls(path=Path("/"), authority=caller)).success is True
-        assert "/tmp" not in {str(r.path) for r in (await storage.ls(path=Path("/"), authority=caller)).rows}
-        assert (await storage.glob(patterns=("/tmp/*",), authority=caller)).rows == ()
-        assert (await storage.glob(patterns=("/users/*",), kind="file", authority=caller)).success is True
-        assert (await storage.glob(patterns=("/users/*",), case_mode="insensitive", authority=caller)).success is True
-        assert (await storage.glob(patterns=("/users/**/*.txt",), authority=caller)).success is True
-        assert (await storage.glob(patterns=("/users/u0000/*",), authority=caller)).success is True
-        assert (await storage.glob(patterns=("/users/u0000/doc.txt",), authority=caller)).success is True
-        assert (await storage.glob(patterns=("/users/*", "/users/u0000/*"), authority=caller)).success is True
-        assert (await storage.glob(patterns=("/.vfs/trash/*",), authority=caller)).success is True
+        # The sealed /tmp is in no listing, and every glob shape over the shares names those shares alone.
+        root = await storage.ls(path=Path("/"), authority=caller)
+        assert (root.success, [str(r.path) for r in root.rows]) == (True, ["/users"])
+        shapes: list[tuple[tuple[str, ...], dict[str, Any], set[str]]] = [
+            (("/tmp/*",), {}, set()),
+            (("/tmp/**",), {}, set()),
+            (("/users/*",), {"kind": "file"}, set()),
+            (("/users/*",), {"case_mode": "insensitive"}, roads),
+            (("/users/**/*.txt",), {}, documents),
+            (("/users/u0000/*",), {}, {"/users/u0000/doc.txt"}),
+            (("/users/u0000/doc.txt",), {}, {"/users/u0000/doc.txt"}),
+            (("/users/*", "/users/u0000/*"), {}, {*roads, "/users/u0000/doc.txt"}),
+            (("/.vfs/trash/users/u0001/*",), {}, {f"/.vfs/trash/users/u0001/{n}.txt" for n in ("doc", "second")}),
+        ]
+        for patterns, options, expected in shapes:
+            found = await storage.glob(patterns=patterns, authority=caller, **options)
+            assert found.success is True, (patterns, options)
+            assert sorted(str(r.path) for r in found.rows) == sorted(expected), (patterns, options)
         # A call through a session lists its own folder and the shares alike.
         with_folder = caller.in_session("/tmp/alice/sess1")
-        assert (await storage.ls(path=Path("/tmp/alice/sess1"), authority=with_folder)).success is True
-        assert (await storage.ls(path=Path("/users"), authority=with_folder)).success is True
+        folder = await storage.ls(path=Path("/tmp/alice/sess1"), authority=with_folder)
+        assert [str(r.path) for r in folder.rows] == ["/tmp/alice/sess1/f.txt"]
+        shared = await storage.ls(path=Path("/users"), authority=with_folder)
+        assert {str(r.path) for r in shared.rows} == roads
     finally:
         await storage.close()
 
@@ -3329,14 +3343,32 @@ async def test_a_budget_too_tight_for_the_folded_statements_resolves_by_the_sepa
     try:
         assert (await storage.first_touch()).success is True
         host = storage._host
-        for number in range(3):
-            assert (await storage.add_member(group=f"group:b{number}", member="bob", authority=SYSTEM)).success is True
+        held: list[tuple[str, GrantLevel]] = [("group:b0", "list"), ("group:b1", "read"), ("group:b2", "read_write")]
+        held.append(("bob", "read"))
+        for principal, level in held:
+            if principal != "bob":
+                assert (await storage.add_member(group=principal, member="bob", authority=SYSTEM)).success is True
+            at = Path(f"/{principal.removeprefix('group:')}")
+            assert (await storage.grant(path=at, principal=principal, level=level, authority=SYSTEM)).success is True
         bob = Authority.of(Principal("bob"))
+        roots = {
+            "list": {"/b0", "/b1", "/b2", "/bob"},
+            "read": {"/b1", "/b2", "/bob"},
+            "add": {"/b2"},
+            "contribute": {"/b2"},
+            "read_write": {"/b2"},
+        }
+        statements = recorded(storage)
         # The cold resolution, then the warm one, each under a budget its folded statement does not fit.
         for budget in (5, 3):
+            statements.clear()
             async with host.session_factory() as session:
                 found = await resolve_authority(session, host.tables, host.profile, budget, bob, storage._rights)
             assert isinstance(found, Resolution)
+            # The grants are read by themselves, the folded statement never sent, and no right is lost by it.
+            assert any("FROM vfs_grants" in sql for sql in statements) is (budget == 5)
+            assert not any("vfs_grants" in sql and "vfs_relabels" in sql for sql in statements)
+            assert {level: set(found.at(level).roots) for level in _GRANTABLE} == roots
     finally:
         await storage.close()
 

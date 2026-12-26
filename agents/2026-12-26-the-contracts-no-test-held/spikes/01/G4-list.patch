@@ -1,0 +1,13 @@
+diff --git a/src/vfs/mcp/serve.py b/src/vfs/mcp/serve.py
+index 48b1e3235..70de32842 100644
+--- a/src/vfs/mcp/serve.py
++++ b/src/vfs/mcp/serve.py
+@@ -799,7 +799,7 @@ def _build_server(
+     ) -> mcp_types.ListToolsResult:
+         resolve_authority(ctx)
+         if surface == "cli":
+-            listed = [cli_tool_definition(revision=revision_of(ctx.protocol_version))] if _admits_cli(selection) else []
++            listed = [cli_tool_definition(revision=revision_of(ctx.protocol_version))] if selection == "verbs" or _admits_cli(selection) else []
+         else:
+             admitted = _admitted_verbs(fs, selection)
+             listed = (

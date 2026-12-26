@@ -1,0 +1,13 @@
+diff --git a/src/vfs/sync_session.py b/src/vfs/sync_session.py
+index 4ecb3a9d6..554b9384c 100644
+--- a/src/vfs/sync_session.py
++++ b/src/vfs/sync_session.py
+@@ -259,7 +259,7 @@ class Session:
+         columns: AbstractSet[str] | Sequence[str] | None = None,
+     ) -> Rows[EntryRow]:
+         return self._result(
+-            "ls", Rows[EntryRow], self._session.ls, path, paths, after=after, limit=limit, columns=columns
++            "ls", Rows[EntryRow], self._session.ls, path, paths, limit=limit, columns=columns
+         )
+ 
+     def tree(

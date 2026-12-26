@@ -37,6 +37,7 @@ from vfs.ops import ALL_OPS, FRONT_METHODS, MANAGEMENT_METHODS, Op
 from vfs.paths import Path
 from vfs.results import ANSWERS, ErrorKind, Ranking, Rows
 from vfs.session import AsyncSession
+from vfs.session_guard import SessionGuard
 from vfs.session_records import AsyncSessionAudience
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
@@ -966,6 +967,65 @@ def test_the_sync_faces_forward_a_request_key() -> None:
                 keys = [kwargs.get("request_key") for _op, kwargs in storage.calls]
                 assert keys == [key, key], (face, key)
                 assert all("request_key" in kwargs for _op, kwargs in storage.calls) is (key is not None)
+
+
+def _spy_on_router(monkeypatch: pytest.MonkeyPatch, name: str, answer: object) -> list[dict[str, object]]:
+    """Stand in for *name* on the router and a session's guard: keep each call by argument name, return *answer*."""
+    signature = inspect.signature(getattr(AsyncVirtualFileSystem, name))
+    calls: list[dict[str, object]] = []
+
+    async def kept(*args: object, **kwargs: object) -> object:
+        calls.append(signature.bind(*args, **kwargs).arguments)
+        return answer
+
+    monkeypatch.setattr(AsyncVirtualFileSystem, name, kept)
+    if hasattr(SessionGuard, name):
+        monkeypatch.setattr(SessionGuard, name, kept)
+    return calls
+
+
+def _dropped(face: object, op: str, calls: list[dict[str, object]], answer: object, **fixed: object) -> list[str]:
+    """What one call of *face*'s *op* lost: a parameter's own value, one of *fixed*, or the answer on its way back."""
+    given = {name: object() for name in inspect.signature(getattr(face, op)).parameters}
+    returned = getattr(face, op)(**given)
+    [handed] = calls
+    given |= fixed
+    lost = [f"{op}({name})" for name, value in given.items() if handed.get(name) is not value]
+    if isinstance(answer, AsyncSession):
+        answered = isinstance(returned, Session) and returned.id == answer.id
+    else:
+        answered = returned is answer
+    return lost if answered else [*lost, f"{op} -> its answer"]
+
+
+def test_the_facade_hands_the_router_every_argument_of_every_method(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Guards a keyword a facade method accepts and drops, renames or swaps, which reads as the default given."""
+    lost: list[str] = []
+    with VirtualFileSystem(storage=RecorderStorage()) as fs:
+        handle = fs.session("c", authority=ALICE)._session
+        with monkeypatch.context() as patch:
+            for op in sorted((ALL_OPS | FRONT_METHODS | MANAGEMENT_METHODS) - {"close"}):
+                answer = handle if op == "session" else object()
+                lost += _dropped(fs, op, _spy_on_router(patch, op, answer), answer)
+    assert lost == []
+
+
+def test_a_sync_session_hands_the_router_every_argument_and_its_own_authority(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Guards a keyword dropped by the sync handle or by the async one it calls, and a call sent as somebody else.
+
+    Each verb is read where the async handle hands it on: at the guard that holds a change to what the
+    session was shown, or at the router. No verb of a handle takes an authority, so the handle's must be sent.
+    """
+    inner = {"cli": "_session_cli", "exec": "_session_exec"}
+    lost: list[str] = []
+    with VirtualFileSystem(storage=RecorderStorage()) as fs:
+        session = fs.session("c", authority=ALICE)
+        with monkeypatch.context() as patch:
+            for op in sorted(ALL_OPS | FRONT_METHODS):
+                answer = object()
+                calls = _spy_on_router(patch, inner.get(op, op), answer)
+                lost += _dropped(session, op, calls, answer, authority=session.authority)
+    assert lost == []
 
 
 def test_the_sync_face_and_a_session_search_the_paths_handed_on() -> None:

@@ -1,0 +1,287 @@
+01-judgements	merge	high	conditional	one loop asserts both halves	1	15.75	0	0	0	0
+01-grants-self	thin	high	verified		1	9.89	0	0	0	0
+01-profile-constants	merge	high	conditional	one new test holds the 18 values as a table	18	0.03	0	0	0	0
+01-pool-spellings	thin	high	verified		15	0.02	0	0	0	0
+01-autocommit	thin	high	verified		8	0.01	0	0	0	0
+01-bulk-mode	thin	high	verified		6	0.01	0	0	0	0
+01-corrupt-posting	thin	high	verified		6	1.21	0	0	0	0
+01-unknown-dialect	merge	high	verified		4	0.01	0	0	0	0
+01-refused-build	thin	high	verified		3	0.0	0	0	0	0
+01-creator-isolation	thin	high	verified		4	0.0	0	0	0	0
+01-wall-passed	merge	high	conditional	four assertions move	2	0.1	0	0	0	0
+01-old-format	merge	high	conditional	'no CREATE is sent' moves	2	0.17	0	0	0	0
+01-retries-spent	merge	high	conditional	only :1176 goes; :1194 alone fails when first touch lets a spent retry escape, the fault it came with	1	0.01	0	0	0	0
+01-synchronous	thin	medium	verified		2	0.17	0	0	0	0
+01-input-refusal	thin	high	verified		2	0.56	0	0	0	0
+01-expire-on-commit	remove	high	verified		1	0.0	0	0	0	0
+01-host-is-core	remove	medium	verified		1	0.0	0	0	0	0
+01-engine-setter	remove	low	verified		1	0.0	0	0	0	0
+01-seams-fire	remove	high	verified		1	0.11	0	0	0	0
+01-topology-pin	remove	high	verified		1	0.08	0	0	0	0
+01-format-version	remove	medium	verified		1	0.0	0	0	0	0
+01-imports-downward	remove	medium	verified		1	0.0	0	0	0	0
+01-bump-guard	merge	medium	verified		1	0.05	0	0	0	0
+01-unlike-keys	merge	high	verified		1	0.04	0	0	0	0
+01-sqlstate	merge	high	verified		1	0.0	0	0	0	0
+01-candidate-budget	merge	high	conditional	the 'narrow the pattern' wording moves	1	0.07	0	0	0	0
+01-never-indexed	merge	high	conditional	the 'no epoch' assertion moves	1	0.07	0	0	0	0
+01-word-regexp	merge	high	verified		1	0.08	0	0	0	0
+01-mismatch-surfaces	merge	medium	conditional	`stat` joins the list of the test that stays	1	0.08	0	0	0	0
+01-posting-cap	merge	high	verified		1	0.2	0	0	0	0
+01-indexable-stamp	merge	high	verified		1	0.19	0	0	0	0
+01-two-terms	merge	high	conditional	'/src/app/main.py is admitted' moves	1	0.05	0	0	0	0
+01-declared-budgets	merge	medium	conditional	an upper bound on each budget joins test_indexing.py:2052	1	0.0	0	0	0	0
+01-destination-1000	thin	high	verified		1	2.48	0	0	0	0
+01-fan-2000	thin	medium	verified		1	0.69	0	0	0	0
+01-generation-once	merge	high	verified		1	0.21	0	0	0	0
+01-nothing-pending	merge	high	conditional	the 'no scan' spy moves	2	0.42	0	0	0	0
+01-pending-scans	merge	high	verified		1	0.22	0	0	0	0
+01-allow-scan	merge	high	verified		1	0.18	0	0	0	0
+01-globs-admit	merge	high	verified		2	0.43	0	0	0	0
+01-lost-publish	merge	high	conditional	two counts and the lease assertion move	2	0.3	0	0	0	0
+01-glob-plan	thin	high	verified		2	0.09	0	0	0	0
+01-one-session	merge	medium	verified		1	0.02	0	0	0	0
+01-signature-none	merge	high	conditional	one more line for a word no file holds	1	0.13	0	0	0	0
+01-under-256k	thin	high	verified		1	0.15	0	0	0	0
+01-redrive-mode	merge	high	refuted	the test cited reaches another branch; `writes.py:1112` loses its cover and the fault it came with goes unseen	1	0.0	0	0	0	0
+01-split-batch	merge	medium	conditional	'no canary was sent' and 'every vector is stored' move	1	0.27	0	0	0	0
+01-vector-page	thin	medium	verified		2	0.0	0	0	0	0
+01-copy-mirror	merge	high	verified		1	0.09	0	0	0	0
+01-not-markdown	merge	high	conditional	the stamp assertion moves	1	0.2	0	0	0	0
+01-exclusions-shrink	remove	high	verified		1	0.09	0	0	0	0
+01-and-composes	remove	high	verified		1	0.0	0	0	0	0
+01-probe-spelling	remove	medium	verified		1	0.0	0	0	0	0
+01-grants-oracle-sqlite	thin	unsure	verified	of seven faults of the scope, the owner and the page, five were caught by other SQLite tests and two by no test at all; the Postgres ids stay	4	28.75	0	0	0	0
+01p-fresh	remove	high	verified	stays on SQLite	0	0	32	9.07	0	0
+01p-isolation	thin	high	verified		0	0	9	2.74	0	0
+01p-redrives	merge	high	open	no fault was put in on a server	0	0	3	1.26	0	0
+01p-ranged	thin	high	verified	stays on SQLite	0	0	9	3.84	0	0
+01p-gram	remove	high	open	no fault was put in on a server	0	0	2	0.8	0	0
+01p-synchronous	thin	high	verified		0	0	3	0.59	0	0
+01p-trait	remove	high	open	no fault was put in on a server	0	0	1	0.04	0	0
+01p-schema-made	merge	high	verified		0	0	1	0.2	0	0
+01p-signature-none	merge	high	open	no fault was put in on a server	0	0	1	0.2	0	0
+01p-commit-model	thin	medium	open	no fault was put in on a server	0	0	12	3.1	0	0
+01p-loosened	thin	medium	conditional	one shape for each seam and writer	0	0	8	2.77	0	0
+01p-member	thin	medium	verified		0	0	4	3.98	0	0
+01p-refused-roles	merge	medium	conditional	the exact data of the three moves	0	0	3	0.45	0	0
+01p-stamp-seed	remove	medium	verified	stays on SQLite	0	0	1	0.22	0	0
+01p-absent-fields	remove	medium	open	no fault was put in on a server	0	0	1	0.33	0	0
+02-traverse-seeds	thin	high	conditional	seeds 13, 28 and 39 stay beside the fifteen: three faults of the walk were caught by no seed of the fifteen	170	18.61	0	0	0	0
+02-delete-2k	thin	medium	verified		1	0.38	0	0	0	0
+02-vector-10	thin	medium	verified		1	0.56	0	0	0	0
+02-postings-home	merge	high	verified		3	0.26	0	0	0	0
+02-selection-reads	merge	medium	verified		2	12.31	0	0	0	0
+02-transfer-sqlite	thin	medium	verified		2	0.37	0	0	0	0
+02-render-chunked	merge	high	conditional	'chunked and not indexable' moves	1	0.32	0	0	0	0
+02-session-grep	merge	medium	conditional	one grep before any pass	1	0.14	0	0	0	0
+02-landing	remove	high	verified		1	0.08	0	0	0	0
+02-defective-glob	remove	high	verified		1	0.04	0	0	0	0
+02-wall-positive	remove	high	verified		1	0.0	0	0	0	0
+02-v35	remove	high	verified		1	0.04	0	0	0	0
+02-seam-unset	remove	high	verified		1	0.0	0	0	0	0
+02-seam-clear	merge	high	conditional	a second `clear`	1	0.0	0	0	0	0
+02-pin-borrow	merge	high	conditional	one line moves	1	0.0	0	0	0	0
+02-trash-write	remove	high	verified		1	0.03	0	0	0	0
+02-sibling-bump	remove	high	verified		1	0.06	0	0	0	0
+02-revive	remove	high	verified		1	0.0	0	0	0	0
+02-trash-days	remove	high	verified		1	0.0	0	0	0	0
+02-meta-chain	remove	high	verified		1	0.0	0	0	0	0
+02-grant-cache	merge	high	conditional	the read refused before the grant	1	0.1	0	0	0	0
+02-weight	merge	high	verified		1	0.0	0	0	0	0
+02-walk-deadline	merge	medium	verified		1	0.1	0	0	0	0
+02-uncapped	merge	medium	conditional	two lines move	1	0.02	0	0	0	0
+02-unrendered	thin	high	verified		1	6.25	0	0	0	0
+02-name-glob-20000	thin	medium	verified		1	4.99	0	0	0	0
+02-anonymous-24	thin	unsure	open	the seconds are one shared fixture's, so nothing is saved, and the nine cases are not named	6	11.16	0	0	0	0
+02p-changes	remove	medium	open	no fault was put in on a server	0	0	4	0.56	0	0
+02p-replays	thin	medium	open	no fault was put in on a server	0	0	3	0.57	3	0.7
+02p-holds-none	remove	medium	open	no fault was put in on a server	0	0	1	0.22	1	0.19
+02p-metadata-row	remove	medium	open	no fault was put in on a server	0	0	1	0.25	0	0
+03-memory	thin	high	verified		885	192.13	0	0	0	0
+03-plan-store	thin	medium	conditional	the system actor joins test_statistics.py:993	5	44.11	0	0	0	0
+03-edit-equals	thin	medium	verified		30	4.89	15	6.09	15	6.94
+03-cancel-hosts	thin	medium	conditional	filled below	9	1.25	0	0	0	0
+03-destroy-rungs	thin	low	verified		6	0.97	3	0.88	3	1.0
+03-vid-left	merge	high	conditional	one assertion moves	18	1.81	9	1.89	9	2.49
+03-storage-six	merge	high	conditional	`rows == ()` moves	12	0.81	6	1.2	6	1.4
+03-damaged-copy	merge	high	conditional	the error's kind moves	2	0.22	1	0.25	1	0.29
+03-heals	merge	medium	conditional	the read-back moves	2	0.23	1	0.25	1	0.33
+03-cancelled-read	merge	medium	verified		3	0.45	0	0	0	0
+03-lookup	merge	medium	verified		4	0.43	2	0.42	2	0.57
+03-anonymous-private	merge	high	verified		2	0.27	1	0.25	1	0.29
+03-walk-three	merge	medium	conditional	the count of five moves	1	0.11	1	0.2	0	0
+03-search-no-grant	remove	high	verified		2	0.15	1	0.23	1	0.27
+03-not-keyed	remove	high	verified		2	0.01	1	0.03	1	0.05
+03-same-bases	remove	medium	verified		1	0.0	0	0	0	0
+03-python-shapes	remove	high	verified		3	0.0	0	0	0	0
+03-anonymous-verbs	fold	high	conditional	one test loops over every case	34	0.41	17	0.79	17	0.86
+03-bad-page	fold	high	conditional	one test loops over every case	16	0.16	8	0.37	8	0.35
+03-old-names	remove	unsure	refuted	the first is the only killer of ledger row N3	2	0.0	0	0	0	0
+04-trash-address	fold	medium	conditional	one test loops over every case	30	0.06	0	0	0	0
+04-keys-faces	thin	medium	conditional	filled below	24	2.51	0	0	0	0
+04-closed-direct	merge	medium	conditional	the verb the answer names moves	16	0.04	0	0	0	0
+04-tmp-rights	thin	medium	conditional	each operation once, each path once	12	2.14	0	0	0	0
+04-faces-take	fold	high	conditional	one test loops over every case	11	0.01	0	0	0	0
+04-policy-trash	thin	medium	conditional	the deep mount keeps one address a test	10	5.16	0	0	0	0
+04-fork-refused	fold	high	conditional	one test loops over every case	10	1.96	0	0	0	0
+04-owners	thin	medium	verified		10	0.24	0	0	0	0
+04-search-grep	merge	high	conditional	the grep comparison and the `rs` case move	9	3.28	0	0	0	0
+04-classify	merge	medium	verified		8	0.47	0	0	0	0
+04-mount-signatures	fold	high	conditional	one test loops over every case	7	0.01	0	0	0	0
+04-closed-router	remove	high	verified		7	0.02	0	0	0	0
+04-places	thin	medium	verified		5	0.01	0	0	0	0
+04-if-vids	merge	medium	verified		5	0.59	0	0	0	0
+04-rewind-turn	thin	high	verified		5	0.75	0	0	0	0
+04-two-tables	fold	medium	conditional	one test loops over every case	5	0.07	0	0	0	0
+04-merge-fanout	merge	medium	verified		4	0.0	0	0	0	0
+04-guard-shapes	thin	high	verified		4	0.81	0	0	0	0
+04-page-sizes	thin	medium	verified		4	1.07	0	0	0	0
+04-new-kinds	merge	medium	conditional	the three kinds are listed in :55	3	0.0	0	0	0	0
+04-merge-results	merge	low	verified		3	0.0	0	0	0	0
+04-detach-step	merge	medium	verified		2	0.02	0	0	0	0
+04-write-formula	merge	high	conditional	two assertions move	2	9.16	0	0	0	0
+04-kernel-name	thin	high	verified		2	0.05	0	0	0	0
+04-guard-bool	thin	medium	verified		2	0.01	0	0	0	0
+04-chat-stacks	thin	medium	verified		2	0.41	0	0	0	0
+04-turn-type	fold	high	conditional	one test loops over every case	2	0.3	0	0	0	0
+04-posture-signatures	fold	high	conditional	one test loops over every case	2	0.0	0	0	0	0
+04-kernel-reach	remove	high	verified		2	0.0	0	0	0	0
+04-bin-mount	remove	high	verified		2	0.09	0	0	0	0
+04-verb-noun	remove	high	verified		2	0.0	0	0	0	0
+04-copy-proof	merge	medium	refuted	a judgement asked again for every 2,000 pairs is seen by this test alone; one guarded run at 10,000 beside the one at 10 keeps that for about half the time	1	16.93	0	0	0	0
+04-rmdir-evidence	merge	high	conditional	`errors[0].kind` moves	1	0.1	0	0	0	0
+04-first-calls	merge	high	verified		1	0.1	0	0	0	0
+04-backstop	merge	medium	verified		1	0.02	0	0	0	0
+04-tool-edge	merge	low	verified		1	0.3	0	0	0	0
+04-scoped-grep	remove	high	verified		1	0.17	0	0	0	0
+04-closed-grants	remove	high	verified		1	0.0	0	0	0	0
+04-exec-storage	remove	high	verified		1	0.07	0	0	0	0
+04-exclusion-meta	remove	medium	verified		1	0.24	0	0	0	0
+04-exit-hop	remove	medium	verified		1	0.0	0	0	0	0
+04-recorder	remove	medium	verified		1	0.0	0	0	0	0
+04-doubles	remove	low	verified		1	0.0	0	0	0	0
+04-two-kinds	remove	low	verified		1	0.0	0	0	0	0
+05-listing-seeds	fold	high	conditional	one test loops over every case	39	0.04	0	0	0	0
+05-garbage	thin	medium	verified		38	1.03	0	0	0	0
+05-claims	thin	medium	verified		34	0.04	0	0	0	0
+05-import-shapes	fold	high	conditional	one test loops over every case	33	0.05	0	0	0	0
+05-segments	merge	high	conditional	one assertion joins the test at 169	22	0.03	0	0	0	0
+05-turn-ids	thin	high	verified		21	0.02	0	0	0	0
+05-mount-inverse	merge	high	verified		16	0.02	0	0	0	0
+05-members	thin	medium	conditional	the two cases of a member with a space at an end stay: no case kept caught the check without its strip	12	0.01	0	0	0	0
+05-wasiverse-reader	fold	high	conditional	one test loops over every case	14	0.01	0	0	0	0
+05-folder-spelling	merge	high	conditional	any id absent from the table of 169 is added to it	13	0.01	0	0	0	0
+05-cli-refused	thin	high	verified		12	0.07	0	0	0	0
+05-lawful-id	merge	high	verified		12	0.01	0	0	0	0
+05-pure-builder	remove	medium	verified		8	0.08	0	0	0	0
+05-cannot-start	thin	medium	verified		8	0.08	0	0	0	0
+05-path-repeats	thin	high	verified		9	0.01	0	0	0	0
+05-scalar-kinds	fold	high	conditional	one test loops over every case	7	0.01	0	0	0	0
+05-native-four	merge	medium	verified		4	0.2	0	0	0	0
+05-absent-names	remove	medium	verified		4	0.01	0	0	0	0
+05-tmp-refusal	thin	medium	verified		3	0.0	0	0	0	0
+05-ops-gone	remove	high	verified		3	0.0	0	0	0	0
+05-docs-copies	remove	medium	verified		3	0.0	0	0	0	0
+05-guard-children	fold	medium	conditional	one test loops over every case; one child pytest serves the four	3	0.01	0	0	0	0
+05-refused-batch	thin	medium	verified		2	0.0	0	0	0	0
+05-hops	thin	low	verified		2	0.01	0	0	0	0
+05-import-mcp	merge	high	verified		2	2.24	0	0	0	0
+05-table-signatures	merge	medium	conditional	defaults not in test_steps.py:167 move there	2	0.0	0	0	0	0
+05-reserved-kind	merge	medium	verified		2	0.0	0	0	0	0
+05-manifest	merge	medium	verified		2	0.02	0	0	0	0
+05-before-returning	merge	medium	verified		1	0.11	0	0	0	0
+05-no-hang	merge	high	conditional	the assertion joins a quiet child run	1	4.79	0	0	0	0
+06-schema-copies	thin	high	verified		71	0.19	0	0	0	0
+06-hints	thin	high	conditional	the `search` case stays on every revision, or one test loops over the revisions	66	0.09	0	0	0	0
+06-no-schema	thin	high	verified		46	0.07	0	0	0	0
+06-undecodable	thin	medium	verified		44	3.03	0	0	0	0
+06-versions-text	thin	high	verified		24	51.75	0	0	0	0
+06-cli-payloads	thin	high	verified		23	0.06	0	0	0	0
+06-no-annotations	thin	high	verified		22	0.03	0	0	0	0
+06-input-copy	thin	high	verified		22	0.03	0	0	0	0
+06-serve-stated	remove	high	verified		13	1.4	0	0	0	0
+06-serve-cannot	remove	medium	verified		8	0.85	0	0	0	0
+06-budget-types	thin	medium	verified		20	0.02	0	0	0	0
+06-two-files	thin	medium	verified		20	46.97	0	0	0	0
+06-images	thin	medium	verified		16	4.51	0	0	0	0
+06-version-lines	thin	high	verified		9	0.26	0	0	0	0
+06-older-revision	merge	high	conditional	two assertions on one reply	9	0.03	0	0	0	0
+06-resources	thin	medium	verified		8	1.59	0	0	0	0
+06-compressed	thin	medium	verified		6	0.25	0	0	0	0
+06-every-reply	merge	high	conditional	one loop over both lists of answers	5	0.02	0	0	0	0
+06-leeway	thin	high	verified		4	0.01	0	0	0	0
+06-lacks-keyword	thin	high	verified		4	0.79	0	0	0	0
+06-non-wire	remove	medium	refuted	four checks in `mcp/schemas.py` lose their cover unless they go too, a change of `src/`	4	0.01	0	0	0	0
+06-tightened	thin	high	verified		3	0.01	0	0	0	0
+06-uncompressed	thin	high	verified		3	0.12	0	0	0	0
+06-config-errors	thin	medium	verified		3	0.01	0	0	0	0
+06-kind-tables	remove	high	verified		2	0.0	0	0	0	0
+06-exits-one	merge	high	verified		2	0.26	0	0	0	0
+06-limit-maximum	fold	high	conditional	one test loops over every case	2	0.36	0	0	0	0
+06-main-module	merge	medium	conditional	only :734 goes; :760 is the one cover of `src/vfs/mcp/__main__.py`	1	1.7	0	0	0	0
+06-reply-repeats	remove	high	verified		2	0.01	0	0	0	0
+06-annotations-read	remove	medium	verified		1	0.0	0	0	0	0
+06-non-loopback	remove	high	verified		1	0.0	0	0	0	0
+06-request-auth	remove	medium	verified		1	0.0	0	0	0	0
+06-admits-cli	remove	medium	refuted	`mcp/serve.py:731` loses its cover until an HTTP test exists	1	0.0	0	0	0	0
+06-frozenset	remove	medium	verified		1	0.0	0	0	0	0
+06-subset	merge	high	verified		1	0.17	0	0	0	0
+06-failed-write	remove	high	verified		1	0.16	0	0	0	0
+06-manual	merge	high	conditional	both tests' assertions stay	1	0.0	0	0	0	0
+06-server-down	merge	medium	conditional	both depths go into the test that stays; `mcp_servers/directory.py:753` loses its cover otherwise	1	0.07	0	0	0	0
+06-empty-page	merge	high	conditional	the empty second page joins the loop	1	0.0	0	0	0	0
+06-hundred	remove	low	verified		1	0.14	0	0	0	0
+06-unsent	remove	medium	verified		1	0.0	0	0	0	0
+06-nonzero	thin	medium	verified		1	0.23	0	0	0	0
+06-inverse	remove	unsure	open	waits on whether `mcp/testing.py` stays	129	0.32	0	0	0	0
+07-language	thin	medium	verified		226	30.76	0	0	0	0
+07-grep-cases	thin	medium	verified		48	19.48	0	0	0	0
+07-occupied	thin	high	verified		37	8.6	0	0	0	0
+07-errno	fold	high	conditional	one test loops over every case	30	0.03	0	0	0	0
+07-javascript	fold	high	conditional	one test loops over every case	25	6.07	0	0	0	0
+07-utils	fold	high	conditional	one test loops over every case	14	2.07	0	0	0	0
+07-redirection	merge	high	conditional	the line becomes a sixth parameter	1	0.2	0	0	0	0
+07-loop-budget	merge	high	conditional	two checks move	1	0.04	0	0	0	0
+07-trav	thin	high	verified		1	0.35	0	0	0	0
+07-cut-grep	merge	medium	conditional	a `-rl` line and the whole message join test_programs.py:823	1	0.27	0	0	0	0
+07-pandas	remove	high	verified		1	1.59	0	0	0	0
+07-adds-up	remove	high	verified		1	0.01	0	0	0	0
+08-paging-seeds	fold	high	conditional	one test loops over every case	999	1.06	0	0	0	0
+08-oracle-budget	remove	high	verified		70	2.72	0	0	0	0
+08-bytes-repr	fold	high	conditional	one test loops over every case	58	0.07	0	0	0	0
+08-kinds-words	fold	high	conditional	one test loops over every case	30	0.03	0	0	0	0
+08-hint-bound	fold	high	conditional	one test loops over every case	30	0.03	0	0	0	0
+08-bytes-bodies	fold	medium	conditional	one test loops over every case	23	0.02	0	0	0	0
+08-bad-after	thin	high	verified		18	0.59	0	0	0	0
+08-other-rows	fold	high	conditional	one test loops over every case	13	0.01	0	0	0	0
+08-behind-memory	thin	medium	verified		11	0.39	0	0	0	0
+08-ladder	fold	high	conditional	one test loops over every case	7	0.01	0	0	0	0
+08-results-laws	merge	high	verified		9	0.01	0	0	0	0
+08-harness-own	remove	high	verified		3	0.49	0	0	0	0
+08-merge-floors	remove	medium	verified		1	3.18	0	0	0	0
+08-bm25-gate	merge	medium	conditional	the metrics are rewritten in Python	1	6.88	0	0	0	0
+08-top10-statistics	merge	medium	verified		2	6.25	0	0	0	0
+08-hash-pin	merge	high	verified		1	0.0	0	0	0	0
+08-empty-renders	merge	high	verified		3	0.0	0	0	0	0
+08-answer-table	merge	medium	verified		2	0.0	0	0	0	0
+08-verb-for	remove	medium	conditional	with the branches it reaches	1	0.0	0	0	0	0
+08-old-paths	remove	medium	verified		1	0.0	0	0	0	0
+08-gram-repeats	merge	high	conditional	one `assert_no_false_negative` line moves	3	0.0	0	0	0	0
+08-vector-repeats	merge	high	conditional	the dialect set moves	3	0.0	0	0	0	0
+08-format-45	merge	high	verified		2	0.01	0	0	0	0
+08-call-table	merge	medium	conditional	the partial-index clause moves	1	0.0	0	0	0	0
+08-model-repeats	merge	high	verified		2	0.0	0	0	0	0
+08-hash-seed	remove	high	verified		1	1.78	0	0	0	0
+08-dropped-fields	remove	medium	verified		3	0.0	0	0	0	0
+08-two-constants	remove	high	verified		1	0.0	0	0	0	0
+08-last-format	merge	medium	conditional	the earlier number is a second value of :316	1	0.04	0	0	0	0
+08-one-name	remove	high	verified		1	0.0	0	0	0	0
+08-context-shapes	remove	high	verified		2	0.43	0	0	0	0
+08-context-words	remove	medium	verified		3	0.01	0	0	0	0
+08-retired-names	remove	medium	verified		4	0.55	0	0	0	0
+08-standards-words	remove	medium	verified		2	0.01	0	0	0	0
+08-skills	merge	medium	conditional	the skill's output folder moves	1	0.0	0	0	0	0
+08-old-docs	remove	high	verified		1	0.0	0	0	0	0
+08-uncached	remove	unsure	open	they skip where the corpora are absent and cost nothing	7	0.45	0	0	0	0
+03q-psycopg	thin	medium	verified		0	0	0	0	274	113.73

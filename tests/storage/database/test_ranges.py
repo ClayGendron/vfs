@@ -9,7 +9,7 @@ too. Row-exact parity on a live engine is ``test_rights.py``'s.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from sqlalchemy import select
@@ -32,7 +32,7 @@ from vfs.storage.backends.database.ranges import (
 from vfs.storage.grants import LEVEL_RANK, Pieces, Ranges
 
 if TYPE_CHECKING:
-    from sqlalchemy import Table
+    from sqlalchemy import CompoundSelect, Table
     from sqlalchemy.engine import Dialect
 
     from vfs.storage.backends.database.dialects import DialectProfile
@@ -124,6 +124,25 @@ def test_a_hole_excludes_the_everyone_leg_and_rides_the_spans_and_owner(
     # two owner kinds and one holed-owner range: seven branches joined disjoint.
     assert sql.count("UNION ALL") == 6 and " UNION SELECT" not in sql
     assert "origin_path" not in sql
+
+
+@pytest.mark.parametrize(("profile", "dialect"), [(s[0], s[1]) for s in SPELLINGS], ids=[s[0].name for s in SPELLINGS])
+def test_a_scope_narrows_every_branch_beside_a_hole(profile: DialectProfile, dialect: Dialect) -> None:
+    """Guards a branch of the visible set that loses its scope while a posture change is in flight.
+
+    Such a branch returns every row the caller holds in the region being relabelled, whatever subtree was
+    asked, and only the statement joined to the set and the judgement of each row stand after it. Every
+    kind of branch is staged: everyone's, the spans', an owner's, and the two that lie inside the hole.
+    """
+    inside = Pieces(("/h/s",), (("/h/", "/h0"),))
+    ranges = Ranges(BOTH, (("ann", BOTH),), HOLE, inside, (("ann", inside),))
+    visible = visible_entries(ENTRY, ranges, LEVEL_RANK["read"], profile, "/h/scoped").element
+    # A common table expression wraps the union once more than a subquery does.
+    union = cast("CompoundSelect[Any]", getattr(visible, "element", visible))
+    branches = [str(b.compile(dialect=dialect, compile_kwargs={"literal_binds": True})) for b in union.selects]
+    assert len(branches) == 9
+    scope = "vfs_entries.path > '/h/scoped/' AND vfs_entries.path < '/h/scoped0'"
+    assert [branch for branch in branches if scope not in branch] == []
 
 
 def test_no_hole_keeps_the_predicate_simple_and_true() -> None:

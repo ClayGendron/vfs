@@ -1,0 +1,13 @@
+diff --git a/src/vfs/storage/backends/database/engine.py b/src/vfs/storage/backends/database/engine.py
+index 6b83932f5..690f3c44f 100644
+--- a/src/vfs/storage/backends/database/engine.py
++++ b/src/vfs/storage/backends/database/engine.py
+@@ -689,7 +689,7 @@ class EngineHost(EngineCore):
+         async with self.session_factory() as session:
+             # First touch is a topology mutation: writer marker (SQLite's
+             # BEGIN IMMEDIATE) plus the declared topology-isolation pin.
+-            conn = await session.connection(execution_options=topology_execution_options(self.profile))
++            conn = await session.connection(execution_options={"vfs_writer": True})
+             await self._serialization_point(conn)
+             # An existing mount is verified, never repaired: its meta row is
+             # the contract. A fresh one's tables join the serialized transaction.

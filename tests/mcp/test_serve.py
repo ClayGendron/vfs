@@ -1234,6 +1234,22 @@ async def test_tools_cli_selection_empties_verbs_endpoint(read_fs: AsyncVirtualF
         assert (await sess.list_tools()).tools == []
 
 
+async def test_tools_verbs_selection_closes_the_cli_endpoint(read_fs: AsyncVirtualFileSystem) -> None:
+    """Guards a server told to serve the verbs alone that still runs shell lines at ``/mcp``, listed or not."""
+    assert (await read_fs.grant("/", "alice", "read_write", authority=SYSTEM)).success
+    tok = sign(lawful_claims(sub="alice"))
+    app = await http_app(read_fs, HttpTransport(token_verifier=verifier(), tools="verbs"))
+    async with app.lifespan():
+        async with _mcp_session(app, "/mcp", token=tok) as sess:
+            assert (await sess.list_tools()).tools == []
+            with pytest.raises(MCPError) as exc_info:
+                await sess.call_tool("cli", {"line": "echo ran > /ran.txt"})
+        assert exc_info.value.code == -32602
+        async with _mcp_session(app, "/mcp/verbs", token=tok) as sess:
+            assert "write" in [tool.name for tool in (await sess.list_tools()).tools]
+    assert [error.kind for error in (await read_fs.stat("/ran.txt", authority=SYSTEM)).errors] == [ErrorKind.not_found]
+
+
 @pytest.mark.parametrize("endpoint", ["/mcp", "/mcp/verbs"])
 async def test_empty_tools_selection_empties_both_endpoints(
     read_fs: AsyncVirtualFileSystem,

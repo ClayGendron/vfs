@@ -298,7 +298,7 @@ class TestAGuardedCommit:
 
 
 @pytest.mark.timeout(60)
-@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *DRIVER_LEGS])
 async def test_a_connection_ended_before_the_commit_is_in_doubt_and_the_mount_still_serves(
     env_var: str | None, guard: CommitSeams, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
@@ -369,7 +369,7 @@ async def test_a_cancellation_at_the_commit_passes_through_the_guard(env_var: st
 
 
 @pytest.mark.timeout(60)
-@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+@pytest.mark.parametrize("env_var", DRIVER_LEGS)
 async def test_a_backend_ended_inside_a_statement_is_backend_unavailable(
     env_var: str, guard: CommitSeams, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -71,6 +71,7 @@ from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.judgements import judge_restore
 from vfs.storage.backends.database.scope import passes_gates
 from vfs.storage.backends.database.seams import clear, installed
+from vfs.storage.backends.database.segments import path_segments
 from vfs.storage.backends.database.serialized import Claim, claim_rows
 from vfs.storage.backends.database.signals import collect_graph
 from vfs.storage.backends.database.slices import SQL_INT_MAX
@@ -3225,6 +3226,32 @@ class TestSelectiveRestore:
             "/rescued/script.sh"
         ]
         await fs.close()
+
+    async def test_a_restore_to_a_new_path_moves_the_directory_names_its_rows_are_found_by(self, tmp_path) -> None:
+        """Guards a row restored elsewhere and still filed under its old directories' names.
+
+        A pattern that names a directory reads those names to find its rows, so the restored ones would be
+        missing from it, and found under a directory they left.
+        """
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await _tree(storage)
+        entry, segments = storage._host.tables.entry, storage._host.tables.segments
+        for root, dest in (("/d/sub", "/e/kept"), ("/e/kept/b.txt", "/f.txt"), ("/f.txt", "/d/sub/b.txt")):
+            assert (await storage.delete(path=Path(root))).success is True
+            restored = await storage.restore(path=Path(root), to=Path(dest), parents=True)
+            assert restored.success is True, restored.error_message
+            filed: dict[str, set[str]] = {}
+            async with storage._host.session_factory() as session:
+                rows = await session.execute(
+                    select(entry.c.path, segments.c.segment)
+                    .join(segments, segments.c.entry_id == entry.c.entry_id)
+                    .where(entry.c.deleted_at.is_(None))
+                )
+                for path, segment in rows:
+                    filed.setdefault(path, set()).add(segment)
+            assert filed.get(dest, set()) == path_segments(dest)
+            assert {path: path_segments(path) for path in filed} == filed
+        await storage.close()
 
     async def test_selective_file_restore_after_mkdir_and_via_parents(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))

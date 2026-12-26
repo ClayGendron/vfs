@@ -532,6 +532,15 @@ class TestWriteVsTopologyCoherence:
         assert "incoming.v_path" in sql  # the address guard joins the VALUES row
         assert "RETURNING" in sql
 
+    async def test_the_values_arm_bumps_no_parent_deleted_mid_batch(self) -> None:
+        """Guards a file filed live beneath a directory a rival sent to the trash, on the arm Postgres runs.
+
+        The deleted parent keeps its id and its path, so its liveness alone tells it from the live one.
+        Only its SQL is read, since SQLite cannot parse the statement and so no row can be judged without a server.
+        """
+        sql = str(_bump_values_stmt(build_vfs_tables().entry, [("A" * 26, "/a")]).compile(dialect=postgresql.dialect()))
+        assert "vfs_entries.deleted_at IS NULL" in sql.partition("WHERE")[2]
+
     async def test_guard_miss_mode_is_declared_per_dialect(self) -> None:
         assert GENERIC.guard_miss == "redrive"
         assert PROFILES["sqlite"].guard_miss == "reprobe"

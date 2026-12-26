@@ -10,7 +10,7 @@ import itertools
 import math
 import random
 import threading
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -19,10 +19,13 @@ from sqlalchemy import event
 from sqlalchemy.dialects import postgresql, sqlite
 
 from tests.support.clocks import answers_cut_at_each_read
+from tests.support.grant_worlds import DIRECTORIES, PATHS, SUBJECT_SETS, random_world
 from tests.support.oracles import graph_walk, meeting_subgraph
+from tests.support.oracles.grants import set_rank
+from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import is_statistics_statement
 from tests.support.vids import TEST_MINT
-from vfs.authority import Authority, Principal
+from vfs.authority import EVERYONE_NAME, Authority, Principal
 from vfs.deadline import Deadline
 from vfs.models import Edge, Entry
 from vfs.models.rows import build_vfs_tables
@@ -35,14 +38,16 @@ from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.rights import Resolution, Visibility
 from vfs.storage.backends.database.traverse import TRAVERSE_OPS, GraphRequest, Site, frontier_budget, hop_statement
 from vfs.storage.backends.memory import InMemoryStorage
-from vfs.storage.grants import OwnerArm, Rights, cover
+from vfs.storage.grants import LEVEL_RANK, GrantRow, OwnerArm, Rights, cover
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Generator
+    from collections.abc import AsyncGenerator, AsyncIterator, Generator
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from tests.support.oracles.grants import GrantWorld
     from vfs.results import Graph
+    from vfs.storage.backends.database import DatabaseStorage
 
 SYSTEM = Authority.system()
 BOB = Authority.of(Principal("bob"))
@@ -439,6 +444,101 @@ async def test_the_walk_and_the_meeting_agree_with_the_oracles(seed: int) -> Non
 @pytest.mark.parametrize("seed", range(12, 200))
 async def test_two_hundred_random_digraphs_agree_with_the_oracles(seed: int) -> None:
     await _agree(seed)
+
+
+# ---------------------------------------------------------------------------
+# Parity with the oracles as a caller with partial rights
+# ---------------------------------------------------------------------------
+
+BARE = frozenset({"path", "kind", "depth"})
+"""What a node the caller may name and not read carries."""
+
+
+@asynccontextmanager
+async def _in_memory() -> AsyncGenerator[InMemoryStorage]:
+    storage = InMemoryStorage()
+    try:
+        yield storage
+    finally:
+        await storage.close()
+
+
+async def _write_world(storage: DatabaseStorage, world: GrantWorld, edges: list[tuple[str, str, str]]) -> None:
+    """*world*'s files, postures, grants and memberships, and *edges*, each with both measures."""
+    entries = [Entry(path=Path(path), content="x", owner_id=owner) for path, owner in sorted(world.owners.items())]
+    assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+    rows = [Edge(source=Path(s), target=Path(t), edge_type=k, weight=2.0, distance=0.5) for s, t, k in edges]
+    assert (await storage.mkedge(edges=rows, authority=SYSTEM)).success is True
+    for row in world.grants:
+        at = Path(row.path_prefix)
+        if row.principal_id == EVERYONE_NAME:
+            result = await storage.set_posture(path=at, posture=row.level, authority=SYSTEM)
+        else:
+            result = await storage.grant(path=at, principal=row.principal_id, level=row.level, authority=SYSTEM)
+        assert result.success is True, result.errors
+    for member, groups in world.member_of.items():
+        for group in sorted(groups):
+            assert (await storage.add_member(group=group, member=member, authority=SYSTEM)).success is True
+
+
+def _caller(subjects: tuple[str, ...]) -> Authority:
+    principals = {Principal(subject) for subject in subjects}
+    if len(principals) == 1:
+        return Authority.of(*principals)
+    return Authority.on_behalf_of(principals, actor=Principal("agent", kind="service"))
+
+
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+@pytest.mark.parametrize("seed", range(1, 5))
+async def test_a_partial_callers_walk_and_meeting_agree_with_the_oracles(env_var: str | None, seed: int) -> None:
+    """Guards a walk that shows, or passes through, what its caller may not name, and one that stops short.
+
+    A random world of postures, grants, nested groups and owners, closed at its root, stands over a random
+    graph of files and directories. The oracle walks the edges whose two ends the caller may name: the rows it holds at
+    ``list``, and the directories on the road to one. A node it cannot read is bare, and an edge that
+    touches one carries no measure. A seed it may not name starts nothing and is not told apart.
+    """
+    rng = random.Random(seed)
+    world = random_world(rng)
+    world.grants[0] = GrantRow(EVERYONE_NAME, "/", "none")
+    drawn = {(*rng.sample(PATHS, 2), rng.choice(("imports", "refs"))) for _ in range(3 * len(PATHS))}
+    edges = sorted((source, target, kind) for source, target, kind in drawn)
+    cuts = roads = bare = 0
+    async with server_storage(env_var) if env_var else _in_memory() as storage:
+        await _write_world(storage, world, edges)
+        for subjects in SUBJECT_SETS:
+            who = _caller(subjects)
+            held = {path for path in PATHS if set_rank(world, subjects, path) >= LEVEL_RANK["list"]}
+            read = {path for path in PATHS if set_rank(world, subjects, path) >= LEVEL_RANK["read"]}
+            road = {d for d in DIRECTORIES if d not in held and any(path.startswith(d + "/") for path in held)}
+            named = held | road
+            seen = [edge for edge in edges if edge[0] in named and edge[1] in named]
+            for method in ("outbound", "inbound", "neighborhood", "meet"):
+                starts = rng.sample(PATHS, 3)
+                lawful = [path for path in starts if path in named]
+                at = (seed, subjects, method, starts)
+                answer = await storage.traverse(
+                    method=method, paths=[Path(p) for p in starts], depth=None, limit=None, authority=who
+                )
+                if method == "meet":
+                    reference = meeting_subgraph.meet(seen, lawful)
+                    expected = reference.depths
+                    records = [error for error in answer.errors if error.severity == Severity.info]
+                    assert bool(records) == (reference.components > 1), at
+                    assert all(record.data is not None and record.data["seeds"] == len(lawful) for record in records)
+                else:
+                    expected = graph_walk.walk(seen, lawful, method, None)
+                    assert answer.errors == [], at
+                assert _nodes(answer) == expected, at
+                assert _edges(answer) == graph_walk.induced(seen, expected), at
+                assert {str(n.path) for n in answer.nodes if n.populated == BARE} == set(expected) - read, at
+                for edge in answer.edges:
+                    whole = {str(edge.source), str(edge.target)} <= read
+                    assert (edge.weight, edge.distance) == ((2.0, 0.5) if whole else (None, None)), (at, edge)
+                cuts += len(named) < len(PATHS)
+                roads += bool(road & set(expected))
+                bare += bool(set(expected) - read)
+    assert cuts and roads and bare, (cuts, roads, bare)
 
 
 # ---------------------------------------------------------------------------

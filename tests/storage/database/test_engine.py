@@ -421,6 +421,35 @@ class TestFirstTouch:
         assert storage._host.profile.topology_isolation == "SERIALIZABLE"
         await storage.close()
 
+    @pytest.mark.parametrize(
+        ("env_var", "level"),
+        [pytest.param(None, "READ UNCOMMITTED", id="sqlite")]
+        + [pytest.param(*leg.values, "SERIALIZABLE", marks=leg.marks, id=leg.id) for leg in ENGINE_LEGS],
+    )
+    async def test_first_touch_runs_at_the_level_the_profile_declares(
+        self, env_var: str | None, level: str, tmp_path, monkeypatch
+    ) -> None:
+        """Guards a first touch whose transaction is opened without the topology options.
+
+        It then runs at the engine's own default, whatever the profile declares. The level is read from the
+        engine, inside the transaction, at its serialization point; the one declared is no default of either.
+        A mount whose schema must be made first takes two passes, and each is held to the level.
+        """
+        shipped = core_module.profile_for
+        monkeypatch.setattr(core_module, "profile_for", lambda name: replace(shipped(name), topology_isolation=level))
+        found: list[str] = []
+        serialize = EngineHost._serialization_point
+
+        async def read_level(self: EngineHost, conn: AsyncConnection) -> None:
+            await serialize(self, conn)
+            found.append(await conn.get_isolation_level())
+
+        monkeypatch.setattr(EngineHost, "_serialization_point", read_level)
+        async with _storage_on(tmp_path, env_var) as storage:
+            assert (await storage.first_touch()).success is True
+        assert found
+        assert set(found) == {level}
+
     async def test_provisions_meta_and_root_rows(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_fresh_url(tmp_path))
         result = await storage.first_touch()

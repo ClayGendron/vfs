@@ -1,0 +1,13 @@
+diff --git a/src/vfs/shell/host.py b/src/vfs/shell/host.py
+index cbd2506c9..6c2f6fb26 100644
+--- a/src/vfs/shell/host.py
++++ b/src/vfs/shell/host.py
+@@ -1124,7 +1124,7 @@ class _Host:
+             body = _body(args["data"])
+             mode = args["mode"]
+             result = await fs.write(
+-                path=args["path"], **body, append=mode == "append", if_absent=mode == "create_new", authority=who
++                path=args["path"], **body, append=mode == "append", if_absent=False, authority=who
+             )
+         elif op == "touch":
+             result = await fs.write(path=args["path"], content="", if_absent=True, authority=who)

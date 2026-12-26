@@ -119,6 +119,35 @@ async def test_each_effect_lands_on_the_engine(engine: str, tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize("engine", ENGINES)
+async def test_noclobber_keeps_a_file_that_arrives_after_the_line_looked(
+    engine: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a write that must create its file and is sent as one that may replace it.
+
+    Under ``set -C`` the line looks for the file first, which refuses one already there and says nothing
+    of one that arrives between the look and the write. A rival's file is written there, so the write alone
+    can refuse, and its body must stand.
+    """
+    async with _engine(engine, tmp_path) as fs:
+        assert (await fs.mkdir("/w", authority=SYSTEM)).success
+        looked: list[str] = []
+        real_stat = fs.stat
+
+        async def stat_then_rival(path: str, **kwargs: Any) -> Rows[EntryRow]:
+            result = await real_stat(path, **kwargs)
+            if path == "/w/f" and not looked:
+                looked.append(path)
+                assert (await fs.write(path="/w/f", content="theirs\n", authority=SYSTEM)).success
+            return result
+
+        monkeypatch.setattr(fs, "stat", stat_then_rival)
+        result = await fs.cli("set -C; echo mine > /w/f; echo st=$?", authority=ADA)
+        assert looked == ["/w/f"]
+        assert (result.stdout, result.stderr) == ("st=1\n", "bash: line 1: /w/f: File exists\n")
+        assert await _body(fs, "/w/f") == "theirs\n"
+
+
+@pytest.mark.parametrize("engine", ENGINES)
 async def test_lines_that_append_at_once_lose_no_line(engine: str, tmp_path: Path) -> None:
     async with _engine(engine, tmp_path) as fs:
         lines = [fs.cli(f"echo line{n} >> /log", authority=ADA) for n in range(CONCURRENT_LINES)]

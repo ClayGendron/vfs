@@ -1,0 +1,12 @@
+round 1 cold: 61.751 s wall, 205.830 s user
+round 1 warm: 24.621 s wall, 82.380 s user
+round 1 compileall of packages and src: 8.215 s wall, 1.219 s user
+round 1 collect after compileall: 54.726 s wall, 200.885 s user
+round 1 four quarters collected at once: 27.568 s wall, 91.418 s user
+round 1 collect after the quarters: 20.661 s wall, 66.571 s user
+round 2 cold: 57.779 s wall, 204.696 s user
+round 2 warm: 22.153 s wall, 73.275 s user
+round 2 compileall of packages and src: 7.684 s wall, 1.066 s user
+round 2 collect after compileall: 50.188 s wall, 182.982 s user
+round 2 four quarters collected at once: 26.973 s wall, 91.467 s user
+round 2 collect after the quarters: 21.342 s wall, 73.829 s user

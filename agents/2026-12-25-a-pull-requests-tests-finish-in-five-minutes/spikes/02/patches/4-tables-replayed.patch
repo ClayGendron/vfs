@@ -1,0 +1,165 @@
+diff --git a/tests/conftest.py b/tests/conftest.py
+index 8697ac1..14bd7fa 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -107,6 +107,7 @@ def pytest_configure(config: pytest.Config) -> None:
+     """
+     _require_programs(config)
+     asyncio.set_event_loop(None)
++    config.pluginmanager.import_plugin("tests.support.replayed_tables")
+ 
+ 
+ @pytest.hookimpl(trylast=True)
+diff --git a/tests/kernel_store/test_store.py b/tests/kernel_store/test_store.py
+index 4b564ed..0e89457 100644
+--- a/tests/kernel_store/test_store.py
++++ b/tests/kernel_store/test_store.py
+@@ -553,6 +553,7 @@ async def test_a_missing_schema_at_the_stores_first_touch_is_refused_as_no_retry
+     assert error.data == engine_code("sqlite", "3F000")
+ 
+ 
++@pytest.mark.usefixtures("tables_made_by_sqlalchemy")
+ async def test_the_stores_schema_step_runs_between_two_passes_and_never_on_a_reopen(
+     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+ ) -> None:
+diff --git a/tests/storage/database/test_engine.py b/tests/storage/database/test_engine.py
+index 13b1dc9..7439476 100644
+--- a/tests/storage/database/test_engine.py
++++ b/tests/storage/database/test_engine.py
+@@ -854,6 +854,7 @@ def _a_file() -> list[Entry]:
+ 
+ 
+ class TestSchemaAtFirstTouch:
++    @pytest.mark.usefixtures("tables_made_by_sqlalchemy")
+     async def test_the_schema_step_runs_between_two_passes_and_never_on_a_reopen(
+         self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+     ) -> None:
+diff --git a/tests/support/replayed_tables.py b/tests/support/replayed_tables.py
+new file mode 100644
+index 0000000..db256e2
+--- /dev/null
++++ b/tests/support/replayed_tables.py
+@@ -0,0 +1,123 @@
++"""Make a family of tables from the text sent the first time a process made it.
++
++Every test's mount makes the same tables, and SQLAlchemy compiles each
++statement again and sends it alone. The first ``create_all`` of a shape
++is SQLAlchemy's own and its statements are kept; a later one with no
++table of the family present sends the kept text, as one script on
++Postgres and statement by statement on SQLite. ``tests/conftest.py`` registers this
++module as a plugin once a process. A test that counts the statements of a
++first touch takes the fixture ``tables_made_by_sqlalchemy``.
++
++On a server the text is sent only into a schema ``server_schemas`` made
++and has not dropped, inside the caller's transaction. Every other call,
++one for a role of the test's own among them, is SQLAlchemy's.
++"""
++
++from __future__ import annotations
++
++from typing import Any, Final
++
++import pytest
++from sqlalchemy import event
++from sqlalchemy.sql.schema import MetaData
++
++from tests.support.server_schemas import LIVE_SCHEMAS
++
++_CREATE_ALL: Final = MetaData.create_all
++_SHAPE: Final = "replayed_shape"
++_KEPT: Final[dict[tuple[Any, ...], tuple[str | None, list[str]]]] = {}
++_PRESENT: Final = {
++    "postgresql": "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
++    " WHERE n.nspname = '{schema}' AND c.relkind = 'r'",
++    # A PRAGMA, as SQLAlchemy's own check is: a plain transaction that selects and then writes is refused by a guard.
++    "sqlite": "PRAGMA main.table_list",
++}
++
++
++def pytest_configure() -> None:
++    """Replace ``MetaData.create_all`` for the life of the process."""
++    MetaData.create_all = _create_all
++
++
++@pytest.fixture
++def tables_made_by_sqlalchemy(monkeypatch: pytest.MonkeyPatch) -> None:
++    """Put SQLAlchemy's own ``create_all`` back for one test, whose recorder reads each statement."""
++    monkeypatch.setattr(MetaData, "create_all", _CREATE_ALL)
++
++
++def _create_all(self: MetaData, bind: Any, tables: Any = None, checkfirst: Any = True) -> None:
++    schemas = {table.schema for table in self.tables.values()}
++    schema = next(iter(schemas), None)
++    if tables is not None or len(schemas) != 1 or not _fits(bind, schema):
++        _CREATE_ALL(self, bind, tables=tables, checkfirst=checkfirst)
++        return
++    at = 1 if bind.dialect.name == "sqlite" else 0
++    present = {row[at] for row in bind.exec_driver_sql(_PRESENT[bind.dialect.name].format(schema=schema))}
++    if present & {table.name for table in self.tables.values()}:
++        _CREATE_ALL(self, bind, checkfirst=checkfirst)
++        return
++    key = (bind.dialect.name, bind.dialect.driver, _shape(self))
++    if key not in _KEPT:
++        _KEPT[key] = (schema, _made(self, bind, checkfirst))
++        return
++    first, statements = _KEPT[key]
++    _send(bind, [sql.replace(first, schema) for sql in statements] if first and schema else statements)
++
++
++def _fits(bind: Any, schema: str | None) -> bool:
++    if not hasattr(bind, "exec_driver_sql"):
++        return False
++    if bind.dialect.name == "sqlite":
++        return schema is None
++    # A refused role's error is read off the statement refused, so its tables are made one statement at a time.
++    own_role = str(bind.engine.url.username).startswith("vfs_r")
++    return schema in LIVE_SCHEMAS and bind.in_transaction() and not own_role
++
++
++def _shape(metadata: MetaData) -> tuple[Any, ...]:
++    if _SHAPE not in metadata.info:
++        metadata.info[_SHAPE] = tuple(
++            (
++                table.name,
++                tuple((column.name, repr(column.type), str(vars(column.type)), column.nullable) for column in table.c),
++                tuple(sorted(str(index.name) for index in table.indexes)),
++                len(table.constraints),
++            )
++            for _, table in sorted(metadata.tables.items())
++        )
++    return metadata.info[_SHAPE]
++
++
++def _made(metadata: MetaData, bind: Any, checkfirst: Any) -> list[str]:
++    sent: list[str] = []
++
++    def keep(_conn: Any, _cursor: Any, statement: str, _parameters: Any, _context: Any, _many: bool) -> None:
++        if not statement.lstrip().upper().startswith(("PRAGMA", "SELECT")):
++            sent.append(statement)
++
++    event.listen(bind, "before_cursor_execute", keep)
++    try:
++        _CREATE_ALL(metadata, bind, checkfirst=checkfirst)
++    finally:
++        event.remove(bind, "before_cursor_execute", keep)
++    return sent
++
++
++def _send(bind: Any, statements: list[str]) -> None:
++    held = bind.connection.dbapi_connection
++    if bind.dialect.name == "postgresql":
++        script = ";\n".join(statements)
++        if hasattr(held, "run_async"):
++            held.run_async(lambda driver: driver.execute(script))
++        else:
++            bind.exec_driver_sql(script)
++        return
++
++    def run(connection: Any) -> None:
++        for statement in statements:
++            connection.execute(statement)
++
++    if hasattr(held, "run_async"):
++        held.run_async(lambda driver: driver._execute(run, driver._conn))
++    else:
++        run(held)
