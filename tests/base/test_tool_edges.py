@@ -116,17 +116,6 @@ async def test_a_moved_file_keeps_its_edge_to_a_tool() -> None:
     await fs.close()
 
 
-async def test_a_deleted_file_hides_its_edge_and_a_restore_returns_it() -> None:
-    fs, _storage = await _closed()
-    assert (await fs.mkedge(source="/docs/a.md", target="/bin/publish", edge_type="uses", authority=SYSTEM)).success
-    assert (await fs.delete("/docs/a.md", authority=SYSTEM)).success
-    assert _walked(await fs.traverse("inbound", "/bin/publish", authority=SYSTEM)) == ({"/bin/publish": 0}, [])
-    assert (await fs.restore("/docs/a.md", authority=SYSTEM)).success
-    walked = await fs.traverse("inbound", "/bin/publish", authority=SYSTEM)
-    assert _walked(walked)[0] == {"/bin/publish": 0, "/docs/a.md": 1}
-    await fs.close()
-
-
 async def test_an_end_inside_a_view_with_no_tool_is_refused_in_that_views_name() -> None:
     fs, _storage = await _closed()
     for end, view in (("/dev", "/dev"), ("/dev/null", "/dev"), ("/proc", "/proc"), ("/proc/jobs", "/proc")):

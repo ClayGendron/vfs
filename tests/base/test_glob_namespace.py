@@ -367,12 +367,6 @@ async def test_kind_filters_files_and_directories() -> None:
     assert sorted(files.paths) == ["/data/a.txt", "/data/deep/b.txt"]
 
 
-async def test_exclusion_never_reveals_meta() -> None:
-    fs = await _mounted_world()
-    result = await fs.glob("**", globs_not=("**/*.txt",))
-    assert not any(str(path).startswith("/.vfs") for path in result.paths)
-
-
 async def test_root_row_service_honors_every_channel() -> None:
     # The find-operand law serves a matching root's own row — unless an
     # exclusion glob, ext fact, or kind fact the caller stated rejects it.

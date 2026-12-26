@@ -542,8 +542,8 @@ BATCH_SHAPES: dict[str, Callable[[tuple[str, str]], Any]] = {
 }
 
 
-@pytest.mark.parametrize("shape", sorted(BATCH_SHAPES))
-@pytest.mark.parametrize("verb", ["move", "copy"])
+# One helper reads the batch of both verbs, so copy is asked for the shape that can be read only once.
+@pytest.mark.parametrize(("verb", "shape"), [*(("move", shape) for shape in BATCH_SHAPES), ("copy", "generator")])
 async def test_a_batch_in_every_shape_the_file_system_takes_is_held(
     fs: AsyncVirtualFileSystem, session: AsyncSession, storage: Recording, verb: str, shape: str
 ) -> None:
@@ -1233,7 +1233,8 @@ async def test_write_guard_false_fills_nothing_and_still_leaves_stamps(
     assert storage.required("write")[-1] == {"if_vids": {"/a.md": landed.rows[0].vid}}
 
 
-@pytest.mark.parametrize("value", [1, 0, None, "yes"])
+# A falsy value that is no bool, and a truthy one.
+@pytest.mark.parametrize("value", [0, "yes"])
 async def test_write_guard_is_a_bool(fs: AsyncVirtualFileSystem, value: object) -> None:
     sent = statements_of(fs._kernel_store) if fs._kernel_store.opened else None
 

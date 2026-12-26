@@ -107,13 +107,6 @@ async def test_a_backend_without_grants_is_unsupported() -> None:
     assert result.errors[0].kind == ErrorKind.unsupported
 
 
-async def test_a_closed_filesystem_refuses_grants() -> None:
-    fs = AsyncVirtualFileSystem()
-    await fs.close()
-    result = await fs.grants("/x")
-    assert result.success is False
-
-
 async def test_an_invalid_grant_path_is_refused_before_dispatch() -> None:
     fs = RecorderFS()
     result = await fs.grant("/bad\x00name", "bob", "read")

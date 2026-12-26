@@ -204,8 +204,14 @@ async def test_a_session_changes_what_is_in_its_folder_and_never_the_folder(fs: 
     assert len([row for row in await standing(fs, "/tmp/ann/c") if not row[1]]) == 1 + 1 + 2
 
 
-@pytest.mark.parametrize("verb", ["grant", "revoke", "set_posture", "grants"])
-@pytest.mark.parametrize("path", ["/tmp", "/tmp/ann", "/tmp/ann/c", "/tmp/ann/c/a.txt", "/tmp/never"])
+# One gate serves every rights operation and every path, so each operation is asked once and each path once.
+@pytest.mark.parametrize(
+    ("verb", "path"),
+    [
+        *[(verb, "/tmp/ann") for verb in ("grant", "revoke", "set_posture", "grants")],
+        *[("grant", path) for path in ("/tmp", "/tmp/ann/c", "/tmp/ann/c/a.txt", "/tmp/never")],
+    ],
+)
 async def test_no_right_is_stored_at_or_beneath_tmp(fs: AsyncVirtualFileSystem, verb: str, path: str) -> None:
     session = await fs.session("c", principal="ann")
     calls: dict[str, Any] = {

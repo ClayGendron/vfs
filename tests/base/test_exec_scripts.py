@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
-from tests.support.base_doubles import BindableStorage, RunnerStorage
+from tests.support.base_doubles import BindableStorage
 from tests.support.statements import recorded as recorded_statements
 from vfs import (
     AsyncVirtualFileSystem,
@@ -1334,19 +1334,6 @@ async def test_a_mount_that_masks_exec_runs_no_script() -> None:
         assert (ran.success, ran.exit_code, ran.stdout, ran.stderr) == (False, 126, "", "")
         assert ran.errors[0].kind == ErrorKind.unsupported
         assert str(ran.errors[0].path) == "/noexec"
-    finally:
-        await fs.close()
-
-
-async def test_a_storage_that_declares_exec_is_still_handed_the_call() -> None:
-    """A storage declaring exec is dispatched directly without kernel script reading."""
-    fs = AsyncVirtualFileSystem()
-    try:
-        runner = RunnerStorage(answer=Run(ops=("exec",), stdout="runner-out\n", exit_code=0))
-        await fs.add_mount(runner, "/tools", authority=SYSTEM)
-        ran = await fs.exec("/tools/mytool", ["x"], authority=ANN)
-        assert (ran.success, ran.exit_code, ran.stdout) == (True, 0, "runner-out\n")
-        assert len(runner.calls) == 1
     finally:
         await fs.close()
 

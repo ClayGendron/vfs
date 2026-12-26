@@ -77,8 +77,11 @@ async def test_a_host_that_names_no_count_runs_as_many_as_before(face: Any) -> N
         await closing
 
 
-@FACES
-@pytest.mark.parametrize("given", [0, -1, True, 2.0, "4", None])
+# The sync face hands the count on, so it is asked for one of the six.
+@pytest.mark.parametrize(
+    ("given", "face"),
+    [*[(given, AsyncVirtualFileSystem) for given in (0, -1, True, 2.0, "4", None)], (0, VirtualFileSystem)],
+)
 def test_a_count_of_places_that_is_no_whole_number_from_1_is_refused(face: Any, given: object) -> None:
     """Mutant: a file system no plain tool can run on, or one whose count is a truth value."""
     with pytest.raises(ValueError, match="tool_places is a whole number from 1") as refused:

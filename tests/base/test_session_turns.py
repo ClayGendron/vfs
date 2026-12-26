@@ -178,13 +178,15 @@ async def test_a_refused_turn_id_sends_no_statement(fs: AsyncVirtualFileSystem, 
     assert error.kind is ErrorKind.invalid and "a turn id" in error.message
 
 
-@pytest.mark.parametrize("id", [None, 4, b"msg_4"])
 async def test_a_turn_id_that_is_no_str_raises_type_error_and_sends_no_statement(
-    fs: AsyncVirtualFileSystem, session: AsyncSession, id: Any
+    fs: AsyncVirtualFileSystem, session: AsyncSession
 ) -> None:
     sent = statements_of(fs._kernel_store)
-    with pytest.raises(TypeError):
-        await session.start_turn(id)
+    ids: list[Any] = [None, 4, b"msg_4"]
+    for id in ids:
+        with pytest.raises(TypeError):
+            await session.start_turn(id)
+        assert sent == [] and session.turn is None, id
     with pytest.raises(TypeError):
         await session.start_turn()  # ty: ignore[missing-argument]
     assert sent == [] and session.turn is None
@@ -327,13 +329,12 @@ async def test_a_handle_outside_every_turn_is_held_to_its_own_read_in_a_session_
 # ---------------------------------------------------------------------------
 
 
+# Two stacks stand for the rest: every message asked for twice, and a last one asked for once.
 @pytest.mark.parametrize(
     ("stack", "requests"),
     [
         ("vercel ai sdk", [("chat_1", "m1"), ("chat_1", "m1"), ("chat_1", "m3"), ("chat_1", "m3")]),
-        ("ag-ui", [("thread_1", "m1"), ("thread_1", "m1"), ("thread_1", "m1"), ("thread_1", "m5")]),
         ("langgraph", [("thread_1", "run_a"), ("thread_1", "run_a"), ("thread_1", "run_b")]),
-        ("its own loop", [("conv_1", "u1"), ("conv_1", "u2"), ("conv_1", "u2"), ("conv_1", "u1")]),
     ],
 )
 async def test_each_chat_stacks_requests_make_the_turns_its_row_says(

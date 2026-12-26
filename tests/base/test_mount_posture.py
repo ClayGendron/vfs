@@ -241,15 +241,15 @@ async def stored_closed(storage: DatabaseStorage) -> AsyncVirtualFileSystem:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("face", [AsyncVirtualFileSystem, VirtualFileSystem])
-def test_add_mount_takes_a_posture_that_defaults_to_none(face: Face) -> None:
-    posture = inspect.signature(face.add_mount).parameters["posture"]
-    assert (posture.kind, posture.default) == (inspect.Parameter.KEYWORD_ONLY, None)
+def test_add_mount_takes_a_posture_that_defaults_to_none() -> None:
+    for face in (AsyncVirtualFileSystem, VirtualFileSystem):
+        posture = inspect.signature(face.add_mount).parameters["posture"]
+        assert (posture.kind, posture.default) == (inspect.Parameter.KEYWORD_ONLY, None), face
 
 
-@pytest.mark.parametrize("face", [AsyncVirtualFileSystem, VirtualFileSystem])
-def test_update_mount_and_the_mount_take_no_posture(face: Face) -> None:
-    assert "posture" not in inspect.signature(face.update_mount).parameters
+def test_update_mount_and_the_mount_take_no_posture() -> None:
+    for face in (AsyncVirtualFileSystem, VirtualFileSystem):
+        assert "posture" not in inspect.signature(face.update_mount).parameters, face
     assert "posture" not in {field.name for field in dataclasses.fields(Mount)}
     assert "posture" not in MountPayload.__annotations__
 

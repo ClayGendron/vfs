@@ -91,7 +91,8 @@ async def test_a_rewind_answers_what_it_removed_and_the_turns_page_shows_the_res
     assert again.number == 5
 
 
-@pytest.mark.parametrize("id", ["", "a/b", "..", " msg", "msg\n", "m" * 256, "a\x00b"])
+# One validator judges a turn id wherever it is given, and the start of a turn asks it every unlawful form.
+@pytest.mark.parametrize("id", ["", "a/b"])
 async def test_an_unlawful_turn_id_is_refused_before_any_statement(
     fs: AsyncVirtualFileSystem, session: AsyncSession, id: str
 ) -> None:

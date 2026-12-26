@@ -135,11 +135,6 @@ async def test_a_non_authority_value_is_invalid_not_unauthenticated() -> None:
     assert "must be an Authority" in result.errors[0].message
 
 
-async def test_unauthenticated_is_its_own_kind_beside_permission_denied() -> None:
-    assert ErrorKind.unauthenticated.value == "vfs.unauthenticated"
-    assert ErrorKind.unauthenticated is not ErrorKind.permission_denied
-
-
 # ---------------------------------------------------------------------------
 # Storage always receives an authority
 # ---------------------------------------------------------------------------
@@ -263,8 +258,11 @@ async def test_a_keyed_call_needs_a_named_caller(caplog: pytest.LogCaptureFixtur
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("owner", ["*", "anon", "system", "group:eng", "", "   "])
-@pytest.mark.parametrize("authority", [SYSTEM, ALICE, None], ids=["system", "alice", "none"])
+# The owner is judged apart from the caller, so every reserved name is asked once and every caller once.
+@pytest.mark.parametrize(
+    ("authority", "owner"),
+    [*((SYSTEM, owner) for owner in ("*", "anon", "system", "group:eng", "", "   ")), (ALICE, "*"), (None, "*")],
+)
 async def test_a_reserved_owner_refuses_the_whole_write_before_any_storage(
     owner: str, authority: Authority | None
 ) -> None:

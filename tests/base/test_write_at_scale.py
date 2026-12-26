@@ -139,27 +139,6 @@ def _expected(host: EngineHost, columns: dict[str, tuple[str, ...]], directories
 
 
 @pytest.mark.slow
-async def test_a_ten_thousand_entry_write_issues_the_statements_the_formula_names(tmp_path: FsPath) -> None:
-    storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/batch.sqlite")
-    result, counts, columns = await _count(storage, list(_entries(DIRECTORIES, FILES)))
-    assert result.success is True
-    assert counts == _expected(storage._host, columns, DIRECTORIES, FILES)
-    assert counts["entries"] > 1  # the chunk arithmetic is exercised, not a trivial one page
-
-
-@pytest.mark.slow
-async def test_a_ten_thousand_entry_write_that_states_the_bit_issues_the_statements_the_formula_names(
-    tmp_path: FsPath,
-) -> None:
-    storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/stating.sqlite")
-    entries = [e.model_copy(update={"executable": True}) for e in _entries(DIRECTORIES, FILES)]
-    result, counts, columns = await _count(storage, entries)
-    assert result.success is True
-    assert "executable" in columns["entries"]
-    assert counts == _expected(storage._host, columns, DIRECTORIES, FILES)
-
-
-@pytest.mark.slow
 async def test_a_mixed_batch_issues_at_most_one_more_insert_for_each_layer(tmp_path: FsPath) -> None:
     """Files that state the bit and files that do not land in one unified arbitration insert per chunk."""
     storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/mixed.sqlite")
@@ -168,6 +147,7 @@ async def test_a_mixed_batch_issues_at_most_one_more_insert_for_each_layer(tmp_p
     ]
     result, counts, columns = await _count(storage, entries)
     assert result.success is True
+    assert "executable" in columns["entries"]
     assert counts == _expected(storage._host, columns, DIRECTORIES, FILES)
     reopened = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/mixed.sqlite")
     bits = await reopened.stat(paths=[Path(p) for p in ("/d0/f0.txt", "/d1/f1.txt")])
@@ -177,11 +157,12 @@ async def test_a_mixed_batch_issues_at_most_one_more_insert_for_each_layer(tmp_p
 
 @pytest.mark.slow
 async def test_a_generator_of_ten_thousand_entries_costs_what_the_list_costs(tmp_path: FsPath) -> None:
-    """The router walks the batch once, so a generator meets the same formula the list does."""
+    """The router walks the batch once, so a generator meets the formula a list does."""
     storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/generated.sqlite")
     result, counts, columns = await _count(storage, _entries(DIRECTORIES, FILES))
     assert result.success is True
     assert counts == _expected(storage._host, columns, DIRECTORIES, FILES)
+    assert counts["entries"] > 1  # the chunk arithmetic is exercised, not a trivial one page
     observed = {str(o.path) for o in result.rows}
     assert set(_file_paths(DIRECTORIES, FILES)) <= observed
     assert len(observed) == FILES  # the minted directories are staged by the parent walk, never observed

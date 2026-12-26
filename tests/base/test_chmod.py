@@ -20,7 +20,6 @@ from vfs.ops import ALL_OPS, Op
 from vfs.paths import Path
 from vfs.results import ErrorKind, Rows
 from vfs.session import AsyncSession
-from vfs.storage import SupportsModes, SupportsMutation
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.sync import Session, VirtualFileSystem
 
@@ -53,12 +52,6 @@ async def _mounted(storage: Any, **options: Any) -> AsyncVirtualFileSystem:
     fs = AsyncVirtualFileSystem()
     await fs.add_mount(storage, "/m", **options)
     return fs
-
-
-def test_the_doubles_are_mutating_storages_without_the_mode_family() -> None:
-    storage = NoModeStorage()
-    assert isinstance(storage, SupportsMutation) and not isinstance(storage, SupportsModes)
-    assert "chmod" not in storage.capabilities() and "write" in storage.capabilities()
 
 
 async def test_a_storage_without_the_mode_family_answers_chmod_unsupported() -> None:

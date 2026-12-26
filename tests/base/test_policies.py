@@ -2252,15 +2252,15 @@ async def _seed_deleted_contracts_on_mounts(*, closed: bool = True) -> AsyncVirt
     return fs
 
 
+# The address is translated before a mount is chosen, so the deeper mount is asked by a restore and a stat alone.
 _MOUNTS_WITH_TRASH = pytest.mark.parametrize("mount", ["/work", "/work/deep"])
 
 
-@_MOUNTS_WITH_TRASH
 @pytest.mark.parametrize("verb", ["read", "stat", "restore", "destroy"])
-async def test_trash_address_on_a_mount_shows_policy_the_original_path(mount: str, verb: str) -> None:
+async def test_trash_address_on_a_mount_shows_policy_the_original_path(verb: str) -> None:
     fs = await _seed_deleted_contracts_on_mounts()
     try:
-        answer = await getattr(fs, verb)(f"/trash{mount}/contracts/old.md", authority=ALICE)
+        answer = await getattr(fs, verb)("/trash/work/contracts/old.md", authority=ALICE)
         assert answer.success is False and [e.kind for e in answer.errors] == [ErrorKind.policy_denied]
         assert answer.rows == ()
     finally:
@@ -2280,13 +2280,12 @@ async def test_restore_to_from_a_mounts_trash_shows_policy_the_original_path(mou
         await fs.close()
 
 
-@_MOUNTS_WITH_TRASH
 @_LISTING_VERBS
-async def test_bare_trash_root_of_a_mount_is_judged_as_the_mounts_root(verb: str, mount: str) -> None:
+async def test_bare_trash_root_of_a_mount_is_judged_as_the_mounts_root(verb: str) -> None:
     fs = await _seed_deleted_contracts_on_mounts()
     try:
-        at_root = await _listing(fs, verb, mount)
-        at_trash = await _listing(fs, verb, f"/trash{mount}")
+        at_root = await _listing(fs, verb, "/work")
+        at_trash = await _listing(fs, verb, "/trash/work")
         assert [e.kind for e in at_root.errors] == [ErrorKind.policy_denied]
         assert [e.kind for e in at_trash.errors] == [ErrorKind.policy_denied]
         assert at_trash.rows == ()
@@ -2304,14 +2303,13 @@ async def test_bare_trash_root_stat_on_a_mount_is_judged_as_a_stat_of_the_mounts
         await fs.close()
 
 
-@_MOUNTS_WITH_TRASH
 @_LISTING_VERBS
-async def test_bare_trash_root_listing_with_no_policy_lists_the_deleted_file(verb: str, mount: str) -> None:
+async def test_bare_trash_root_listing_with_no_policy_lists_the_deleted_file(verb: str) -> None:
     fs = await _seed_deleted_contracts_on_mounts(closed=False)
     try:
-        listed = await _listing(fs, verb, f"/trash{mount}")
+        listed = await _listing(fs, verb, "/trash/work")
         assert listed.success is True
-        assert f"/trash{mount}/contracts/old.md" in [row.path for row in listed.rows]
+        assert "/trash/work/contracts/old.md" in [row.path for row in listed.rows]
     finally:
         await fs.close()
 

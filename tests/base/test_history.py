@@ -157,11 +157,11 @@ async def test_versions_shell_builtin_matches_plan9_headerless_tsv() -> None:
     await fs.close()
 
 
-@pytest.mark.parametrize("bad_n", ["0", "-1", "abc"])
-async def test_versions_shell_builtin_rejects_bad_limit(bad_n: str) -> None:
+async def test_versions_shell_builtin_rejects_bad_limit() -> None:
     fs = AsyncVirtualFileSystem()
-    res = await fs.cli(f"versions -n {bad_n} /a.md", authority=ALICE)
-    assert res.exit_code == 2
+    for bad_n in ("0", "-1", "abc"):
+        res = await fs.cli(f"versions -n {bad_n} /a.md", authority=ALICE)
+        assert res.exit_code == 2, bad_n
     await fs.close()
 
 

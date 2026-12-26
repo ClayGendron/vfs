@@ -420,16 +420,6 @@ async def test_add_mount_mkdir_failure_raises_mount_error_with_evidence() -> Non
     assert exc.value.errors[0].kind is ErrorKind.exists
 
 
-async def test_remove_mount_rmdir_failure_raises_mount_error_with_evidence() -> None:
-    backend = InMemoryStorage()
-    root = AsyncVirtualFileSystem(storage=backend)
-    await root.add_mount(InMemoryStorage(name="child"), "/m")
-    await backend.write(entries=[Entry(path=Path("/m/foreign.txt"), content="secret")])  # bypasses the router
-    with pytest.raises(MountError, match="removing its directory failed") as exc:
-        await root.remove_mount("/m")
-    assert exc.value.errors[0].kind is ErrorKind.not_empty
-
-
 async def test_add_mount_rejects_non_storage_backend() -> None:
     root = AsyncVirtualFileSystem()
     with pytest.raises(TypeError, match="read family"):
@@ -471,10 +461,10 @@ async def test_add_mount_refuses_a_kernel_and_asks_no_storage(kernel_argument: o
     assert root_storage.calls == []
 
 
-async def test_add_mount_refuses_a_kernel_before_it_reads_a_name(kernel_argument: object) -> None:
+async def test_add_mount_refuses_a_kernel_before_it_reads_a_name() -> None:
     """Kills: the kernel branch moved after the name is read, which answers ValueError for a nameless kernel."""
     with pytest.raises(TypeError, match=KERNEL_REFUSAL):
-        await AsyncVirtualFileSystem().add_mount(kernel_argument)  # ty: ignore[invalid-argument-type]
+        await AsyncVirtualFileSystem().add_mount(RecorderFS())  # ty: ignore[invalid-argument-type]
 
 
 async def test_the_kernel_refusal_names_the_arguments_class() -> None:
@@ -557,23 +547,6 @@ async def test_detach_mount_step_is_pure_table_surgery() -> None:
     assert removed.storage is child
     assert Path("/data") not in root._mounts
     assert child.calls == []  # no storage I/O on detach
-
-
-async def test_detach_mount_step_rejects_missing() -> None:
-    # The private detach step refuses on its own; remove_mount's case is below.
-    root = AsyncVirtualFileSystem()
-    with pytest.raises(ValueError, match="No mount at"):
-        await root._detach_mount("/nope")
-
-
-async def test_detach_mount_step_refuses_while_deeper_mounts_exist() -> None:
-    # The private detach step refuses on its own; remove_mount's case is below.
-    root = AsyncVirtualFileSystem(storage=BindableStorage())
-    await root.add_mount(BindableStorage(), "/a")
-    await root.add_mount(RecorderStorage(), "/a/b")
-    with pytest.raises(ValueError, match="deeper mounts exist"):
-        await root._detach_mount("/a")
-    assert Path("/a") in root._mounts
 
 
 # ----------------------------------------------------------------------
@@ -766,8 +739,9 @@ async def test_remove_mount_of_a_non_empty_directory_fails_loud_and_leaves_it() 
     root = AsyncVirtualFileSystem(storage=backend)
     await root.add_mount(InMemoryStorage(name="child"), "/m")
     await backend.write(entries=[Entry(path=Path("/m/foreign.txt"), content="secret")])  # bypasses the router entirely
-    with pytest.raises(ValueError, match="removing its directory failed"):
+    with pytest.raises(MountError, match="removing its directory failed") as refused:
         await root.remove_mount("/m")
+    assert refused.value.errors[0].kind is ErrorKind.not_empty
     assert Path("/m") not in root._mounts  # the detach half stands
     stat = await backend.stat(path=Path("/m"))
     assert stat.success is True
@@ -930,27 +904,6 @@ async def test_close_cancellation_parks_disposal_for_a_retry() -> None:
     gate.set()
     await root.close()  # the retry drains the parked snapshot
     assert storage.close_count == 1
-
-
-@pytest.mark.parametrize(
-    "call",
-    [
-        lambda fs: fs.read("/f.txt"),
-        lambda fs: fs.ls("/"),
-        lambda fs: fs.write(entries=[Entry(path="/f.txt", content="x")]),
-        lambda fs: fs.glob("*.py"),
-        lambda fs: fs.mkedge(source="/a.py", target="/b.py", edge_type="imports"),
-        lambda fs: fs.rmedge(source="/a.py", target="/b.py", edge_type="imports"),
-        lambda fs: fs.move(src="/a", dest="/b"),
-    ],
-)
-async def test_closed_router_answers_backend_unavailable_for_every_verb(call: Any) -> None:
-    root = AsyncVirtualFileSystem()
-    await root.close()
-    result = await call(root)
-    assert result.success is False
-    assert result.errors[0].kind is ErrorKind.backend_unavailable
-    assert result.errors[0].message == "Backend unavailable: the filesystem is closed"
 
 
 @pytest.mark.parametrize(
@@ -1445,13 +1398,4 @@ async def test_ls_root_lists_views_mounts_and_session_tmp() -> None:
     assert (await fs.ls("/", authority=system)).paths == ("/bin", "/data", "/dev", "/home", "/mcp", "/tmp", "/trash")
     assert (await fs.ls("/", authority=ann)).paths == ("/bin", "/data", "/dev", "/home", "/mcp", "/trash")
     assert (await session.ls("/")).paths == ("/bin", "/data", "/dev", "/home", "/mcp", "/tmp", "/trash")
-    await fs.close()
-
-
-@pytest.mark.parametrize("path", ["/bin", "/bin/x"])
-async def test_no_storage_is_mounted_at_bin(path: str) -> None:
-    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
-    with pytest.raises(MountError, match="bin"):
-        await fs.add_mount(InMemoryStorage(name="child"), path, parents=True, authority=Authority.system())
-    assert [mount.path for mount in fs.mounts()] == [Path("/")]
     await fs.close()

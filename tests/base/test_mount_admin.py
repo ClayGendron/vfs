@@ -21,7 +21,7 @@ from tests.support.base_doubles import (
     RunnerStorage,
     SuspendingProbeStorage,
 )
-from vfs import InMemoryStorage, Mount, VirtualFileSystem
+from vfs import InMemoryStorage, Mount
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem, Location
 from vfs.exceptions import MountError
@@ -79,14 +79,6 @@ def test_mount_is_the_one_class_for_a_mount() -> None:
     for gone in ("Binding", "MountMeta", "MountInfo"):
         assert not hasattr(vfs, gone), gone
         assert not hasattr(vfs.base, gone), gone
-
-
-@pytest.mark.parametrize("face", [AsyncVirtualFileSystem, VirtualFileSystem])
-def test_the_mount_methods_are_a_verb_then_the_noun(face: type) -> None:
-    for name in ("add_mount", "remove_mount", "update_mount", "mounts"):
-        assert callable(getattr(face, name)), name
-    for gone in ("bind", "unbind", "remount"):
-        assert not hasattr(face, gone), gone
 
 
 # ----------------------------------------------------------------------

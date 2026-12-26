@@ -763,24 +763,24 @@ _TRASH_REFUSAL_CALLS: dict[str, tuple[Any, tuple[str, ...]]] = {
 }
 
 
-@pytest.mark.parametrize("call", sorted(_TRASH_REFUSAL_CALLS))
 @pytest.mark.parametrize("who", ["anonymous", "named"])
-async def test_a_refusal_of_a_trash_address_names_the_address_the_caller_sent(call: str, who: str) -> None:
+async def test_a_refusal_of_a_trash_address_names_the_address_the_caller_sent(who: str) -> None:
     """Mutant: name the live path a trash address stands for in a refusal the storage judged at that path.
 
     A named caller holding nothing is refused at a face address, or answered empty at a head; the
-    anonymous caller under a closed posture is refused at exactly the address it sent.
+    anonymous caller under a closed posture is refused at exactly the address it sent. One world serves
+    every call, since a refused call changes nothing.
     """
     fs, _root, _data, _inner = await _make_three_mount_trash_fs()
     for head in ("/", "/data", "/top/inner"):
         assert (await fs.set_posture(head, "none", authority=SYSTEM)).success
-    issue, expected = _TRASH_REFUSAL_CALLS[call]
-    found = await issue(fs, ANON if who == "anonymous" else ANN)
-    named = [err.path for err in found.errors]
-    assert all(path is not None and (is_face_trash_path(path) or path in expected) for path in named), named
-    if who == "anonymous":
-        assert found.success is False
-        assert {str(err.path) for err in found.errors} == set(expected)
+    for call, (issue, expected) in _TRASH_REFUSAL_CALLS.items():
+        found = await issue(fs, ANON if who == "anonymous" else ANN)
+        named = [err.path for err in found.errors]
+        assert all(path is not None and (is_face_trash_path(path) or path in expected) for path in named), (call, named)
+        if who == "anonymous":
+            assert found.success is False, call
+            assert {str(err.path) for err in found.errors} == set(expected), call
     await fs.close()
 
 
