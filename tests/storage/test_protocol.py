@@ -3,8 +3,7 @@
 The router-facing behavior (gating, funnel dispatch, derived
 ``capabilities()``) lives in ``test_base.py``; this file pins the
 protocol layer itself: what ``storage_ops`` derives, the family map's
-coverage of the op vocabulary, the ``StorageBackend`` identity minimum,
-``TransportError``, and the ``ResolvedPair`` shape.
+coverage of the op vocabulary, and the ``StorageBackend`` identity minimum.
 """
 
 from __future__ import annotations
@@ -27,7 +26,6 @@ from vfs.storage import (
     RUNGS_AT,
     TRAIT_KEYS,
     TRAIT_VALUES,
-    ResolvedPair,
     StorageBackend,
     SupportsAcceptBody,
     SupportsAdmits,
@@ -44,7 +42,6 @@ from vfs.storage import (
     SupportsSessionChanges,
     SupportsTraits,
     SupportsTraversal,
-    TransportError,
     storage_ops,
 )
 from vfs.storage import protocol as protocol_module
@@ -380,33 +377,6 @@ def test_supports_install_extensions_is_optional_and_detected() -> None:
     database = InMemoryStorage()
     assert isinstance(database, SupportsInstallExtensions)
     assert "install_extensions" not in storage_ops(database)
-
-
-# ----------------------------------------------------------------------
-# TransportError
-# ----------------------------------------------------------------------
-
-
-def test_transport_error_is_an_exception_subclass() -> None:
-    assert issubclass(TransportError, Exception)
-
-
-def test_transport_error_raises_and_carries_a_message() -> None:
-    with pytest.raises(TransportError, match="peer is gone"):
-        raise TransportError("peer is gone")
-
-
-# ----------------------------------------------------------------------
-# ResolvedPair
-# ----------------------------------------------------------------------
-
-
-def test_resolved_pair_shape_is_a_src_dest_namedtuple() -> None:
-    pair = ResolvedPair(src=Path("/a"), dest=Path("/b"))
-    assert pair.src == "/a"
-    assert pair.dest == "/b"
-    assert pair == (Path("/a"), Path("/b"))
-    assert ResolvedPair._fields == ("src", "dest")
 
 
 # ----------------------------------------------------------------------

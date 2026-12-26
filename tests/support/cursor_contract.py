@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 import pytest
 from sqlalchemy import event
 
+from tests.support.legs import Leg, asked_again_on
 from tests.support.statements import is_statistics_statement
 from vfs.authority import Authority, Principal
 from vfs.models import Entry, EntryRow
@@ -216,6 +217,7 @@ class CursorContract:
             assert indexes == {LIVE_CHILDREN}, indexes
             assert visited is None or visited <= 11
 
+    @asked_again_on(Leg.ONE_CONNECTION, "new statistics load into the standing connection, which a file replaces")
     async def test_a_live_page_keeps_its_index_on_statistics_that_predate_a_mass_delete(
         self, storage: DatabaseStorage
     ) -> None:
@@ -559,9 +561,9 @@ class CursorContract:
     # A page the storage refuses before it reads a row
     # ------------------------------------------------------------------
 
-    @pytest.mark.parametrize(
-        ("op", "kwargs"),
-        [
+    async def test_a_bad_page_is_refused_before_any_read(self, storage: DatabaseStorage) -> None:
+        ok(await storage.write(entries=files("/d", 3), parents=True, authority=SYSTEM))
+        bad: list[tuple[str, dict[str, Any]]] = [
             ("ls", {"path": Path("/d"), "limit": 0}),
             ("ls", {"paths": [Path("/d"), Path("/e")], "limit": 2}),
             ("ls", {"path": Path("/d"), "after": Path("/e/x")}),
@@ -571,16 +573,12 @@ class CursorContract:
             ("tree", {"path": Path("/d"), "after": Path("/dx/y")}),
             ("tree", {"path": Path("/d"), "max_depth": 0, "limit": 2}),
             ("glob", {"patterns": ("*",), "limit": 0}),
-        ],
-    )
-    async def test_a_bad_page_is_refused_before_any_read(
-        self, storage: DatabaseStorage, op: str, kwargs: dict[str, Any]
-    ) -> None:
-        ok(await storage.write(entries=files("/d", 3), parents=True, authority=SYSTEM))
-        with recorded(storage) as seen:
-            refused = await getattr(storage, op)(authority=SYSTEM, **kwargs)
-        assert [error.kind for error in refused.errors] == [ErrorKind.invalid], refused.errors
-        assert seen == []
+        ]
+        for op, kwargs in bad:
+            with recorded(storage) as seen:
+                refused = await getattr(storage, op)(authority=SYSTEM, **kwargs)
+            assert [error.kind for error in refused.errors] == [ErrorKind.invalid], (op, kwargs, refused.errors)
+            assert seen == [], (op, kwargs)
 
     async def test_a_trash_listing_resumes_by_path_and_repeats_none(self, storage: DatabaseStorage) -> None:
         for _ in range(3):

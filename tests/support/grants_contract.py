@@ -31,6 +31,7 @@ import pytest
 from sqlalchemy import and_, event, insert, select, text, update
 
 from tests.support.database_helpers import begin_as_writer
+from tests.support.legs import Leg, asked_again_on
 from tests.support.pages import engine_tag, fences
 from tests.support.statements import is_statistics_statement
 from tests.support.statements import recorded as recorded_statements
@@ -81,7 +82,6 @@ from vfs.storage.backends.database import homes as homes_module
 from vfs.storage.backends.database import search as search_module
 from vfs.storage.backends.database.labels import Relabeller, mark_relabel
 from vfs.storage.backends.database.revision import bump_revision
-from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.grants import LEVEL_RANK, MAX_GROUP_DEPTH, GrantLevel, GrantRow, Rights
 from vfs.storage.replace import EditOperation
 from vfs.vid import ABSENT
@@ -341,6 +341,7 @@ class GrantsContract:
         result = await storage.stat(path=Path("/hr/other.md"), authority=SYSTEM)
         assert result.success is True
 
+    @asked_again_on(Leg.SECOND_DRIVER, "the statement binds the caller's roots as lists")
     @needs("grant", "ls")
     async def test_ls_lists_only_what_the_caller_may_see(self, storage: GrantsBackend) -> None:
         await _world(storage)
@@ -379,6 +380,7 @@ class GrantsContract:
         assert _paths(result) <= {"/", "/pub", "/pub/deep", "/pub/deep/x.md"}
         assert "/pub/deep/x.md" in _paths(result)
 
+    @asked_again_on(Leg.SECOND_DRIVER, "the statement binds the caller's roots as lists")
     @needs("grant", "tree")
     async def test_tree_never_admits_a_sibling_that_sorts_inside_a_grant(self, storage: GrantsBackend) -> None:
         # "/pub-x" sorts between "/pub" and "/pub/", "/pub0" just past them:
@@ -394,6 +396,7 @@ class GrantsContract:
         assert "/pub/deep/x.md" in carol
         assert not carol & {"/pub/deep-x", "/pub/deep-x/b.md", "/pub/deep0.md", "/pub/readme.md"}
 
+    @asked_again_on(Leg.SECOND_DRIVER, "the statement binds the caller's roots as lists")
     @needs("grant", "tree")
     async def test_tree_cuts_a_posture_hole_and_keeps_its_siblings(self, storage: GrantsBackend) -> None:
         await _world(storage)
@@ -420,6 +423,7 @@ class GrantsContract:
         assert {"/v1", "/v1/a.md", "/v10", "/v10/b.md"} <= dave
         assert not dave & {"/v100", "/v100/c.md", "/v1-x", "/v1-x/d.md", "/v10-x", "/v10-x/e.md"}
 
+    @asked_again_on(Leg.SECOND_DRIVER, "the statement binds the caller's roots as lists")
     @needs("grant", "tree")
     async def test_tree_shows_an_owned_row_only_where_every_member_sees(self, storage: GrantsBackend) -> None:
         await _world(storage)
@@ -525,20 +529,15 @@ class GrantsContract:
         folded = await storage.glob(patterns=(), scope=scope, case_mode="insensitive", authority=ANON)
         assert _kind(folded) == ErrorKind.unauthenticated
 
-    @needs("grant", "read")
-    async def test_anonymous_is_unauthenticated_on_a_private_mount(self, storage: GrantsBackend) -> None:
-        await _world(storage)
-        result = await storage.read(path=Path("/pub/readme.md"), authority=ANON)
-        assert _kind(result) == ErrorKind.unauthenticated
-
     @needs("grant", "write", "mkedge", "search", "destroy", "move", "copy", "restore", "chmod")
-    @pytest.mark.parametrize("verb", sorted(ANONYMOUS_CALLS))
-    async def test_anonymous_is_unauthenticated_on_every_verb_of_a_private_mount(
-        self, storage: GrantsBackend, verb: str
-    ) -> None:
+    async def test_anonymous_is_unauthenticated_on_every_verb_of_a_private_mount(self, storage: GrantsBackend) -> None:
+        """One world serves every verb, since a refused call changes nothing; the listing at the end shows it."""
         await _world(storage)
-        result = await ANONYMOUS_CALLS[verb](storage)
-        assert _kind(result) == ErrorKind.unauthenticated, verb
+        before = await storage.glob(patterns=("/**",), authority=SYSTEM)
+        for verb, call in ANONYMOUS_CALLS.items():
+            assert _kind(await call(storage)) == ErrorKind.unauthenticated, verb
+        after = await storage.glob(patterns=("/**",), authority=SYSTEM)
+        assert before.success is True and after.rows == before.rows
 
     @needs("grant", "read", "write")
     async def test_a_shared_posture_lets_anyone_read_and_nobody_unnamed_write(self, storage: GrantsBackend) -> None:
@@ -773,7 +772,8 @@ class GrantsContract:
         result = await storage.restore(path=Path("/hr/other.md"), authority=DAVE)
         assert _kind(result) == ErrorKind.permission_denied
 
-    @pytest.mark.parametrize("posture", ["none", "list", "read", "add", "contribute"])
+    # The two ends below read_write: the rungs between them are refused by the same comparison.
+    @pytest.mark.parametrize("posture", ["none", "contribute"])
     @needs("grant", "delete", "destroy")
     async def test_only_the_system_actor_destroys_below_read_write(
         self, storage: GrantsBackend, posture: GrantLevel
@@ -988,6 +988,7 @@ class GrantsContract:
         assert walked == {"/pub", "/pub/deep", "/pub/deep/x.md"}
         assert _kind(await storage.stat(path=Path("/pub/readme.md"), authority=DAVE)) == ErrorKind.not_found
 
+    @asked_again_on(Leg.SECOND_DRIVER, "the driver's row count decides what the change answers")
     @needs("grant", "read")
     async def test_a_posture_held_mid_relabel_is_in_force_before_its_labels_catch_up(
         self, storage: GrantsBackend
@@ -1031,6 +1032,7 @@ class GrantsContract:
         assert "/hr" not in _paths(await storage.tree(path=Path("/"), authority=DAVE))
         assert (await storage.read(path=Path("/hr/case.md"), authority=ANN)).success is True
 
+    @asked_again_on(Leg.SECOND_DRIVER, "the driver's row count decides what the change answers")
     @needs("grant", "write", "mkdir", "copy", "move", "delete", "restore")
     async def test_every_row_carries_the_everyone_level_at_its_path(self, storage: GrantsBackend) -> None:
         # Every mint, transfer and posture change stamps the row with the
@@ -1131,6 +1133,7 @@ class GrantsContract:
                         assert "character string" in message
         assert await _table_snapshot(storage) == before
 
+    @asked_again_on(Leg.SECOND_DRIVER, "the driver binds the name and reads it back")
     @needs("grant", "grants", "add_member", "read", "write")
     async def test_the_widest_lawful_name_is_stored_and_read_back(self, storage: GrantsBackend) -> None:
         """A 255-char four-byte principal, a 255-char group, and a 1,024-byte path store and read back equal."""
@@ -1166,6 +1169,7 @@ class GrantsContract:
                 ).all()
             assert stored == [(wide_group, wide_name)]
 
+    @asked_again_on(Leg.SECOND_DRIVER, "the driver binds the names and reads them back")
     @needs("grant", "write")
     async def test_the_authority_page_query_finds_stored_unlawful_names(self, storage: GrantsBackend) -> None:
         """The SQL audit queries published on authority.md find every legacy unlawful name across all six tables."""
@@ -1568,13 +1572,12 @@ class GrantsContract:
         pair_res = await storage.rungs_at(paths=[owned, absent], authority=PAIR)
         assert pair_res.success is True and pair_res.rungs == {owned: "list", absent: "list"}
 
+    @asked_again_on(Leg.SECOND_DRIVER, "each slice of keys is bound as a list")
     @pytest.mark.slow
     @needs("grant", "set_posture")
     async def test_rungs_at_reads_each_slice_of_keys_once(
         self, storage: GrantsBackend, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        if isinstance(storage, InMemoryStorage):
-            pytest.skip("memory leg is the SQLite engine")
         host = getattr(storage, "_host", None)
         if host is None:
             pytest.skip("backend issues no SQL")
@@ -1893,6 +1896,7 @@ class GrantsContract:
         assert outcomes[-1].success is False
         assert _kind(outcomes[-1]) == ErrorKind.authority_budget
 
+    @asked_again_on(Leg.SECOND_DRIVER, "the driver's row count decides what the change answers")
     @needs("remove_member")
     async def test_removing_a_membership(self, storage: GrantsBackend) -> None:
         await _world(storage)
@@ -2029,6 +2033,7 @@ class GrantsContract:
     # Ranked search — hidden rows never move a visible score
     # ------------------------------------------------------------------
 
+    @asked_again_on(Leg.SECOND_DRIVER, "the statement binds the caller's roots as lists")
     @needs("grant", "search")
     async def test_a_hidden_only_term_never_reaches_the_statistics_export(self, storage: GrantsBackend) -> None:
         await _world(storage)
@@ -2103,6 +2108,7 @@ class GrantsContract:
         # The control: a whole-mount caller counts the new rows, so its scores move.
         assert dict(whole_after)["/pub/bob/probe.md"] != dict(whole_before)["/pub/bob/probe.md"]
 
+    @asked_again_on(Leg.SECOND_DRIVER, "the statement binds the caller's roots as lists")
     @needs("grant", "search", "grep", "write")
     async def test_hidden_dirty_rows_never_change_what_search_and_grep_show(
         self, storage: GrantsBackend, monkeypatch: pytest.MonkeyPatch
@@ -2706,6 +2712,7 @@ class GrantsContract:
     # Rights history — every committed change leaves one certain row
     # ------------------------------------------------------------------
 
+    @asked_again_on(Leg.SECOND_DRIVER, "times and subject rows are bound, inserted in bulk and read back by the driver")
     @needs("grant", "revoke", "set_posture", "add_member", "remove_member")
     async def test_each_rights_change_writes_one_history_row(self, storage: GrantsBackend) -> None:
         """Every row of Decision 5 appends one history row with all fourteen columns and matching instant."""
@@ -2880,6 +2887,7 @@ class GrantsContract:
             row["source_identity"],
         ) == (0, "remove_member", None, "bob", "group:eng", None, None, None, "system", "system", "system", None)
 
+    @asked_again_on(Leg.SECOND_DRIVER, "times and subject rows are bound, inserted in bulk and read back by the driver")
     @needs("grant", "revoke", "set_posture", "add_member", "remove_member")
     async def test_a_change_that_changes_no_row_writes_no_history_row(self, storage: GrantsBackend) -> None:
         """No-op calls, refused calls, and resent keyed calls leave both history tables untouched."""
@@ -2921,6 +2929,7 @@ class GrantsContract:
         assert replayed_revoke.success is True and [e.kind for e in replayed_revoke.errors] == [ErrorKind.replayed]
         assert await _rights_history_rows(storage) == after_revoke
 
+    @asked_again_on(Leg.SECOND_DRIVER, "times and subject rows are bound, inserted in bulk and read back by the driver")
     @needs("grant", "revoke", "set_posture")
     async def test_a_grant_made_again_records_what_it_replaced(self, storage: GrantsBackend) -> None:
         """Each replacement and revoke records the prior row's level and revision, joining back to the prior row."""
@@ -2956,6 +2965,7 @@ class GrantsContract:
         assert len(root_postures) == 2
         assert (root_postures[1]["previous_level"], root_postures[1]["previous_revision"]) == ("read_write", 0)
 
+    @asked_again_on(Leg.SECOND_DRIVER, "times and subject rows are bound, inserted in bulk and read back by the driver")
     @needs("grant", "revoke", "set_posture", "add_member", "remove_member")
     async def test_a_replay_of_the_history_gives_back_the_rights_tables(self, storage: GrantsBackend) -> None:
         """Replaying vfs_rights_history in key order reproduces vfs_grants and vfs_memberships column for column."""
@@ -3013,6 +3023,7 @@ class GrantsContract:
         assert replayed_grants == await _grant_table_rows(storage)
         assert replayed_members == await _membership_table_rows(storage)
 
+    @asked_again_on(Leg.SECOND_DRIVER, "times and subject rows are bound, inserted in bulk and read back by the driver")
     @needs("grant", "revoke")
     async def test_the_rights_history_names_who_made_the_change(self, storage: GrantsBackend) -> None:
         """Edge-token, attested, constructed, and system authorities record actor, kind, provenance, and subjects."""
@@ -3089,6 +3100,7 @@ class GrantsContract:
             )
             assert con_subs == ["ann", "bob"]
 
+    @asked_again_on(Leg.SECOND_DRIVER, "times and subject rows are bound, inserted in bulk and read back by the driver")
     @needs("grant")
     async def test_every_change_made_for_one_principal_is_found_by_its_name(self, storage: GrantsBackend) -> None:
         """Joining vfs_rights_history_subjects by principal_id returns exactly the changes made for that subject."""
@@ -3114,6 +3126,7 @@ class GrantsContract:
             found = [(row.path_prefix, row.actor) for row in (await session.execute(stmt)).all()]
         assert found == [("/one", "alice"), ("/two", "bot")]
 
+    @asked_again_on(Leg.SECOND_DRIVER, "times and subject rows are bound, inserted in bulk and read back by the driver")
     @needs("grant", "revoke")
     async def test_repeated_subject_name_writes_one_rights_history_subject_row(self, storage: GrantsBackend) -> None:
         """Two subject Principals sharing one sub with different kinds/scopes succeed and store one subject row."""
@@ -3139,6 +3152,7 @@ class GrantsContract:
     # A caller's home: made by its first write, beneath a sealed /home
     # ------------------------------------------------------------------
 
+    @asked_again_on(Leg.SECOND_DRIVER, "the home's rows are inserted and counted by the driver")
     @needs("write", "set_posture", "stat")
     async def test_a_first_write_makes_the_home_and_seals_home_once(self, storage: GrantsBackend) -> None:
         await _keeping_homes(storage)
@@ -3182,6 +3196,8 @@ class GrantsContract:
         assert any(error.kind == ErrorKind.replayed for error in again.errors)
         assert not statements.mutations(), "the resend writes nothing more"
 
+    @asked_again_on(Leg.ONE_CONNECTION, "rivals take turns between the sessions that make a home")
+    @asked_again_on(Leg.SECOND_DRIVER, "the driver names the error a rival's row raises")
     @needs("write", "set_posture", "mkdir")
     async def test_first_writes_at_once_leave_one_home_and_one_posture(self, storage: GrantsBackend) -> None:
         await _keeping_homes(storage)
@@ -3470,6 +3486,7 @@ class GrantsContract:
         actual = await storage.write(entries=[Entry(path=Path("/home/cat/x"), content="x")], authority=ANN)
         assert others.success is False and others.errors == actual.errors
 
+    @asked_again_on(Leg.SECOND_DRIVER, "ten thousand rows are inserted in bulk beside the home")
     @pytest.mark.slow
     @needs("write", "set_posture")
     async def test_ten_thousand_entries_beneath_an_unmade_home_make_one_home(

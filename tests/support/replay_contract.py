@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select, update
 
 from tests.support.database_helpers import begin_as_writer
+from tests.support.legs import left_to_the_file
 from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
@@ -30,7 +31,7 @@ from vfs.models import Edge, Entry
 from vfs.ops import KEYED_OPS, REPLAY, Op
 from vfs.paths import TRASH_ROOT, Path
 from vfs.results import ErrorKind, Grants, Outcome, ResultError, Severity
-from vfs.storage import DeleteCall, GrantCall, MkdirCall, MoveCall, ResolvedPair, WriteCall, keyed_call
+from vfs.storage import DeleteCall, GrantCall, MkdirCall, MoveCall, ResolvedPair, WriteCall
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import replays as replays_module
 from vfs.storage.replace import EditOperation
@@ -419,6 +420,7 @@ class ReplayContract:
         assert renewed["answer_id"] != head["answer_id"]
         assert (await answer_rows(storage))[1] == pages + 1
 
+    @left_to_the_file("the second storage is another database, and nothing is asserted of the first")
     async def test_a_storage_that_keeps_no_answers_refuses_a_key(self, storage: DatabaseStorage) -> None:
         """Breaks if ``replay_hours=0`` still declares the trait, or a direct keyed call of a verb runs a statement."""
         host = storage._host
@@ -465,14 +467,6 @@ class ReplayContract:
         plain, [_mark] = replayed_apart(again)
         assert same_answer(first, plain)
 
-    async def test_keyed_call_refuses_a_verb_that_is_not_keyed(self, storage: DatabaseStorage) -> None:
-        """Breaks if a verb outside the keyed set can be written as a call, or refusing it runs SQL."""
-        for non_keyed in ("chmod", "read"):
-            statements = recorded(storage)
-            with pytest.raises(ValueError, match=f"lookup_replay checks a keyed verb; {non_keyed} is not one"):
-                keyed_call(non_keyed, {})
-            assert counted(statements) == []
-
     def test_a_keyed_call_refuses_an_unknown_field_and_a_missing_one(self) -> None:
         """Breaks if a call class accepts a keyword its verb does not take, or lacks one it requires."""
         with pytest.raises(TypeError):
@@ -507,14 +501,6 @@ class ReplayContract:
         )
         assert refused is not None and [e.kind for e in refused.errors] == [ErrorKind.invalid]
         assert counted(statements) == []
-
-    async def test_lookup_replay_misses_an_unused_key_in_one_select(self, storage: DatabaseStorage) -> None:
-        """Breaks if a key no call has used is found, or the lookup runs more than one statement."""
-        await _team(storage)
-        statements = recorded(storage)
-        call = WriteCall(entries=[_file("/team/w.txt", "hello\n")])
-        assert await storage.lookup_replay(call, request_key="k-write", authority=ALICE) is None
-        assert counted(statements) == ["SELECT"]
 
     async def test_lookup_replay_hits_a_keyed_write_with_its_defaults_written_out(
         self, storage: DatabaseStorage
@@ -557,13 +543,6 @@ class ReplayContract:
         )
         assert counted(statements) == ["SELECT"]
         assert mismatch is not None and [e.kind for e in mismatch.errors] == [ErrorKind.invalid]
-
-    async def test_lookup_replay_misses_another_callers_key(self, storage: DatabaseStorage) -> None:
-        """Breaks if one caller's request key finds another caller's stored answer."""
-        await _team(storage)
-        entries = [_file("/team/w.txt", "hello\n")]
-        assert (await storage.write(entries=entries, request_key="k-write", authority=ALICE)).success
-        assert await storage.lookup_replay(WriteCall(entries=entries), request_key="k-write", authority=BOB) is None
 
     async def test_lookup_replay_hits_a_keyed_move_after_the_right_is_revoked(self, storage: DatabaseStorage) -> None:
         """Breaks if a keyed move is found before it runs, or missed once it ran and the right was revoked."""

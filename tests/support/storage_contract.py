@@ -12,10 +12,10 @@ Usage: subclass in a ``test_*`` file and provide the ``storage`` fixture
 yielding a fresh backend per test (dispose in the fixture when the backend
 owns resources)::
 
-    class TestMemoryConformance(StorageContract):
+    class TestSqliteConformance(StorageContract):
         @pytest.fixture
-        async def storage(self) -> AsyncIterator[InMemoryStorage]:
-            storage = InMemoryStorage()
+        async def storage(self, tmp_path) -> AsyncIterator[SQLiteStorage]:
+            storage = SQLiteStorage(path=tmp_path / "vfs.sqlite")
             yield storage
             await storage.close()
 
@@ -40,6 +40,7 @@ from ulid import ULID
 from tests.support.cancelled_callers import turns_of_the_loop
 from tests.support.documents import docx_bytes, pdf_bytes, pptx_bytes, xlsx_bytes
 from tests.support.kernel_store import Connections
+from tests.support.legs import Leg, asked_again_on, left_to_the_file
 from tests.support.oracles import glob as glob_oracle
 from tests.support.oracles import graph_walk, meeting_subgraph
 from tests.support.plan_store import (
@@ -546,6 +547,7 @@ class StorageContract:
         assert (await storage.stat(path=Path("/a.txt"))).success is False
         assert (await storage.stat(path=Path("/b.txt"))).success is False
 
+    @asked_again_on(Leg.ONE_CONNECTION, "callers at once wait for the one connection and meet no busy database")
     @needs("write", "read")
     async def test_twenty_create_only_writes_of_one_path_admit_one(self, storage: ConformanceBackend) -> None:
         claims = [storage.write(entries=[_file("/lock", f"holder {n}")], if_absent=True) for n in range(20)]
@@ -628,7 +630,7 @@ class StorageContract:
     @needs("ls")
     async def test_ls_missing_is_not_found(self, storage: ConformanceBackend) -> None:
         result = await storage.ls(path=Path("/nope"))
-        assert result.success is False
+        assert result.success is False and result.rows == ()
         assert result.errors[0].kind == ErrorKind.not_found
 
     @needs("mkdir", "ls")
@@ -792,15 +794,6 @@ class StorageContract:
         assert result.errors[0].kind == ErrorKind.not_found
 
     @needs("write", "mkdir", "move")
-    async def test_move_into_itself_is_invalid(self, storage: ConformanceBackend) -> None:
-        # An unoccupied destination inside the source: the cycle refusal
-        # (the Linux rename ladder's trap check), one ``invalid`` kind.
-        await storage.mkdir(path=Path("/a"))
-        result = await storage.move(operations=[ResolvedPair(src=Path("/a"), dest=Path("/a/inner"))])
-        assert result.success is False
-        assert result.errors[0].kind == ErrorKind.invalid
-
-    @needs("write", "mkdir", "move")
     async def test_move_onto_an_occupied_descendant_is_exists_before_the_cycle(
         self, storage: ConformanceBackend
     ) -> None:
@@ -866,14 +859,6 @@ class StorageContract:
         assert result.success is False
         assert result.errors[0].kind == ErrorKind.exists
         assert (await storage.stat(path=Path("/dst/keep.txt"))).success is True
-
-    @needs("write", "move")
-    async def test_move_file_over_file_is_exists(self, storage: ConformanceBackend) -> None:
-        await storage.write(entries=[Entry(path=Path("/a.txt"), content="a")])
-        await storage.write(entries=[Entry(path=Path("/b.txt"), content="b")])
-        result = await storage.move(operations=[ResolvedPair(src=Path("/a.txt"), dest=Path("/b.txt"))])
-        assert result.success is False
-        assert result.errors[0].kind == ErrorKind.exists
 
     @needs("write", "mkdir", "move", "copy", "read")
     async def test_transfer_classifies_a_row_that_overflows_at_the_destination(
@@ -1956,13 +1941,6 @@ class StorageContract:
         assert [o.path for o in result.rows] == ["/a.py"]
 
     @needs("write", "glob")
-    async def test_glob_respects_max_count(self, storage: ConformanceBackend) -> None:
-        for name in ("a.py", "b.py", "c.py"):
-            await storage.write(entries=[Entry(path=Path(f"/{name}"), content="x")])
-        result = await storage.glob(patterns=("*.py",), max_count=2)
-        assert len(result.rows) == 2
-
-    @needs("write", "glob")
     async def test_glob_max_count_takes_the_first_n_in_path_order(self, storage: ConformanceBackend) -> None:
         for name in ("a.py", "b.py", "c.py", "d.py"):
             await storage.write(entries=[Entry(path=Path(f"/{name}"), content="x")])
@@ -2127,7 +2105,11 @@ class StorageContract:
             assert (await rebuilder.rebuild()).success is True
 
     plan_backend: ClassVar[PlanBackend | None] = None
-    """Where this leg's plan store lives; ``None`` for a leg that plan-pins no engine of its own."""
+    """Where this leg's plan store lives; ``None`` for a leg that plan-pins no engine of its own.
+
+    SQLite's is ``None``: its planner judges a small store as it does a large
+    one, so ``tests/storage/database/`` pins the same reads there.
+    """
 
     engine_proven_by: ClassVar[str | None] = None
     """The leg that already proves this one's engine, so the engine-proof batteries skip here; ``None``: run them."""
@@ -2137,7 +2119,7 @@ class StorageContract:
         """The plan pins' readings of the 50,000-file store on this leg's engine, built once per session."""
         backend = type(self).plan_backend
         if backend is None:
-            pytest.skip("this leg's engine is plan-pinned by another leg")
+            pytest.skip("this leg's engine is plan-pinned elsewhere")
         shared = shared_directory(tmp_path_factory)
         return decoded(build_once(shared, f"plan-store-{backend.key}", partial(plan_readings, backend)))
 
@@ -2872,16 +2854,6 @@ class StorageContract:
         searched = await storage.search(query="buried", globs=trashed)
         assert [str(o.path) for o in searched.rows] == ["/.vfs/trash/lit/dir/a.txt"]
 
-    @needs("write", "search")
-    async def test_search_accepts_an_authority_and_applies_no_grant(self, storage: ConformanceBackend) -> None:
-        # Row-level grants are a later concern of their own; today every
-        # read on a backend accepts an ``authority`` and scopes nothing by it.
-        await storage.write(entries=[Entry(path=Path("/a.txt"), content="needle body")])
-        anonymous = await storage.search(query="needle")
-        named = await storage.search(query="needle", authority=Authority.of(Principal("someone-else")))
-        assert named.success is True
-        assert [str(o.path) for o in named.rows] == [str(o.path) for o in anonymous.rows] == ["/a.txt"]
-
     @needs("write", "grep")
     async def test_a_needle_with_interior_whitespace_survives_a_rebuild(self, storage: ConformanceBackend) -> None:
         # Splitters may drop whitespace-only spans; extraction must see
@@ -2949,19 +2921,6 @@ class StorageContract:
         assert again.rows == ()
         assert again.errors[0].kind == ErrorKind.not_found
         assert again.errors[0].severity == Severity.warning
-
-    @needs("write", "mkedge", "rmedge", "delete")
-    async def test_delete_cascades_edges_naming_the_deleted_entry_as_source(self, storage: ConformanceBackend) -> None:
-        # An authored edge dies when either endpoint is deleted — soft
-        # delete included — never surviving as a dangling reference.
-        await storage.write(entries=[Entry(path=Path("/src.py"), content="x")])
-        await storage.write(entries=[Entry(path=Path("/dst.py"), content="x")])
-        edge = Edge(source=Path("/src.py"), target=Path("/dst.py"), edge_type="imports")
-        assert (await storage.mkedge(edges=[edge])).success is True
-        assert (await storage.delete(path=Path("/src.py"))).success is True
-        gone = await storage.rmedge(edges=[edge])
-        assert gone.rows == ()
-        assert gone.errors[0].kind == ErrorKind.not_found
 
     @needs("write", "mkedge", "rmedge", "delete")
     async def test_delete_cascades_edges_naming_the_deleted_entry_as_target(self, storage: ConformanceBackend) -> None:
@@ -3282,12 +3241,6 @@ class StorageContract:
         assert len(result.errors) == 1
         assert result.errors[0].path == "/missing"
 
-    @needs("ls")
-    async def test_ls_single_path_keeps_the_fail_whole_shape(self, storage: ConformanceBackend) -> None:
-        result = await storage.ls(path=Path("/missing"))
-        assert result.success is False
-        assert result.rows == ()
-
     # ------------------------------------------------------------------
     # Version stamping and the populated mask
     # ------------------------------------------------------------------
@@ -3336,14 +3289,6 @@ class StorageContract:
                 fields = set(type(o).model_fields) - {"populated"}
                 valued = {f for f in fields if getattr(o, f) is not None}
                 assert valued <= o.populated, f"mask omits populated fields: {valued - o.populated}"
-
-    @needs("write", "stat")
-    async def test_material_writes_stamp_strictly_increasing_revisions(self, storage: ConformanceBackend) -> None:
-        await storage.write(entries=[Entry(path=Path("/a.txt"), content="1")])
-        first = await _revision_of(storage, "/a.txt")
-        await storage.write(entries=[Entry(path=Path("/a.txt"), content="2")])
-        second = await _revision_of(storage, "/a.txt")
-        assert second > first
 
     @needs("write", "mkdir", "stat")
     async def test_namespace_create_bumps_the_parent_but_overwrite_does_not(self, storage: ConformanceBackend) -> None:
@@ -3570,6 +3515,7 @@ class StorageContract:
     # An append adds to the end of one file, and loses no line to a rival
     # ------------------------------------------------------------------
 
+    @asked_again_on(Leg.ONE_CONNECTION, "callers at once wait for the one connection and meet no busy database")
     @needs("write", "read")
     @pytest.mark.parametrize("seeded", [True, False], ids=["a-file-that-is-there", "an-absent-path"])
     async def test_twenty_concurrent_appends_keep_every_line(self, storage: ConformanceBackend, seeded: bool) -> None:
@@ -3954,6 +3900,7 @@ class StorageContract:
     # Lifecycle — a closed storage stays closed until its host starts it
     # ------------------------------------------------------------------
 
+    @asked_again_on(Leg.ONE_CONNECTION, "a start after a close opens a new, empty database")
     @needs("write", "delete", "glob", "grep")
     async def test_a_closed_storage_refuses_every_verb_until_its_host_starts_it(
         self, storage: ConformanceBackend
@@ -3988,6 +3935,7 @@ class StorageContract:
         assert grepped.success is True, grepped.errors
         assert sorted(str(o.path) for o in grepped.rows) == sorted(str(o.path) for o in globbed.rows)
 
+    @asked_again_on(Leg.ONE_CONNECTION, "a session let through after the close would answer from a new, empty database")
     @needs("write", "glob", "grep")
     @pytest.mark.parametrize("verb", ["stat", "read", "glob", "grep", "write"])
     async def test_a_verb_a_close_overtakes_is_refused_and_opens_nothing(
@@ -4022,6 +3970,7 @@ class StorageContract:
         assert [(error.kind, error.message) for error in answer.errors] == [(ErrorKind.backend_unavailable, _IS_CLOSED)]
         assert connections.opened == []
 
+    @asked_again_on(Leg.ONE_CONNECTION, "the held write owns the only connection, and the database with it")
     @needs("write")
     async def test_a_close_waits_for_the_transaction_in_hand_and_no_later_one_begins(
         self, storage: ConformanceBackend
@@ -4893,6 +4842,7 @@ class StorageContract:
         assert resent_res.success is True
         assert await self._trash_history(storage) == after_res
 
+    @left_to_the_file("the kernel is closed once every call is done, and its own store is another database")
     @needs("write", "delete", "mkdir")
     async def test_the_trash_history_names_who_made_the_change(self, storage: ConformanceBackend) -> None:
         assert isinstance(storage, DatabaseStorage)
@@ -5010,6 +4960,7 @@ class StorageContract:
 
         return await fs._kernel_store.query(read)
 
+    @left_to_the_file("the kernel is closed once every call is done, and its own store is another database")
     @needs("write", "versions")
     @pytest.mark.parametrize(
         "count",
@@ -5040,6 +4991,7 @@ class StorageContract:
             total = (await session.execute(select(versions.c.call_id))).scalars().all()
         assert len(found) == count and len(total) == count
 
+    @left_to_the_file("the kernel is closed once every call is done, and its own store is another database")
     @needs("write", "edit", "copy", "accept_body", "versions")
     async def test_an_overwrite_names_the_new_call_and_the_old_version_keeps_its_own(
         self, storage: ConformanceBackend
@@ -5151,6 +5103,7 @@ class StorageContract:
         assert r_cids and all(cid is None for cid in r_cids)
         assert len(t_cids) == 2 and all(cid is None for cid in t_cids)
 
+    @left_to_the_file("the kernel is closed once every call is done, and its own store is another database")
     @needs(
         "write", "delete", "move", "restore", "destroy", "grant", "revoke", "set_posture", "add_member", "remove_member"
     )

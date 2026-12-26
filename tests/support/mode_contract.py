@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import func, select
 
 from tests.support.commit_worlds import row_at
+from tests.support.legs import Leg, asked_again_on
 from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
 from vfs.models import Entry
@@ -396,6 +397,7 @@ class ModeContract:
     # Scale
     # ------------------------------------------------------------------
 
+    @asked_again_on(Leg.SECOND_DRIVER, "ten thousand keys are bound in one statement")
     @pytest.mark.slow
     @needs("chmod", "write")
     async def test_chmod_of_ten_thousand_files_is_one_lock_and_one_update(self, storage: Any) -> None:

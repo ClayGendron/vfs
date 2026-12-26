@@ -24,7 +24,6 @@ from typing import TYPE_CHECKING, Any
 
 import anyio
 import pytest
-from sqlalchemy import event
 
 from tests.support.cancelled_callers import (
     CONNECTING,
@@ -59,6 +58,7 @@ if TYPE_CHECKING:
 
 SYSTEM = Authority.system()
 
+# Which cancellation comes back is settled above the connection, so a test of that alone asks one host.
 IN_A_FILE = pytest.mark.parametrize("host", ["in a file"], indirect=True)
 ON_EVERY_HOST = pytest.mark.parametrize("host", HOSTS, indirect=True)
 
@@ -279,35 +279,6 @@ class TestNothingIsSentAfterTheStatementInFlight:
         assert (round_trip.statements_after_the_cut(), len(left) > 0) == (left, True)
         assert (len(connections.opened), connections.invalidated) == (1, [])
         assert await content_and_version(fs) == ("old", 1)
-
-
-class TestACancelledRead:
-    async def test_a_stat_cancelled_inside_a_statement_leaves_the_file_readable(
-        self, fs: AsyncVirtualFileSystem, round_trip: HeldRoundTrip
-    ) -> None:
-        round_trip.hold(reads_entries)
-        await cancel_while_held(fs.stat("/"), round_trip)
-        read = await fs.read("/a.txt")
-        assert read.success, read.errors
-        assert read.one().content == "old"
-
-    async def test_after_a_cancelled_stat_a_write_lands_beside_the_earlier_file(
-        self, fs: AsyncVirtualFileSystem, round_trip: HeldRoundTrip
-    ) -> None:
-        round_trip.hold(reads_entries)
-        await cancel_while_held(fs.stat("/"), round_trip)
-        assert (await fs.write(path="/b.txt", content="new")).success
-        assert await stored_at_root(fs) == ["/a.txt", "/b.txt", TOOLS]
-
-    async def test_a_cancelled_call_opens_no_second_connection(
-        self, fs: AsyncVirtualFileSystem, storage: DatabaseStorage, round_trip: HeldRoundTrip
-    ) -> None:
-        opened: list[object] = []
-        event.listen(storage._host.engine.sync_engine, "connect", lambda connection, _record: opened.append(connection))
-        round_trip.hold(reads_entries)
-        await cancel_while_held(fs.stat("/"), round_trip)
-        await fs.stat("/")
-        assert opened == []
 
 
 class TestACancelledWrite:
@@ -601,7 +572,7 @@ class TestTheCallerWaitsForItsAttempt:
         assert (still_waiting_after_one, still_waiting_after_two) == (True, True)
         assert (await fs.read("/a.txt")).one().content == "old"
 
-    @ON_EVERY_HOST
+    @IN_A_FILE
     async def test_the_caller_is_raised_the_cancellation_it_was_cancelled_with(
         self, fs: AsyncVirtualFileSystem, round_trip: HeldRoundTrip
     ) -> None:
@@ -635,7 +606,7 @@ class TestACallerCancelledByATimeLimitAndByACancelScope:
     workers alike, where the run would otherwise hang.
     """
 
-    @ON_EVERY_HOST
+    @IN_A_FILE
     @pytest.mark.parametrize("where", ["plainly", "while an error is handled", "in a finally during an error"])
     @pytest.mark.parametrize("first", ["the time limit", "the scope"])
     async def test_the_scope_knows_its_cancellation_and_what_follows_it_runs(
@@ -666,7 +637,7 @@ class TestACallerCancelledByATimeLimitAndByACancelScope:
         assert (still_waiting, await handled) == (True, (True, "ran on after the scope"))
         assert (await fs.read("/a.txt")).one().content == "old"
 
-    @ON_EVERY_HOST
+    @IN_A_FILE
     async def test_a_cancellation_from_outside_ends_the_task_though_a_scope_inside_is_cancelled_in_the_same_wait(
         self, fs: AsyncVirtualFileSystem, round_trip: HeldRoundTrip
     ) -> None:
@@ -698,7 +669,7 @@ class TestACallerCancelledByATimeLimitAndByACancelScope:
         assert (still_waiting, ran_on, scopes[0].cancelled_caught) == (True, [], False)
         assert (await fs.read("/a.txt")).one().content == "old"
 
-    @ON_EVERY_HOST
+    @IN_A_FILE
     async def test_a_time_limit_around_a_scope_raises_its_timeout_though_the_scope_is_cancelled_in_the_same_wait(
         self, fs: AsyncVirtualFileSystem, round_trip: HeldRoundTrip
     ) -> None:

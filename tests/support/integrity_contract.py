@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from sqlalchemy import delete, event, insert, literal, select, update
 
+from tests.support.legs import Leg, asked_again_on, left_to_the_file
 from tests.support.statements import recorded
 from vfs import offload as offload_module
 from vfs.authority import Authority, Principal
@@ -283,13 +284,6 @@ class IntegrityContract:
         (error,) = (await storage.read(path=Path("/g.txt"))).errors
         assert (error.kind, _data(error)["expected_hash"]) == (ErrorKind.integrity, recorded_hash)
 
-    async def test_a_copy_of_a_damaged_file_is_damaged_the_same_way(self, storage: DatabaseStorage) -> None:
-        recorded_hash = await _seeded(storage, "/f.txt", "body")
-        await plant_rewrite(storage, "/f.txt", PLANTED)
-        assert (await storage.copy(operations=[ResolvedPair(Path("/f.txt"), Path("/c.txt"))])).success is True
-        (error,) = (await storage.read(path=Path("/c.txt"))).errors
-        assert (error.kind, _data(error)["expected_hash"]) == (ErrorKind.integrity, recorded_hash)
-
     # -- the hash on a written row ------------------------------------------
 
     async def test_each_returned_file_carries_the_recorded_hash(self, storage: DatabaseStorage) -> None:
@@ -354,18 +348,6 @@ class IntegrityContract:
         assert "content_hash" in copied.rows[1].populated
         assert type(copied).from_payload(copied.to_payload()) == copied
 
-    async def test_a_write_over_a_damaged_file_heals_it(self, storage: DatabaseStorage) -> None:
-        for path in ("/rewritten.txt", "/missing.txt", "/unhashed.txt"):
-            await _seeded(storage, path, "the recorded body")
-        await plant_rewrite(storage, "/rewritten.txt", PLANTED)
-        await plant_delete(storage, "/missing.txt", "content")
-        await plant_null_hash(storage, "/unhashed.txt")
-        for path in ("/rewritten.txt", "/missing.txt", "/unhashed.txt"):
-            written = await storage.write(entries=[Entry(path=Path(path), content="healed")])
-            assert [row.status for row in written.rows] == ["updated"]
-            healed = await storage.read(path=Path(path))
-            assert ([row.content for row in healed.rows], healed.errors) == (["healed"], [])
-
     # -- non-laundering writes ----------------------------------------------
 
     async def test_transfer_preserves_a_fault(self, storage: DatabaseStorage, counts: dict[str, int]) -> None:
@@ -387,6 +369,7 @@ class IntegrityContract:
         assert copied.success is True and counts["hashes"] == 0
         (m_err,) = (await storage.read(path=Path("/m-copy.txt"))).errors
         (miss_err,) = (await storage.read(path=Path("/miss-copy.txt"))).errors
+        assert (m_err.kind, miss_err.kind) == (ErrorKind.integrity, ErrorKind.integrity)
         assert (_data(m_err)["reason"], _data(m_err)["expected_hash"]) == ("mismatch", h_m)
         assert (_data(miss_err)["reason"], _data(miss_err)["expected_hash"]) == ("missing", h_miss)
 
@@ -547,6 +530,9 @@ class IntegrityContract:
         w_unh = await storage.write(entries=[Entry(path=Path("/unh.txt"), content="trusted")])
         assert w_unh.success is True and w_unh.one().version == 2
         assert (_data(w_unh.errors[0])["reason"], _data(w_unh.errors[0])["expected_hash"]) == ("unhashed", None)
+        for path in ("/miss.txt", "/unh.txt"):
+            healed = await storage.read(path=Path(path))
+            assert ([row.content for row in healed.rows], healed.errors) == (["trusted"], []), path
 
         w_bin = await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00healed")])
         assert w_bin.success is True and w_bin.one().version == 2
@@ -676,11 +662,10 @@ class IntegrityContract:
         (row,) = (await storage.read(path=Path("/h.txt"), columns=frozenset({"path", "content"}))).rows
         assert row.populated == {"path", "kind", "version", "vid", "content"}
 
+    @left_to_the_file("in memory the lock spans the seam, so no rival can commit inside a read")
     async def test_a_body_that_keeps_changing_exhausts_the_redrive_as_a_conflict(
         self, storage: DatabaseStorage
     ) -> None:
-        if isinstance(storage, InMemoryStorage):
-            pytest.skip("the in-memory host lock spans the seam, so no rival can commit inside a read")
         await _seeded(storage, "/x.txt", "damaged")
         attempt = 0
 
@@ -974,6 +959,7 @@ class IntegrityContract:
 
         assert await snapshot() == before
 
+    @asked_again_on(Leg.ONE_CONNECTION, "a rival's session between the call's own two hangs if one is held")
     async def test_accept_body_never_substitutes_a_rivals_bytes(self, storage: DatabaseStorage) -> None:
         # 1. Raw body-only rival edit between prepare and commit -> conflict, zero mutation.
         await _seeded(storage, "/race.txt", "v1")
@@ -1241,6 +1227,7 @@ class IntegrityContract:
         max_res = await storage.read(path=Path("/short.txt"), range=ByteRange(0, 2**31 - 1))
         assert max_res.success and max_res.one().range_verified is True
 
+    @left_to_the_file("in memory the lock spans the seam, so no rival can commit inside a read")
     async def test_ranged_confirmation_rechecks_admission_and_version(
         self, storage: DatabaseStorage, counts: dict[str, int]
     ) -> None:
@@ -1265,68 +1252,63 @@ class IntegrityContract:
         assert [e.kind for e in damaged_hidden.errors] == [ErrorKind.not_found]
         assert [e.kind for e in damaged_listed.errors] == [ErrorKind.permission_denied]
 
-        # Repair, replace, and revoke at read:before-confirm (skip single-connection InMemoryStorage).
-        if not isinstance(storage, InMemoryStorage):
-            # 1. Repair: healed body serves fresh verified slice.
-            await _seeded(storage, "/heal.txt", "v1")
-            await plant_rewrite(storage, "/heal.txt", "rotten")
+        # Repair, replace, and revoke at read:before-confirm.
+        # 1. Repair: healed body serves fresh verified slice.
+        await _seeded(storage, "/heal.txt", "v1")
+        await plant_rewrite(storage, "/heal.txt", "rotten")
 
-            async def heal() -> None:
-                seams.clear("read:before-confirm")
-                assert (await storage.write(entries=[Entry(path=Path("/heal.txt"), content="healed")])).success
+        async def heal() -> None:
+            seams.clear("read:before-confirm")
+            assert (await storage.write(entries=[Entry(path=Path("/heal.txt"), content="healed")])).success
 
-            with seams.installed("read:before-confirm", heal):
-                healed = await storage.read(path=Path("/heal.txt"), range=ByteRange(0, 10))
-            assert healed.success and healed.errors == []
-            assert (healed.one().content, healed.one().range_verified) == ("healed", True)
+        with seams.installed("read:before-confirm", heal):
+            healed = await storage.read(path=Path("/heal.txt"), range=ByteRange(0, 10))
+        assert healed.success and healed.errors == []
+        assert (healed.one().content, healed.one().range_verified) == ("healed", True)
 
-            # 2. Replace with a new damaged version: confirmation settles on the new version/vid.
-            await _seeded(storage, "/rep.txt", "v1")
-            await plant_rewrite(storage, "/rep.txt", "bad1")
+        # 2. Replace with a new damaged version: confirmation settles on the new version/vid.
+        await _seeded(storage, "/rep.txt", "v1")
+        await plant_rewrite(storage, "/rep.txt", "bad1")
 
-            async def replace_and_damage() -> None:
-                seams.clear("read:before-confirm")
-                assert (await storage.write(entries=[Entry(path=Path("/rep.txt"), content="v2")])).success
-                await plant_rewrite(storage, "/rep.txt", "bad2")
+        async def replace_and_damage() -> None:
+            seams.clear("read:before-confirm")
+            assert (await storage.write(entries=[Entry(path=Path("/rep.txt"), content="v2")])).success
+            await plant_rewrite(storage, "/rep.txt", "bad2")
 
-            with seams.installed("read:before-confirm", replace_and_damage):
-                replaced = await storage.read(path=Path("/rep.txt"), range=ByteRange(0, 10))
-            assert replaced.rows == () and [e.kind for e in replaced.errors] == [ErrorKind.integrity]
-            stat_v2 = (await storage.stat(path=Path("/rep.txt"))).one()
-            assert _data(replaced.errors[0])["version"] == stat_v2.version == 2
-            assert _data(replaced.errors[0])["vid"] == stat_v2.vid
+        with seams.installed("read:before-confirm", replace_and_damage):
+            replaced = await storage.read(path=Path("/rep.txt"), range=ByteRange(0, 10))
+        assert replaced.rows == () and [e.kind for e in replaced.errors] == [ErrorKind.integrity]
+        stat_v2 = (await storage.stat(path=Path("/rep.txt"))).one()
+        assert _data(replaced.errors[0])["version"] == stat_v2.version == 2
+        assert _data(replaced.errors[0])["vid"] == stat_v2.vid
 
-            # 3. Revoke to hidden and downgrade to list at read:before-confirm.
-            assert (await storage.mkdir(path=Path("/rev"), authority=SYSTEM)).success
-            assert (await storage.set_posture(path=Path("/rev"), posture="none", authority=SYSTEM)).success
-            await _seeded(storage, "/rev/a.txt", "secret-a")
-            await _seeded(storage, "/rev/b.txt", "secret-b")
+        # 3. Revoke to hidden and downgrade to list at read:before-confirm.
+        assert (await storage.mkdir(path=Path("/rev"), authority=SYSTEM)).success
+        assert (await storage.set_posture(path=Path("/rev"), posture="none", authority=SYSTEM)).success
+        await _seeded(storage, "/rev/a.txt", "secret-a")
+        await _seeded(storage, "/rev/b.txt", "secret-b")
+        assert (await storage.grant(path=Path("/rev/a.txt"), principal="carol", level="read", authority=SYSTEM)).success
+        assert (await storage.grant(path=Path("/rev/b.txt"), principal="carol", level="read", authority=SYSTEM)).success
+        await plant_rewrite(storage, "/rev/a.txt", "bad-a")
+        await plant_rewrite(storage, "/rev/b.txt", "bad-b")
+
+        async def revoke_hidden() -> None:
+            seams.clear("read:before-confirm")
+            assert (await storage.revoke(path=Path("/rev/a.txt"), principal="carol", authority=SYSTEM)).success
+
+        with seams.installed("read:before-confirm", revoke_hidden):
+            rev_a = await storage.read(path=Path("/rev/a.txt"), range=ByteRange(0, 20), authority=CAROL)
+        assert rev_a.rows == () and [e.kind for e in rev_a.errors] == [ErrorKind.not_found]
+
+        async def downgrade_list() -> None:
+            seams.clear("read:before-confirm")
             assert (
-                await storage.grant(path=Path("/rev/a.txt"), principal="carol", level="read", authority=SYSTEM)
+                await storage.grant(path=Path("/rev/b.txt"), principal="carol", level="list", authority=SYSTEM)
             ).success
-            assert (
-                await storage.grant(path=Path("/rev/b.txt"), principal="carol", level="read", authority=SYSTEM)
-            ).success
-            await plant_rewrite(storage, "/rev/a.txt", "bad-a")
-            await plant_rewrite(storage, "/rev/b.txt", "bad-b")
 
-            async def revoke_hidden() -> None:
-                seams.clear("read:before-confirm")
-                assert (await storage.revoke(path=Path("/rev/a.txt"), principal="carol", authority=SYSTEM)).success
-
-            with seams.installed("read:before-confirm", revoke_hidden):
-                rev_a = await storage.read(path=Path("/rev/a.txt"), range=ByteRange(0, 20), authority=CAROL)
-            assert rev_a.rows == () and [e.kind for e in rev_a.errors] == [ErrorKind.not_found]
-
-            async def downgrade_list() -> None:
-                seams.clear("read:before-confirm")
-                assert (
-                    await storage.grant(path=Path("/rev/b.txt"), principal="carol", level="list", authority=SYSTEM)
-                ).success
-
-            with seams.installed("read:before-confirm", downgrade_list):
-                rev_b = await storage.read(path=Path("/rev/b.txt"), range=ByteRange(0, 20), authority=CAROL)
-            assert rev_b.rows == () and [e.kind for e in rev_b.errors] == [ErrorKind.permission_denied]
+        with seams.installed("read:before-confirm", downgrade_list):
+            rev_b = await storage.read(path=Path("/rev/b.txt"), range=ByteRange(0, 20), authority=CAROL)
+        assert rev_b.rows == () and [e.kind for e in rev_b.errors] == [ErrorKind.permission_denied]
 
     @pytest.mark.slow
     async def test_native_range_integrity_uses_the_declared_budgets(

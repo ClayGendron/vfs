@@ -19,6 +19,7 @@ import pytest
 from sqlalchemy import event, func, select
 
 from tests.support.integrity_contract import plant_rewrite
+from tests.support.legs import Leg, asked_again_on
 from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
 from vfs.models import Edge, Entry
@@ -71,6 +72,7 @@ class ToolEntriesContract:
         assert all(step.success for step in steps), [step.errors for step in steps]
         assert await _marks(store, "/data/w", "/data/d", "/data/x", "/bin/t") == [False, False, False, True]
 
+    @asked_again_on(Leg.SECOND_DRIVER, "the storage reads the driver's own row count")
     async def test_the_write_of_tools_marks_each_entry_and_no_directory(self, storage: StorageBackend) -> None:
         store = cast("DatabaseStorage", storage)
         store.keep_tools()
@@ -219,6 +221,8 @@ class ToolEntriesContract:
         statuses = [[c.status for c in answer.rows if c.path == Path("/bin/a")] for answer in (marked, again)]
         assert statuses == [["unchanged"], ["unchanged"]], statuses
 
+    @asked_again_on(Leg.ONE_CONNECTION, "callers at once wait for the one connection and meet no busy database")
+    @asked_again_on(Leg.SECOND_DRIVER, "the driver names the error a rival's row raises")
     async def test_writers_of_the_same_tools_at_once_leave_one_row_each(self, storage: StorageBackend) -> None:
         store = cast("DatabaseStorage", storage)
         store.keep_tools()
