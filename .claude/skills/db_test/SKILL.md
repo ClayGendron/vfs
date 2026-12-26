@@ -90,6 +90,11 @@ VFS_TEST_POSTGRES_PSYCOPG_URL="postgresql+psycopg://vfs:vfs@localhost:15419/vfs"
   uv run pytest -m postgres_psycopg --tb=short
 ```
 
+On Linux, take the URL from the container's own address instead, as CI
+does: `VFS_TEST_POSTGRES_URL="$(scripts/postgres_url.sh postgres asyncpg)"`.
+The published port passes docker's proxy, which doubles each round trip.
+Docker Desktop does not route to that address, so a Mac keeps the port.
+
 A healthy leg matches the sqlite leg's pass count, with the same
 capability skips. The leg is reentrant: vfs's table names are fixed,
 so each test gets a schema of its own (`vfs_t_<hex>`,

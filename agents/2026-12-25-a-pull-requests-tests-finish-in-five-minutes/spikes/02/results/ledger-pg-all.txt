@@ -1,0 +1,67 @@
+processor, own 781 s, child processes 18 s
+bucket	times	wall_s	thread_processor_s	ms_each
+test protocol	1739	1075.28	766.01	618.33
+statement sent	337983	455.95	256.96	1.35
+sent: postgresql SELECT	182725	229.34	143.30	1.26
+first touch	1823	127.77	45.82	70.09
+gc generation 2	135	106.24	106.03	786.96
+statement compiled	66359	90.55	90.27	1.36
+sent: postgresql INSERT	63891	89.09	41.68	1.39
+sent: postgresql UPDATE	48729	65.87	24.96	1.35
+create_all	1797	58.46	3.00	32.53
+gc generation 1	3521	23.61	23.50	6.71
+sent: postgresql WITH	5978	22.96	9.56	3.84
+connection opened	2369	19.98	11.47	8.43
+gc generation 0	38736	18.53	18.43	0.48
+sent: postgresql SAVEPOINT	9261	14.23	13.38	1.54
+sent: postgresql RELEASE	9224	12.48	11.39	1.35
+host closed	3944	8.62	2.82	2.18
+sent: sqlite SELECT	1460	5.08	4.28	3.48
+sent: postgresql DELETE	7603	4.69	2.13	0.62
+sent: postgresql ANALYZE	78	3.11	0.04	39.82
+sent: sqlite INSERT	1437	2.28	1.88	1.59
+sent: sqlite BEGIN	775	1.22	0.96	1.58
+host built	1959	1.09	1.08	0.56
+sent: postgresql EXPLAIN	297	0.97	0.19	3.27
+sent: postgresql CREATE TABLE	558	0.86	0.22	1.55
+sent: postgresql LOCK	1346	0.78	0.33	0.58
+engine made	2524	0.72	0.72	0.28
+sent: sqlite WITH	40	0.71	0.69	17.83
+sent: postgresql SET	1959	0.54	0.37	0.28
+sent: sqlite PRAGMA	901	0.48	0.32	0.53
+sent: postgresql CREATE INDEX	565	0.44	0.19	0.78
+ddl compiled	1396	0.26	0.26	0.19
+vfs tables built	1959	0.26	0.25	0.13
+sent: postgresql DROP SCHEMA	19	0.15	0.01	7.84
+sent: sqlite ANALYZE	191	0.10	0.06	0.51
+file system built	158	0.08	0.08	0.54
+sent: postgresql CREATE ROLE	16	0.06	0.01	3.74
+kernel store built	477	0.05	0.05	0.11
+sent: postgresql PREPARE	60	0.05	0.01	0.90
+sent: sqlite SAVEPOINT	168	0.05	0.03	0.32
+sent: sqlite RELEASE	168	0.05	0.03	0.29
+sent: postgresql CREATE UNIQUE	45	0.04	0.02	0.98
+sent: sqlite CREATE TABLE	79	0.04	0.02	0.48
+sent: postgresql DROP OWNED	16	0.03	0.01	2.07
+sent: sqlite CREATE INDEX	80	0.03	0.02	0.38
+sent: postgresql DO	15	0.03	0.00	1.81
+sent: postgresql DEALLOCATE	60	0.02	0.01	0.34
+sent: sqlite UPDATE	47	0.02	0.01	0.42
+sent: postgresql ALTER TABLE	37	0.02	0.01	0.51
+sent: postgresql --	3	0.02	0.00	6.15
+sent: postgresql GRANT	23	0.02	0.01	0.70
+sent: postgresql ROLLBACK	37	0.01	0.01	0.40
+sent: sqlite DELETE	25	0.01	0.01	0.45
+sent: postgresql DROP ROLE	16	0.01	0.00	0.63
+sent: postgresql CREATE SCHEMA	13	0.01	0.01	0.71
+sent: postgresql SHOW	23	0.01	0.00	0.31
+sent: postgresql VACUUM	1	0.01	0.00	7.23
+sent: sqlite CREATE UNIQUE	6	0.00	0.00	0.29
+sent: postgresql DROP INDEX	2	0.00	0.00	0.87
+sent: postgresql REVOKE	3	0.00	0.00	0.55
+sent: postgresql CREATE EXTENSION	2	0.00	0.00	0.62
+sent: postgresql ALTER ROLE	1	0.00	0.00	0.48
+sqlite rollback	368	0.00	0.00	0.00
+sqlite commit	572	0.00	0.00	0.00
+postgresql rollback	30661	0.00	0.00	0.00
+postgresql commit	25755	0.00	0.00	0.00

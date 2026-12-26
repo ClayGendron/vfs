@@ -766,6 +766,7 @@ class TestTheFilteredScanIsPaged:
 
 
 class TestTheTestInTheStatement:
+    @pytest.mark.usefixtures("statements_of_one_engine")
     async def test_ten_patterns_take_no_more_of_the_statement_cache_than_one(self, storage: DatabaseStorage) -> None:
         """Guards: a compiled statement kept for each pattern, each pushing out one that is used again."""
         await _write(storage, PLAIN)

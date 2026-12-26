@@ -79,7 +79,8 @@ async def test_a_rewind_answers_what_it_removed_and_the_turns_page_shows_the_res
     for number in range(1, 5):
         await session.start_turn(f"msg_{number}")
         assert (await session.read("/a.md")).success
-    await fs._kernel_store.drain()
+        # A later stamp of a path replaces one that still waits, so each turn's is stored before the next.
+        await fs._kernel_store.drain()
 
     answer = await session.rewind(before_turn="msg_3")
 

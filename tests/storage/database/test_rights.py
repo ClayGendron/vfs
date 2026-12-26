@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 import asyncpg
 import pytest
 import pytest_asyncio
-from sqlalchemy import and_, delete, event, insert, select, update
+from sqlalchemy import and_, delete, event, insert, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1387,11 +1387,36 @@ class TestHiddenRoadCost:
         Guards a road check that selects the rows at each hidden directory's
         path with no side, which reads each deleted row at that path: about
         four SQLite steps a row, where the pages that hold them add a few.
+        Both worlds are counted with no planner statistics: a pass in the
+        background lands them in the larger world alone, at no set moment.
         """
+        monkeypatch.setattr(EngineHost, "statistics_enabled", property(lambda _host: False))
         costs = []
         for deleted in (0, _DELETED):
             async with _engine_storage(engine, tmp_path / str(deleted)) as storage:
                 await _hidden_world(storage, deleted)
+                costs.append(await _listing_cost(storage, monkeypatch, verb))
+        (answered, statements, returned, steps), (answered_after, statements_after, returned_after, steps_after) = costs
+        assert (answered, statements, returned) == (answered_after, statements_after, returned_after)
+        assert steps_after - steps < _DELETED // 10
+
+    @pytest.mark.parametrize("verb", ["ls", "glob", "tree"])
+    async def test_with_planner_statistics_twice_the_deleted_rows_cost_the_listing_no_more(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, verb: str
+    ) -> None:
+        """Twice the deleted rows at the hidden ``/p`` cost the listing no step more once SQLite plans from statistics.
+
+        Guards the same road check under the plan the statistics choose. That
+        plan may cost a fixed sum more than the plan without them, so two
+        worlds that both hold deleted rows are compared, each after its pass.
+        """
+        costs = []
+        for deleted in (_DELETED // 2, _DELETED):
+            async with _engine_storage("sqlite", tmp_path / str(deleted)) as storage:
+                await _hidden_world(storage, deleted)
+                await storage._host.settle_statistics()
+                # Below STATISTICS_VERSION the engine runs no pass, and the test repeats the one above.
+                assert storage._host.statistics_enabled is False or await _entry_statistics(storage) > 0
                 costs.append(await _listing_cost(storage, monkeypatch, verb))
         (answered, statements, returned, steps), (answered_after, statements_after, returned_after, steps_after) = costs
         assert (answered, statements, returned) == (answered_after, statements_after, returned_after)
@@ -1700,6 +1725,16 @@ async def _hidden_world(storage: DatabaseStorage, deleted: int) -> None:
         assert (await storage.set_posture(path=Path(path), posture=level, authority=SYSTEM)).success is True
 
 
+async def _entry_statistics(storage: DatabaseStorage) -> int:
+    """How many rows of planner statistics SQLite holds for the entries table; none before the first pass."""
+    async with storage._host.session_factory() as session:
+        held = "SELECT count(*) FROM sqlite_schema WHERE name = 'sqlite_stat1'"
+        if (await session.execute(text(held))).scalar_one() == 0:
+            return 0
+        counted = text("SELECT count(*) FROM sqlite_stat1 WHERE tbl = :entries")
+        return (await session.execute(counted, {"entries": storage._host.tables.entry.name})).scalar_one()
+
+
 async def _listing_cost(storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch, verb: str) -> tuple[Any, ...]:
     """ann's *verb* of ``/``: what it answers, its statements, the rows they return, and their SQLite steps in all."""
     statements: list[tuple[str, Any]] = []
@@ -1992,8 +2027,12 @@ async def test_refused_beneath_paginates_colliding_paths_losslessly(monkeypatch:
 # ---------------------------------------------------------------------------
 
 
-async def test_a_lookup_by_subject_reads_the_index(tmp_path: pathlib.Path) -> None:
-    """SQLite query plan for a subject lookup names ix_vfs_rights_history_subjects_principal."""
+async def test_a_lookup_by_subject_reads_the_index(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SQLite query plan for a subject lookup names ix_vfs_rights_history_subjects_principal.
+
+    The plan is asked for with no statistics: with them, a scan of the one row there is costs least.
+    """
+    monkeypatch.setattr(EngineHost, "statistics_enabled", property(lambda _host: False))
     storage = DatabaseStorage(url=_url(tmp_path))
     try:
         assert (await storage.grant(path=Path("/eng"), principal="bob", level="read", authority=_ANN)).success is True
@@ -2265,6 +2304,8 @@ async def test_removing_a_nested_group_rewrites_only_the_pairs_its_edge_can_supp
     edges += [("group:left", "group:top"), ("group:right", "group:top")]
     for member, group in edges:
         assert (await storage.add_member(group=group, member=member, authority=SYSTEM)).success is True
+    # The store has one connection: a statistics pass still open on it refuses this one its transaction.
+    await storage._host.settle_statistics()
     engine = storage._host.engine
     async with engine.begin() as connection:
         await connection.exec_driver_sql("CREATE TABLE closure_writes (what TEXT)")

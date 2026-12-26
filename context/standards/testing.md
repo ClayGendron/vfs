@@ -57,7 +57,17 @@ Pinned mutations also land as rows in [mutant-ledger.md](mutant-ledger.md) (inte
 
 ## Engine legs are reentrant
 
-vfs's table names are fixed (`vfs_*`), so the real-engine fixtures give each test a schema of its own (`vfs_t_<hex>`, via `tests/support/server_schemas.py`) and drop it at teardown; two runs against one live engine never tear each other down (review agents sharing a Docker stack were the first to collide). A new engine-leg fixture or raw-SQL audit must take the test's schema, never the server's default one.
+vfs's table names are fixed (`vfs_*`), so the real-engine fixtures give each test a schema of its own (`vfs_t_<hex>`, via `tests/support/server_schemas.py`) and drop it at teardown; two runs against one live engine never tear each other down (review agents sharing a Docker stack were the first to collide). A new engine-leg fixture or raw-SQL audit must take the test's schema, never the server's default one. A process uses a dropped schema's name again, once the test that dropped it has torn down.
+
+## What the tests of one process share
+
+Three things are kept from one test to the next, because each was made again for every test at a cost larger than the test. Each is a plugin of `tests/conftest.py`, with tests that fail when it lets one test see another.
+
+- **The names of dropped schemas,** in `tests/support/server_schemas.py`: vfs keeps its tables' model by schema name.
+- **The text that made a family of tables,** in `tests/support/replayed_tables.py`. SQLAlchemy makes the tables itself on an engine a test listens to, so a recorder shows every statement with no opt-out. A family that gains, loses or replaces a part is made anew; of an object edited in place only the edits the module's docstring names are seen, so a test that makes any other edit builds a new `MetaData`.
+- **The compiled statements,** in `tests/support/shared_statements.py`, shared by engines whose dialects are equal in every fact. A test that counts what one engine keeps takes the fixture `statements_of_one_engine`.
+
+The collector leaves alone what collection made, and takes a full pass less often. A test about a reference calls `gc.collect()` itself, and it sees everything the test made.
 
 ## Engine legs are selected by a URL
 

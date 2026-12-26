@@ -111,6 +111,8 @@ async def plan_of(storage: DatabaseStorage, sql: str, parameters: Any) -> tuple[
     ``EXPLAIN (ANALYZE, FORMAT JSON)``, and adds each scan's rows and the rows its filter removed.
     """
     engine = storage._host.engine
+    # A store in memory has one connection: a statistics pass still open on it refuses this one its transaction.
+    await storage._host.settle_statistics()
     async with engine.connect() as conn:
         if engine.dialect.name == "sqlite":
             rows = (await conn.exec_driver_sql("EXPLAIN QUERY PLAN " + sql, parameters)).all()

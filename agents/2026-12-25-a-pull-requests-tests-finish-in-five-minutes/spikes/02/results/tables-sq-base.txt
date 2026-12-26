@@ -1,0 +1,55 @@
+phase	seconds, all workers
+import	8
+collect	45
+setup	481
+call	4107
+teardown	65
+sum	4707
+
+17504 tests, median 0.062 s, slowest 1% 1669 s
+
+fixture (scope)	seconds
+history_fs (function)	143.5
+fs (function)	62.9
+plan_store (class)	51.1
+session (function)	44.4
+read_fs (function)	19.4
+shape_worlds (module)	17.7
+_saved_image (session)	17.6
+leak_worlds (module)	12.1
+storage (function)	11.6
+media_fs (function)	10.8
+two_real_mounts (function)	10.7
+_dispose_test_local_storages (function)	7.0
+
+test	seconds
+tests/storage/test_conformance.py::TestSqliteConformance::test_the_roots_alone_plan_is_index_served	51.1
+tests/base/test_tools.py::test_ten_thousand_tools_rights_and_page_counts[sqlite]	45.0
+tests/storage/database/test_fresh.py::TestTheTestInTheStatement::test_the_rows_change_no_answer[sqlite]	44.4
+tests/shell/test_programs.py::test_a_step_with_a_list_is_one_call_of_its_verb[glob 'f*' --files-from=/many/list-verbs0]	38.6
+tests/shell/test_programs.py::test_a_step_with_a_list_is_one_call_of_its_verb[search refund --files-from=/many/list-verbs1]	37.8
+tests/shell/test_programs.py::test_a_step_with_a_list_is_one_call_of_its_verb[grep -c refund --files-from=- < /many/list-verbs6]	37.0
+tests/shell/test_programs.py::test_a_step_with_a_list_is_one_call_of_its_verb[grep -L refund --files-from=/many/list-verbs5]	36.2
+tests/shell/test_programs.py::test_a_step_with_a_list_is_one_call_of_its_verb[grep -l refund --files-from=/many/list-verbs4]	35.9
+tests/shell/test_programs.py::test_a_step_with_a_list_is_one_call_of_its_verb[traverse outbound --files-from=/many/list-verbs3]	32.5
+tests/shell/test_programs.py::test_a_step_with_a_list_is_one_call_of_its_verb[traverse -n 5000 outbound --files-from=/many/list-verbs2]	31.8
+tests/storage/database/test_refresh.py::TestBounds::test_no_statement_grows_with_the_dirty_set_or_the_live_set	26.2
+tests/base/test_policies.py::test_a_cross_mount_copy_proof_issues_the_same_statements_at_ten_and_ten_thousand_pairs	23.7
+tests/mcp/test_serve.py::test_the_check_asks_one_rungs_at_for_every_tool	23.3
+tests/test_call_log_losses.py::test_a_writer_that_never_landed_a_flush_is_not_seen[file]	21.0
+tests/kernel_store/test_store.py::test_a_mount_read_returns_while_the_store_writer_is_held	20.6
+tests/programs/test_door_runs.py::test_python_reads_searches_and_writes_through_the_door	20.3
+tests/storage/database/test_statistics.py::TestPlannerStatistics::test_two_writers_crossing_together_analyze_once	19.4
+tests/base/test_session_rewind_files.py::test_a_rewind_of_10000_written_files_sends_a_bounded_number_of_statements	19.3
+tests/base/test_glob_namespace.py::test_both_prefilters_answer_alike[name-arm]	19.0
+tests/storage/database/test_judgement_answers.py::test_each_verbs_statements_are_unchanged	17.1
+tests/storage/database/test_judgement_answers.py::test_each_verbs_answers_are_unchanged	16.1
+tests/storage/test_conformance.py::TestSqliteConformance::test_a_page_of_ten_thousand_patterns_builds_each_chunk_once_a_fetch	14.8
+tests/shell/test_engines.py::test_a_statement_count_grows_with_the_chunks_of_the_list[grep -l refund-printed1-sqlite]	14.6
+tests/storage/test_conformance.py::TestMemoryConformance::test_a_page_of_ten_thousand_patterns_builds_each_chunk_once_a_fetch	14.3
+tests/test_suite_guards.py::test_a_hung_test_fails_alone_and_leaves_every_stack_in_a_file	13.0
+tests/storage/database/test_traverse.py::TestStatements::test_ten_thousand_seeds_issue_the_declared_statement_count[sqlite]	12.5
+tests/storage/database/test_ranged_reads.py::test_ten_thousand_ranged_paths_keep_the_membership_budget[sqlite]	12.4
+tests/storage/database/test_rights.py::TestPostureGate::test_a_scoped_anonymous_call_leaks_nothing_under_either_posture_order[glob-composed-private-roots-metachar]	12.1
+tests/storage/database/test_writes.py::TestRequiredVid::test_a_ten_thousand_target_edit_with_a_key_for_every_row_adds_no_statement	11.6
+tests/storage/database/test_writes.py::TestRequiredVid::test_a_key_for_every_row_adds_no_statement[10000]	11.6

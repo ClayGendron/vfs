@@ -70,8 +70,13 @@ class _InHand:
 
 @asynccontextmanager
 async def _write_in_hand(storage: DatabaseStorage) -> AsyncGenerator[_InHand]:
-    """A write of ``/in-hand.txt`` that has read its snapshot, and holds its transaction for the block."""
+    """A write of ``/in-hand.txt`` that has read its snapshot, and holds its transaction for the block.
+
+    The statistics pass the first write asks for has ended before the second
+    begins: a close then meets the write in hand and no pass beside it.
+    """
     assert (await _write(storage, "/warm.txt")).success is True
+    await storage._host.settle_statistics()
     inside, release = asyncio.Event(), asyncio.Event()
 
     async def hold() -> None:

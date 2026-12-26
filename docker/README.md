@@ -62,6 +62,16 @@ VFS_TEST_POSTGRES_PSYCOPG_URL="postgresql+psycopg://vfs:vfs@localhost:15419/vfs"
   uv run pytest -m postgres_psycopg
 ```
 
+On Linux the server also answers at its container's own address, which
+is how CI reaches it: a round trip takes half the time, because it does
+not pass docker's proxy. Docker Desktop keeps that address inside its
+virtual machine, so a Mac uses the port.
+
+```sh
+VFS_TEST_POSTGRES_URL="$(scripts/postgres_url.sh postgres asyncpg)" \
+  uv run pytest -m postgres
+```
+
 To reproduce a failure CI found on an older version, start that service
 and point the URL at its port:
 

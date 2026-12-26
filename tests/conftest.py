@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import faulthandler
+import gc
 import io
 import math
 import os
@@ -68,6 +69,12 @@ if TYPE_CHECKING:
 # The shared contracts and pins assert outside a test module: rewritten, a failed comparison prints both sides.
 HELPER_PACKAGES: Final = ("tests.lint", "tests.ranking", "tests.support")
 pytest.register_assert_rewrite(*HELPER_PACKAGES)
+HARNESS_PLUGINS: Final = (
+    "tests.support.server_schemas",
+    "tests.support.replayed_tables",
+    "tests.support.shared_statements",
+)
+"""The helper modules with hooks of their own, each registered as the run is configured and so rewritten first."""
 
 HANG_DIR_VAR: Final = "VFS_TEST_HANG_DIR"
 """Where each worker's file of hung tests goes; ``test-hangs/`` under the root when unset."""
@@ -91,6 +98,8 @@ _BUDGETED_INITS: Final = tuple(
         VirtualFileSystem,
     )
 )
+FULL_PASS_EVERY: Final = 100
+"""Middle passes of the garbage collector between two full ones, where the interpreter ships ten."""
 _TOOL_WRITES: Final = pytest.StashKey[int]()
 _TOOL_WRITES_KEY: Final = "tool_writes"
 _STAGE_MODULES: Final = (base_module, fanout_module, listing_module)
@@ -106,6 +115,23 @@ def pytest_configure(config: pytest.Config) -> None:
     """
     _require_programs(config)
     asyncio.set_event_loop(None)
+    for name in HARNESS_PLUGINS:
+        config.pluginmanager.import_plugin(name)
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_finish() -> None:
+    """Set what collection made aside from the garbage collector, and make a full pass rarer.
+
+    Collection leaves about a million objects that live to the end of the
+    run, and every full pass visited each of them. They are garbage to
+    nobody, so nothing a test leaks is among them: a test's own objects are
+    made later, and ``gc.collect()`` in a test finds them as before.
+    """
+    gc.collect()
+    gc.freeze()
+    young, middle, _ = gc.get_threshold()
+    gc.set_threshold(young, middle, FULL_PASS_EVERY)
 
 
 @pytest.fixture

@@ -74,6 +74,8 @@ async def load_corpus(storage: DatabaseStorage, corpus: Corpus) -> Loaded:
     assert indexed.success is True, indexed.errors
     tables = storage._host.tables
     entry, chunks, index_state = tables.entry, tables.chunks, tables.index_state
+    # A store in memory has one connection: a statistics pass still open on it refuses this one its transaction.
+    await storage._host.settle_statistics()
     async with storage._host.engine.connect() as conn:
         epoch = (await conn.execute(select(index_state.c.current_gram_epoch))).scalar_one()
         located = select(chunks.c.id, entry.c.path).select_from(

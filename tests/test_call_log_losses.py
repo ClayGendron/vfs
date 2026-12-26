@@ -31,6 +31,7 @@ from tests.support.kernel_store import (
 from tests.support.pages import fences
 from tests.support.server_schemas import server_storage
 from vfs import AsyncVirtualFileSystem, PostgresStorage, RecordPlace, SQLiteStorage, call_ids, call_log, policy
+from vfs import base as base_module
 from vfs import deadline as deadline_module
 from vfs.authority import Authority, Principal
 from vfs.call_ids import ulid_at
@@ -996,6 +997,8 @@ async def test_a_writer_that_never_landed_a_flush_is_not_seen(
     place: RecordPlace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A writer whose every flush fails or is held from its start leaves no row and reads complete."""
+    # The first call starts the tools' entries, whose write waits for the held writer: the shipped bound ends that wait.
+    monkeypatch.setattr(base_module, "TOOLS_START_WAIT_MS", 10)
     # Case 1: every flush held from the start until abandoned.
     seed = KernelStore(place)
     await seed.ensure_ready()
