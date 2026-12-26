@@ -78,6 +78,7 @@ from tests.support.server_schemas import (
     tables_in,
 )
 from vfs import AsyncVirtualFileSystem, Entry, PostgresStorage, RecordPlace, SQLiteStorage, kernel_store
+from vfs import base as base_module
 from vfs.deadline import Deadline
 from vfs.kernel_store import KernelStore, KernelStoreUnavailable
 from vfs.kernel_store import store as store_module
@@ -263,8 +264,12 @@ async def test_a_store_commit_behind_a_held_mount_writer_fails_as_unavailable(tm
     await fs.close()
 
 
-async def test_a_mount_read_returns_while_the_store_writer_is_held(tmp_path: pathlib.Path) -> None:
+async def test_a_mount_read_returns_while_the_store_writer_is_held(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Guards a read of the mount that waits on the store's writer; a write waits for it and then lands."""
+    # The first grep starts the tools' entries, whose write waits for the same writer: the shipped bound ends that wait.
+    monkeypatch.setattr(base_module, "TOOLS_START_WAIT_MS", 10)
     fs = AsyncVirtualFileSystem(storage=SQLiteStorage(path=str(tmp_path / "knowledge.db")))
     store = fs._kernel_store
     table = await probe_table(store)
