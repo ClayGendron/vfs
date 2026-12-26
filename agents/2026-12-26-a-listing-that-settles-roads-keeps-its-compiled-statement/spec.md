@@ -34,7 +34,7 @@ EXECUTED on 2026-12-26 on Postgres 19 with asyncpg, on a shared four-core machin
 
 - Under a profiler the slow listing makes 629 proxy columns, spends about a third of its time compiling, about two fifths building the statement, and the rest on its key and its rows.
 - The five statements of the slow listing are four found compiled and one with no key. On SQLite the same listing sends seven, all found, in about the time of the plain one.
-- READ: ten statements under `src/vfs/storage/backends/database/` hold a `VALUES` list: in `descent.py`, `history.py`, `edges.py`, `rights.py`, `version_reads.py` (two), `versions.py`, `writes.py` (two) and `roads.py`. Each is compiled on every call that sends it. What each costs was not measured.
+- READ: `VALUES` lists are built at 17 places in 14 modules under `src/vfs/storage/backends/database/`, among them the reads of `descent.py`, `history.py`, `rights.py`, `membership.py`, `version_reads.py` and `listings.py`. Each statement that holds one is compiled on every call that sends it. What each costs was not measured.
 - Study 02 says that `ls` on Postgres builds its statement anew for each call. That is so for this listing alone. A listing by the system, or by a caller whose grant covers the directory, found every statement compiled.
 
 ## The problem
@@ -46,7 +46,7 @@ A caller whose grants name directories further down meets this listing at the mo
 - **The levels as a union of selects.** It is a change of one expression, and it was tried: the statement gets a key and the compile goes, a third to a half of the call. The plan the server chooses must be read again, since the walk joins the levels laterally.
 - **The statement built once and sent with its values bound.** It takes the rest, the building. The statement depends on the columns asked for, the count of levels, whether a page has a key and a limit, and the mount's tables, so it is kept by those. Its values (the parent, the directory, the subject, the key, the limit) become named parameters.
 - **SQLAlchemy's `lambda_stmt`,** which keeps a built statement by the code that built it. It is the library's own answer, and its rules for what a lambda may close over are strict.
-- **The other nine `VALUES` statements.** An array parameter read by `unnest` has a key and one parameter for any number of rows. Whether they are worth it is asked of a measurement of each.
+- **The other 16 places.** An array parameter read by `unnest` has a key and one parameter for any number of rows. Whether they are worth it is asked of a measurement of each.
 
 ## Tests
 
