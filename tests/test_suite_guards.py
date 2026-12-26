@@ -10,12 +10,14 @@ is left in a file, because pytest-xdist drops a worker's stderr. A
 thread a failed test leaves on a gate is freed, and every budget a test
 does not name is unbounded. A test that runs a program is deselected only
 where the program's files are absent, and never where the run says that
-every program must be there.
+every program must be there. What collection made is set aside from the
+garbage collector, and what a test makes never is.
 """
 
 from __future__ import annotations
 
 import ast
+import gc
 import importlib
 import inspect
 import math
@@ -34,6 +36,7 @@ import yaml
 
 from tests.conftest import (
     ENGINE_URLS,
+    FULL_PASS_EVERY,
     HANG_DIR_VAR,
     HANG_GRACE_VAR,
     HELPER_PACKAGES,
@@ -56,6 +59,7 @@ from vfs.storage.backends.postgres import PostgresStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
 from vfs.sync import VirtualFileSystem
 
+MADE_AS_THIS_FILE_IS_COLLECTED: Final = ["a list the collector tracks"]
 TESTS: Final = Path(__file__).parent
 REPO: Final = TESTS.parent
 LEAKS_ARE_ERRORS: Final = (
@@ -109,6 +113,38 @@ def test_a_test_that_swallows_its_deadline():
 
 def test_the_run_goes_on():
     pass
+"""
+LEAKS_IN_CYCLES: Final = """
+import asyncio
+import gc
+import socket
+
+
+class Holder:
+    pass
+
+
+def test_a_socket_left_open_in_a_cycle():
+    holder = Holder()
+    holder.itself, holder.held = holder, socket.socket()
+    del holder
+    gc.collect()
+
+
+async def test_a_task_whose_failure_nobody_read():
+    said = []
+    loop = asyncio.get_running_loop()
+    loop.set_exception_handler(lambda _loop, context: said.append(context["message"]))
+    holder = Holder()
+    holder.itself, holder.held = holder, loop.create_future()
+    holder.held.set_exception(ValueError("unread"))
+    del holder
+    gc.collect()
+    assert said == []
+
+
+def test_nothing_left():
+    gc.collect()
 """
 IMPLICIT_LOOP: Final = """
 import asyncio
@@ -380,6 +416,26 @@ def test_a_test_that_fails_before_it_opens_a_gate_frees_the_thread_waiting_there
     ran = _run_child(tmp_path, GATED, "-n", "0", deadline=QUIET_DEADLINE_SECONDS)
     assert ran.returncode == 1, ran.stdout
     assert _outcomes(ran) == {"failed": 1}, ran.stdout
+
+
+def test_the_collector_visits_what_a_test_makes_and_not_what_collection_made() -> None:
+    """Guards the million objects of a collected suite visited again by every full pass of the run."""
+    made_here = ["a list the collector tracks"]
+    visited = {id(tracked) for tracked in gc.get_objects()}
+    assert id(MADE_AS_THIS_FILE_IS_COLLECTED) not in visited
+    assert id(made_here) in visited
+    # An interpreter whose collector makes no full pass of its own answers zero, whatever it was told.
+    assert gc.get_threshold()[2] in (FULL_PASS_EVERY, 0)
+
+
+@pytest.mark.slow
+def test_a_leak_held_in_a_cycle_still_fails_the_test_that_leaked_it(tmp_path: Path) -> None:
+    """Guards the collector turned off, or a leak set aside with what collection made and so never reported."""
+    ran = _run_child(tmp_path, LEAKS_IN_CYCLES, "-n", "0", deadline=QUIET_DEADLINE_SECONDS)
+    assert ran.returncode == 1, ran.stdout
+    assert _outcomes(ran) == {"failed": 2, "passed": 1}, ran.stdout
+    assert "ResourceWarning: unclosed <socket.socket" in ran.stdout, ran.stdout
+    assert "Future exception was never retrieved" in ran.stdout, ran.stdout
 
 
 @pytest.fixture(scope="module")
