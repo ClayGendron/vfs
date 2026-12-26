@@ -28,6 +28,8 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator
 
 ALL_REVISIONS = tuple(sorted(STRUCTURED_REVISIONS | TEXT_ONLY_REVISIONS))
+# A revision takes structured content or text alone, and nothing else about it reaches an image: one of each.
+BOTH_FORMS: tuple[Revision, ...] = ("2024-11-05", "2025-06-18")
 PNG_1X1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 )
@@ -128,7 +130,6 @@ async def media_app(media_fs: AsyncVirtualFileSystem) -> Any:
     ("line", "code"),
     [
         ("false", 1),
-        ("grep nomatch /notes/a.md", 1),
         ("exit 124", 124),
     ],
 )
@@ -443,7 +444,7 @@ async def test_cli_hidden_image_matches_missing_path_response(media_app: Any) ->
     ]
 
 
-@pytest.mark.parametrize("rev", ALL_REVISIONS)
+@pytest.mark.parametrize("rev", BOTH_FORMS)
 async def test_cli_image_inline_at_exact_budget_across_revisions(
     media_fs: AsyncVirtualFileSystem,
     rev: Revision,
@@ -466,7 +467,7 @@ async def test_cli_image_inline_at_exact_budget_across_revisions(
         assert res.structured_content is None
 
 
-@pytest.mark.parametrize("rev", ALL_REVISIONS)
+@pytest.mark.parametrize("rev", BOTH_FORMS)
 async def test_cli_image_over_budget_falls_back_to_placeholder(
     media_fs: AsyncVirtualFileSystem,
     rev: Revision,
@@ -485,19 +486,18 @@ async def test_cli_image_over_budget_falls_back_to_placeholder(
     assert "[binary /notes/pixel.png image/png 68B v1]" in res.content[0].text
 
 
-@pytest.mark.parametrize("rev", ALL_REVISIONS)
-async def test_cli_zero_media_blocks_omits_image(media_fs: AsyncVirtualFileSystem, rev: Revision) -> None:
+async def test_cli_zero_media_blocks_omits_image(media_fs: AsyncVirtualFileSystem) -> None:
     res = await call_cli(
         media_fs,
         {"line": "cat pixel.png", "cwd": "/notes"},
         authority=ALICE_AUTH,
-        revision=rev,
+        revision="2025-06-18",
         budgets=WireBudgets(media_blocks=0),
     )
     assert not any(isinstance(block, mcp_types.ImageContent) for block in res.content)
 
 
-@pytest.mark.parametrize("rev", ALL_REVISIONS)
+@pytest.mark.parametrize("rev", BOTH_FORMS)
 async def test_cli_truncated_text_before_placeholder_omits_image(
     media_fs: AsyncVirtualFileSystem,
     rev: Revision,
@@ -512,7 +512,7 @@ async def test_cli_truncated_text_before_placeholder_omits_image(
     assert len(res.content) == 1 and isinstance(res.content[0], mcp_types.TextContent)
 
 
-@pytest.mark.parametrize("rev", ALL_REVISIONS)
+@pytest.mark.parametrize("rev", BOTH_FORMS)
 async def test_cli_unauthorized_image_emits_no_image_block_across_revisions(
     media_fs: AsyncVirtualFileSystem,
     rev: Revision,

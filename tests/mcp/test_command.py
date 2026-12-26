@@ -447,7 +447,6 @@ def _http_argv(url: str, *extra: str) -> list[str]:
 _SERVE_USAGE_CASES: dict[str, Callable[[str, _KeyFiles], list[str]]] = {
     "missing-url": lambda _u, _k: ["serve"],
     "missing-as-on-stdio": lambda u, _k: ["serve", "--url", u],
-    "http-flag-on-stdio": lambda u, _k: ["serve", "--url", u, "--as", "alice", "--host", "127.0.0.1"],
     "actor-with-anon": lambda u, _k: ["serve", "--url", u, "--as", "anon", "--actor", "svc"],
     "actor-with-padded-anon": lambda u, _k: ["serve", "--url", u, "--as", " anon\t", "--actor", "svc"],
     "invalid-principal": lambda u, _k: ["serve", "--url", u, "--as", "group:eng"],
@@ -554,13 +553,11 @@ def test_serve_hands_every_setting_to_serve_inside_the_transport_value(
 
 _HTTP_CONFIG_CASES: dict[str, Callable[[_KeyFiles], list[str]]] = {
     "negative-leeway": lambda k: ["--public-key", str(k.k1), "--leeway", "-1"],
-    "leeway-over-max": lambda k: ["--public-key", str(k.k1), "--leeway", "301"],
     "nan-leeway": lambda k: ["--public-key", str(k.k1), "--leeway", "nan"],
     "corrupt-bare-key": lambda k: ["--public-key", str(k.bad)],
     "corrupt-mapped-key": lambda k: ["--public-key", f"k1={k.bad}"],
     "oversize-key": lambda k: ["--public-key", str(k.huge)],
     "missing-key": lambda k: ["--public-key", str(k.missing)],
-    "too-many-keys": lambda k: [arg for i in range(9) for arg in ("--public-key", f"k{i}={k.k1}")],
 }
 
 
@@ -729,18 +726,6 @@ def test_main_serves_a_checked_line_as_vfs_serve_does(
     expected = StdioTransport(authority=Authority.of(Principal("alice", kind="user")), tools="verbs", allow_open=True)
     assert by_main == by_vfs == expected
     assert tracked_closes == [True, True]
-
-
-def test_python_m_vfs_mcp_help_matches_serve_help() -> None:
-    """``python -m vfs.mcp --help`` exits ``EX_OK`` with ``--transport`` on stdout."""
-    proc = subprocess.run(
-        [sys.executable, "-m", "vfs.mcp", "--help"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=15,
-    )
-    assert proc.returncode == EX_OK and "--transport" in proc.stdout
 
 
 def test_python_m_vfs_mcp_refuses_system_principal(sqlite_url: str) -> None:

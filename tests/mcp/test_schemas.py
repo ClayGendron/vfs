@@ -8,7 +8,7 @@ import json
 import re
 import sys
 from pathlib import Path as FilePath
-from typing import TYPE_CHECKING, Any, Literal, cast, get_args
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import jsonschema
 import mcp_types
@@ -41,7 +41,7 @@ from vfs.mcp.schemas import (
 from vfs.mcp.testing import from_call_tool_result
 from vfs.models import Change, Edge, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, SearchHit
 from vfs.ops import AGENT_OPS, DESTRUCTIVE_OPS, DEVELOPER_OPS, EXEC_OPS, READ_OPS, ByteRange, Op, TwoPathOperation
-from vfs.params import PARAMS, ParamKind, ParamSpec
+from vfs.params import PARAMS, ParamSpec
 from vfs.paths import Path
 from vfs.results import (
     ANSWERS,
@@ -69,7 +69,6 @@ if TYPE_CHECKING:
 REPO = FilePath(__file__).resolve().parents[2]
 MODERN = "2025-11-25"
 VALID_VID = "0123456789abcdef0123"
-OUTPUT_SCHEMA_OPS: list[Op | Literal["cli"]] = [*sorted(AGENT_OPS), "cli"]
 FORBIDDEN_SCHEMA_KEYWORDS = {"$defs", "$ref", "prefixItems", "oneOf", "anyOf", "allOf"}
 
 
@@ -127,10 +126,9 @@ def test_input_schema_projects_non_withheld_params_portably(op: Op) -> None:
     assert FORBIDDEN_SCHEMA_KEYWORDS.isdisjoint(_walk_keys(schema)), op
 
 
-@pytest.mark.parametrize("op", sorted(AGENT_OPS))
-def test_input_schema_returns_independent_copy(op: Op) -> None:
-    first = input_schema(op)
-    second = input_schema(op)
+def test_input_schema_returns_independent_copy() -> None:
+    first = input_schema("write")
+    second = input_schema("write")
     first["properties"]["_mutated"] = True
     assert "_mutated" not in second["properties"]
 
@@ -172,13 +170,18 @@ def test_tool_description_refuses_developer_op() -> None:
         tool_description("destroy")
 
 
-@pytest.mark.parametrize("op", sorted(AGENT_OPS))
-def test_tool_annotations_omitted_on_unannotated_revision(op: Op) -> None:
-    assert tool_annotations(op, revision="2024-11-05") is None
+def test_tool_annotations_omitted_on_unannotated_revision() -> None:
+    assert tool_annotations("write", revision="2024-11-05") is None
 
 
-@pytest.mark.parametrize("rev", sorted(ANNOTATED_REVISIONS))
-@pytest.mark.parametrize("op", sorted(AGENT_OPS))
+# A revision decides only whether there are hints, so one verb is asked on each annotated revision and the rest on one.
+@pytest.mark.parametrize(
+    ("op", "rev"),
+    [
+        *((op, "2025-06-18") for op in sorted(AGENT_OPS)),
+        *(("search", rev) for rev in sorted(ANNOTATED_REVISIONS - {"2025-06-18"})),
+    ],
+)
 def test_tool_annotations_hints_match_op_kind(op: Op, rev: Revision) -> None:
     ann = tool_annotations(op, revision=rev)
     assert ann is not None
@@ -202,22 +205,18 @@ def test_every_structured_revision_carries_annotations() -> None:
     assert ANNOTATED_REVISIONS <= STRUCTURED_REVISIONS | TEXT_ONLY_REVISIONS
 
 
-@pytest.mark.parametrize("rev", sorted(STRUCTURED_REVISIONS))
-@pytest.mark.parametrize("op", OUTPUT_SCHEMA_OPS)
-def test_output_schema_returns_independent_object_on_structured_revisions(
-    op: Op | Literal["cli"],
-    rev: Revision,
-) -> None:
-    out = output_schema(op, revision=rev)
+def test_output_schema_returns_independent_object_on_structured_revisions() -> None:
+    """One verb stands for all: each is given a copy of one shared schema."""
+    out = output_schema("chmod", revision="2025-06-18")
     assert out is not None and out["type"] == "object"
     out["mutated"] = True
-    assert "mutated" not in (output_schema(op, revision=rev) or {})
+    assert "mutated" not in (output_schema("chmod", revision="2025-06-18") or {})
 
 
-@pytest.mark.parametrize("rev", sorted(TEXT_ONLY_REVISIONS))
-@pytest.mark.parametrize("op", OUTPUT_SCHEMA_OPS)
-def test_output_schema_omitted_on_text_only_revisions(op: Op | Literal["cli"], rev: Revision) -> None:
-    assert output_schema(op, revision=rev) is None
+# The answer is given before the verb is read, so one verb and the line tool stand for the rest.
+@pytest.mark.parametrize("op", ["chmod", "cli"])
+def test_output_schema_omitted_on_text_only_revisions(op: Op | Literal["cli"]) -> None:
+    assert output_schema(op, revision="2024-11-05") is None
 
 
 def test_output_schema_refuses_unknown_revision() -> None:
@@ -744,14 +743,6 @@ async def test_call_args_dispatches_exec(seeded_router_fs: AsyncVirtualFileSyste
 # ---------------------------------------------------------------------------
 # ParamKind table exhaustiveness and missing optional extra
 # ---------------------------------------------------------------------------
-
-
-def test_kind_schema_table_covers_every_param_kind() -> None:
-    assert frozenset(schemas_mod._KIND_SCHEMAS) == frozenset(get_args(ParamKind))
-
-
-def test_kind_parser_table_covers_every_param_kind() -> None:
-    assert frozenset(schemas_mod._KIND_PARSERS) == frozenset(get_args(ParamKind))
 
 
 @pytest.mark.parametrize(

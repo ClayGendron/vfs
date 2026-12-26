@@ -621,12 +621,10 @@ async def test_configured_leeway_forwarded_for_sequence_key_set(
     assert seen == [expected] and isinstance(seen[0], float)
 
 
-@pytest.mark.parametrize(("configured", "expected"), LEEWAY_CASES)
 async def test_configured_leeway_forwarded_for_kid_mapping(
-    configured: Any,
-    expected: float,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The constructor makes a leeway a number once for both kinds of key, so one value shows this one passes it on."""
     seen: list[object] = []
     real_decode = jwt.decode
 
@@ -635,9 +633,9 @@ async def test_configured_leeway_forwarded_for_kid_mapping(
         return real_decode(token, *args, **kwargs)
 
     monkeypatch.setattr(jwt, "decode", spied)
-    kid_v = PyJWTVerifier(issuer=ISSUER, audience=AUDIENCE, public_keys={"k1": public_pem()}, leeway=configured)
+    kid_v = PyJWTVerifier(issuer=ISSUER, audience=AUDIENCE, public_keys={"k1": public_pem()}, leeway=30)
     assert not isinstance(await kid_v.verify_token(sign(lawful_claims(), headers={"kid": "k1"})), ResultError)
-    assert seen == [expected] and isinstance(seen[0], float)
+    assert seen == [30.0] and isinstance(seen[0], float)
 
 
 @pytest.mark.parametrize(

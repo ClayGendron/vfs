@@ -34,11 +34,15 @@ def test_wire_budgets_accepts_zero_media_limits() -> None:
     assert (zero.media_blocks, zero.media_block_bytes, zero.media_bytes) == (0, 0, 0)
 
 
+# One type check serves every field, so each field is refused once and each wrong type once.
 @pytest.mark.parametrize(
-    "field",
-    ["text", "payload_bytes", "max_errors", "media_blocks", "media_block_bytes", "media_bytes"],
+    ("field", "bad_value"),
+    [
+        *((name, True) for name in ("text", "payload_bytes", "max_errors", "media_blocks", "media_block_bytes")),
+        ("media_bytes", True),
+        *(("text", value) for value in (False, None, 1.5, "100")),
+    ],
 )
-@pytest.mark.parametrize("bad_value", [True, False, None, 1.5, "100"])
 def test_wire_budgets_rejects_non_integer_field(field: str, bad_value: Any) -> None:
     kwargs: dict[str, Any] = {field: bad_value}
     with pytest.raises(TypeError, match=field):

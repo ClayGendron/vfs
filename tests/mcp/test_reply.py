@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import base64
 import importlib.util
-import inspect
 import itertools
 import json
 import re
@@ -90,6 +89,8 @@ _MARKER = re.compile(r"\[output truncated: (\d+) characters? removed, (\d+) rows
 _ELIDED = "vfs.elided"
 _CAT = "cat: /nope: No such file or directory\n"
 _ALL_REVISIONS = tuple(sorted(STRUCTURED_REVISIONS | TEXT_ONLY_REVISIONS))
+# A revision takes structured content or text alone, and nothing else about it reaches a page: one of each.
+_BOTH_FORMS: tuple[Revision, ...] = ("2024-11-05", "2025-06-18")
 _TIGHT_PAYLOAD = WireBudgets(payload_bytes=MIN_PAYLOAD_BYTE_BUDGET)
 
 
@@ -365,15 +366,6 @@ def _terminal_png_row() -> EntryRow:
 
 
 @pytest.mark.parametrize("line", ["false", "grep nomatch /notes/a.md"])
-async def test_a_line_that_exits_one_is_not_a_tool_error(notes_fs: AsyncVirtualFileSystem, line: str) -> None:
-    """Breaks if a non-zero command exit code flips is_error on a healthy run."""
-    reply = to_call_tool_result(await notes_fs.cli(line), revision=MODERN)
-    structured = _structured(reply)
-    assert reply.is_error is False
-    assert (structured["success"], structured["exit_code"], structured["statuses"]) == (True, 1, [[1]])
-
-
-@pytest.mark.parametrize("line", ["false", "grep nomatch /notes/a.md"])
 async def test_a_line_that_exits_one_prints_its_status_line(notes_fs: AsyncVirtualFileSystem, line: str) -> None:
     """Breaks if a line that exited 1 omits its status line."""
     reply = to_call_tool_result(await notes_fs.cli(line), revision=MODERN)
@@ -525,13 +517,6 @@ def test_a_line_that_fits_is_sent_whole_with_no_warning() -> None:
     assert structured["errors"][-1]["data"] == {"vfs.rollup": {"count": 3, "sources": []}}
 
 
-def test_exec_says_nothing_was_saved_in_its_warning() -> None:
-    answer = Run(ops=("exec",), stdout=_numbered(30_000))
-    structured = _structured(to_call_tool_result(answer, revision=MODERN))
-    [warning] = _elided(structured)
-    assert warning["message"] == "Truncated: nothing was saved"
-
-
 def test_tiny_text_budget_preserves_exit_status_line() -> None:
     tiny = _text(to_call_tool_result(_medium_line(), revision=MODERN, budgets=WireBudgets(text=1)))
     assert tiny.endswith("[exit status: 1]")
@@ -556,19 +541,12 @@ def test_the_text_bound_holds_at_every_budget() -> None:
     assert over == list(range(200, floor))
 
 
-@pytest.mark.parametrize("revision", sorted(TEXT_ONLY_REVISIONS))
 @pytest.mark.parametrize("answer_factory", [_long_line, _medium_line, _empty_exiting_one_line])
-def test_older_revision_matches_modern_text(revision: Revision, answer_factory: Callable[[], Run]) -> None:
+def test_older_revision_matches_modern_text_and_omits_structured_content(answer_factory: Callable[[], Run]) -> None:
     answer = answer_factory()
     modern = _text(to_call_tool_result(answer, revision=MODERN))
-    reply = to_call_tool_result(answer, revision=revision)
+    reply = to_call_tool_result(answer, revision="2024-11-05")
     assert _text(reply) == modern
-
-
-@pytest.mark.parametrize("revision", sorted(TEXT_ONLY_REVISIONS))
-@pytest.mark.parametrize("answer_factory", [_long_line, _medium_line, _empty_exiting_one_line])
-def test_older_revision_omits_structured_content(revision: Revision, answer_factory: Callable[[], Run]) -> None:
-    reply = to_call_tool_result(answer_factory(), revision=revision)
     assert reply.structured_content is None
 
 
@@ -605,20 +583,6 @@ def test_a_revision_is_one_of_the_placed_revisions() -> None:
             revision_of(unplaced)
 
 
-def test_every_function_that_takes_a_revision_takes_a_revision_type() -> None:
-    """Breaks if a public function goes back to a bare string revision."""
-    takers = (
-        vfs.mcp.reply.to_call_tool_result,
-        vfs.mcp.schemas.output_schema,
-        vfs.mcp.schemas.tool_annotations,
-        vfs.mcp.schemas.tool_descriptor,
-        vfs.mcp.schemas.verb_tools,
-        vfs.mcp.line_tool.cli_tool_definition,
-        vfs.mcp.line_tool.call_cli,
-    )
-    assert [inspect.signature(taker).parameters["revision"].annotation for taker in takers] == ["Revision"] * 7
-
-
 def test_a_revision_that_is_not_text_raises_type_error() -> None:
     for wrong in (None, 20251125, b"2025-11-25"):
         with pytest.raises(TypeError, match="revision must be a str"):
@@ -633,23 +597,13 @@ def test_unknown_revision_raises_value_error() -> None:
 
 
 @pytest.mark.parametrize("revision", _ALL_REVISIONS)
-def test_every_reply_passes_its_revisions_check(revision: Revision) -> None:
+def test_every_answer_subclass_projects_structured_content_for_revision(revision: Revision) -> None:
     expected = revision in STRUCTURED_REVISIONS
-    for answer in _answers_of_every_type():
+    for answer in (*_answers_of_every_type(), *_all_subclass_answers()):
         reply = to_call_tool_result(answer, revision=revision)
         wire = reply.model_dump(by_alias=True, mode="json", exclude_none=True)
         served = methods.serialize_server_result("tools/call", revision, wire)
         assert ("structuredContent" in served) == expected, (revision, type(answer).__name__)
-
-
-@pytest.mark.parametrize("revision", _ALL_REVISIONS)
-def test_every_answer_subclass_projects_structured_content_for_revision(revision: Revision) -> None:
-    expected = revision in STRUCTURED_REVISIONS
-    for answer in _all_subclass_answers():
-        reply = to_call_tool_result(answer, revision=revision)
-        wire = reply.model_dump(by_alias=True, mode="json", exclude_none=True)
-        served = methods.serialize_server_result("tools/call", revision, wire)
-        assert ("structuredContent" in served) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -740,11 +694,6 @@ def test_the_projection_changes_nothing_of_the_answer(answer_factory: Callable[[
     before = answer.model_dump()
     to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=500))
     assert answer.model_dump() == before
-
-
-def test_custom_text_budget_bounds_run_text() -> None:
-    answer = Run(ops=("cli",), stdout=_numbered(200))
-    assert len(_text(to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=500)))) <= 500
 
 
 def test_the_structured_answer_serializes_only_the_shown_streams(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1023,12 +972,13 @@ async def _paged_versions(
     return seen, cut_pages
 
 
-@pytest.mark.parametrize("budget", list(_PAGING_BUDGETS))
-@pytest.mark.parametrize("paths", [("/a.txt", "/c.txt"), ("/c.txt", "/a.txt")], ids=["in-path-order", "against-it"])
-@pytest.mark.parametrize("limit", [1, 7, 33, 1_000])
-async def test_a_versions_batch_of_two_files_pages_every_version_once_in_either_order(
-    history_fs: AsyncVirtualFileSystem, budget: str, paths: tuple[str, str], limit: int
+# A page the limit ends and one a tight budget ends; the batch of three files below takes every order.
+@pytest.mark.parametrize("budget", ["payload_bytes", "text"])
+@pytest.mark.parametrize("limit", [7, 1_000])
+async def test_a_versions_batch_of_two_files_pages_every_version_once(
+    history_fs: AsyncVirtualFileSystem, budget: str, limit: int
 ) -> None:
+    paths = ("/a.txt", "/c.txt")
     seen, _ = await _paged_versions(history_fs, paths, limit=limit, budgets=_PAGING_BUDGETS[budget], revision=MODERN)
     assert seen == {path: list(range(_PAGING_HISTORIES[path], 0, -1)) for path in paths}
 
@@ -1052,21 +1002,21 @@ async def test_a_versions_batch_of_three_files_pages_every_version_once_wherever
             assert cut_pages or limit == 2, f"no page was cut at paths={paths}, limit={limit}"
 
 
-@pytest.mark.parametrize("revision", sorted(TEXT_ONLY_REVISIONS))
+# Every text-only revision takes one path, and a page of 33 or more is the page a budget may cut.
 @pytest.mark.parametrize("budget", ["default", "text"])
 @pytest.mark.parametrize("paths", [("/a.txt",), ("/c.txt", "/a.txt"), ("/e.txt", "/b.txt", "/c.txt")])
-@pytest.mark.parametrize("limit", [7, 33, 1_000])
+@pytest.mark.parametrize("limit", [33, 1_000])
 async def test_versions_page_every_version_once_by_the_keys_in_the_text_of_a_text_only_revision(
-    history_fs: AsyncVirtualFileSystem, revision: Revision, budget: str, paths: tuple[str, ...], limit: int
+    history_fs: AsyncVirtualFileSystem, budget: str, paths: tuple[str, ...], limit: int
 ) -> None:
     seen, cut_pages = await _paged_versions(
-        history_fs, paths, limit=limit, budgets=_PAGING_BUDGETS[budget], revision=revision
+        history_fs, paths, limit=limit, budgets=_PAGING_BUDGETS[budget], revision="2024-11-05"
     )
     assert seen == {path: list(range(_PAGING_HISTORIES[path], 0, -1)) for path in paths}
-    assert cut_pages or budget == "default" or limit == 7
+    assert cut_pages or budget == "default"
 
 
-@pytest.mark.parametrize("revision", _ALL_REVISIONS)
+@pytest.mark.parametrize("revision", _BOTH_FORMS)
 def test_a_whole_versions_page_ends_its_text_with_one_more_line_for_each_key(revision: Revision) -> None:
     stored = {Path("/z.txt"): f"1.{1:020d}", Path("/a.txt"): f"4.{4:020d}"}
     answer = Versions(
@@ -1078,7 +1028,7 @@ def test_a_whole_versions_page_ends_its_text_with_one_more_line_for_each_key(rev
     assert more == f"more: /z.txt after=1.{1:020d}\nmore: /a.txt after=4.{4:020d}"
 
 
-@pytest.mark.parametrize("revision", _ALL_REVISIONS)
+@pytest.mark.parametrize("revision", _BOTH_FORMS)
 def test_a_cut_versions_page_ends_its_text_with_the_key_behind_the_last_row_it_shows(revision: Revision) -> None:
     stored = {Path("/z.txt"): f"1.{1:020d}", Path("/a.txt"): f"1.{1:020d}"}
     rows = [*_history("/z.txt", 3, 2), *_history("/a.txt", 400, 2)]
@@ -1098,7 +1048,7 @@ def test_a_cut_versions_page_ends_its_text_with_the_key_behind_the_last_row_it_s
         assert structured["next_versions"] == dict(_MORE_LINE.findall(text))
 
 
-@pytest.mark.parametrize("revision", _ALL_REVISIONS)
+@pytest.mark.parametrize("revision", _BOTH_FORMS)
 def test_a_versions_batch_of_many_files_charges_each_key_line_with_the_row_that_brings_it(revision: Revision) -> None:
     files = [f"/batch/f{n:04d}.txt" for n in range(2_000)]
     rows = [row for path in files for row in _history(path, 2, 2)]

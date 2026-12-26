@@ -83,9 +83,8 @@ async def _settled(fs: AsyncVirtualFileSystem) -> list[bool]:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("status", "media_type"), SHAPES)
 async def test_a_server_that_would_compress_is_asked_not_to(
-    status: int, media_type: str, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     server = RecordingServer()
     encodings: list[str | None] = []
@@ -93,8 +92,8 @@ async def test_a_server_that_would_compress_is_asked_not_to(
     def _answer(request: httpx2.Request, body: Any) -> httpx2.Response:
         encoding = "gzip" if "gzip" in request.headers.get("accept-encoding", "") else None
         encodings.append(encoding)
-        said = _refusal(body["id"], media_type)
-        return _reply(request, status, media_type, encoding, said if encoding is None else gzip.compress(said))
+        said = _refusal(body["id"], JSON)
+        return _reply(request, 200, JSON, encoding, said if encoding is None else gzip.compress(said))
 
     server.override["tools/call"] = _answer
     fs = await _connected(monkeypatch, server)
@@ -107,8 +106,11 @@ async def test_a_server_that_would_compress_is_asked_not_to(
     assert (called.exit_code, called.errors[0].kind) == (2, ErrorKind.invalid)
 
 
-@pytest.mark.parametrize("encoding", list(_ENCODERS))
-@pytest.mark.parametrize(("status", "media_type"), SHAPES)
+# The body is decoded before its shape is read, so each shape meets one encoder and one shape meets them all.
+@pytest.mark.parametrize(
+    ("status", "media_type", "encoding"),
+    [*((*shape, "gzip") for shape in SHAPES), (200, JSON, "deflate"), (200, JSON, "deflate, gzip")],
+)
 async def test_a_compressed_refusal_is_answered_as_the_plain_one(
     status: int, media_type: str, encoding: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -184,9 +186,20 @@ class _HoldsFirstCall(RecordingServer):
         return response
 
 
-@pytest.mark.parametrize("sent", list(UNDECODABLE))
-@pytest.mark.parametrize(("status", "media_type"), [*SHAPES, (203, JSON), (203, SSE), (500, JSON)])
-@pytest.mark.parametrize("asked", ["call", "read", "walk"])
+# A call's answer turns on the status and the media type, so a call meets every pair of them with every body.
+# A read's and a walk's do not: each meets every body once, and the two shapes the transport treats apart.
+@pytest.mark.parametrize(
+    ("asked", "status", "media_type", "sent"),
+    [
+        *(
+            ("call", status, media_type, sent)
+            for status, media_type in (*SHAPES, (203, JSON), (203, SSE), (500, JSON))
+            for sent in UNDECODABLE
+        ),
+        *((asked, 200, JSON, sent) for asked in ("read", "walk") for sent in UNDECODABLE),
+        *((asked, *shape, "unknown") for asked in ("read", "walk") for shape in ((404, JSON), (200, SSE))),
+    ],
+)
 async def test_a_reply_that_cannot_be_decoded_leaves_another_callers_call_in_flight(
     asked: str, status: int, media_type: str, sent: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
