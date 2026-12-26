@@ -39,15 +39,15 @@ async def _hand_back(caller: Any, asked: invocation_module.Invocation) -> None:
 
 async def _world() -> AsyncVirtualFileSystem:
     fs = await _seeded(seed=True)
-    for path in (
+    paths = (
         "/work/tree/a/x.txt",
         "/work/tree/a.md",
         "/work/tree/a-b.txt",
         "/work/tree/B.txt",
         "/work/tree/_u",
         "/work/tree/\u0130.md",
-    ):
-        ok(await fs.write(path=path, content="x marks\nno\n", parents=True, authority=SYSTEM))
+    )
+    ok(await fs.write([Entry(path=path, content="x marks\nno\n") for path in paths], parents=True, authority=SYSTEM))
     ok(await fs.mkdir("/work/tree/z/empty", parents=True, authority=SYSTEM))
     return fs
 
@@ -70,14 +70,14 @@ async def _lines_world() -> AsyncVirtualFileSystem:
     """A tree whose files test context, ``-m``, ``-v`` and ``-x``: a match on the first and the last
     line, groups that touch and groups that do not, an empty file and a body with no final newline."""
     fs = await _seeded(seed=False)
-    for path, body in (
+    files = (
         ("/work/ctx/one.txt", "m1\nx\nx\nm2\nm3\nx\nx\nx\nx\nm4"),
         ("/work/ctx/two.txt", "x\nm\nx\n"),
         ("/work/ctx/empty.txt", ""),
         ("/work/ctx/sub/all.txt", "m\nm\n"),
         ("/work/ctx/sub/uni.txt", "é m\nx\n\nm\n"),
-    ):
-        ok(await fs.write(path=path, content=body, parents=True, authority=SYSTEM))
+    )
+    ok(await fs.write([Entry(path=path, content=body) for path, body in files], parents=True, authority=SYSTEM))
     return fs
 
 
