@@ -433,6 +433,7 @@ class TestFirstTouch:
 
         It then runs at the engine's own default, whatever the profile declares. The level is read from the
         engine, inside the transaction, at its serialization point; the one declared is no default of either.
+        A mount whose schema must be made first takes two passes, and each is held to the level.
         """
         shipped = core_module.profile_for
         monkeypatch.setattr(core_module, "profile_for", lambda name: replace(shipped(name), topology_isolation=level))
@@ -446,7 +447,8 @@ class TestFirstTouch:
         monkeypatch.setattr(EngineHost, "_serialization_point", read_level)
         async with _storage_on(tmp_path, env_var) as storage:
             assert (await storage.first_touch()).success is True
-        assert found == [level]
+        assert found
+        assert set(found) == {level}
 
     async def test_provisions_meta_and_root_rows(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_fresh_url(tmp_path))
