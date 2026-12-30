@@ -4,7 +4,7 @@ import json, re, subprocess, sys, threading, time
 from pathlib import Path
 import psycopg
 
-PORTS = {15: 15415, 19: 15419}
+PORTS: dict[int | str, int] = {15: 15415, 16: 15416, 17: 15417, 18: 15418, 19: 15419, "paradedb": 15501, "vectorchord": 15502, "textsearch": 15503, "newest": 15505}
 SCRATCH = Path("/tmp/claude-0/s/584050242253/scratchpad")
 
 def connect(version: int, schema: str | None = None, **settings: object) -> psycopg.Connection:

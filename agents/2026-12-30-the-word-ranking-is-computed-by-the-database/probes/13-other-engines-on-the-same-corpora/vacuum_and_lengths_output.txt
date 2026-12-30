@@ -1,0 +1,6 @@
+{"after": "build", "chunks": 200000, "average_length": 239.3, "average_length_the_index_holds": 239.3, "of_the_first_1000_after_the_build": 1000, "first_5": [13570, 151505, 91534, 131074, 97280]}
+{"after": "analyze", "chunks": 200000, "average_length": 239.3, "average_length_the_index_holds": 2.0, "of_the_first_1000_after_the_build": 870, "first_5": [151505, 13570, 97280, 131074, 91534]}
+{"after": "rebuild", "chunks": 200000, "average_length": 239.3, "average_length_the_index_holds": 239.3, "of_the_first_1000_after_the_build": 1000, "first_5": [13570, 151505, 91534, 131074, 97280]}
+{"after": "vacuum with nothing to do", "chunks": 200000, "average_length": 239.3, "average_length_the_index_holds": 2.0, "of_the_first_1000_after_the_build": 870, "first_5": [151505, 13570, 97280, 131074, 91534]}
+{"after": "vacuum with index cleanup", "chunks": 200000, "average_length": 239.3, "average_length_the_index_holds": 2.0, "of_the_first_1000_after_the_build": 870, "first_5": [151505, 13570, 97280, 131074, 91534]}
+{"after": "rebuild", "chunks": 200000, "average_length": 239.3, "average_length_the_index_holds": 239.3, "of_the_first_1000_after_the_build": 1000, "first_5": [13570, 151505, 91534, 131074, 97280]}
