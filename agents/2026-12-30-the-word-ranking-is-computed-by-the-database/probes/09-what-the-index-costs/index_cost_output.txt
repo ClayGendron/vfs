@@ -1,0 +1,3 @@
+{"pg": 19, "chunks": 92278, "postings": 9053495, "shape": "today", "blocks": {"rows": 459163, "mb": 96.8}, "df": {"rows": 405218, "mb": 54.0}, "docs": {"rows": 92278, "mb": 11.4}, "bytes_a_posting": 17.92, "wal_mb": 232, "write_s": 3.4}
+{"pg": 19, "chunks": 92278, "postings": 9053495, "shape": "ranges", "heavy": {"rows": 49152, "mb": 71.5}, "light": {"rows": 394292, "mb": 71.5}, "ranges": {"rows": 6, "mb": 0.3}, "files": {"rows": 13162, "mb": 3.7}, "bytes_a_posting": 16.24, "wal_mb": 178, "write_s": 1.4}
+{"bytes_a_posting_heavy": 9.36, "bytes_a_posting_light": 50.74, "heavy_share_of_postings": 0.844, "stored_as_is_of_held": 0.981}

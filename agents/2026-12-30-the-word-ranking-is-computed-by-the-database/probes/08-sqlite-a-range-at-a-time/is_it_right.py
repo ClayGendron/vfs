@@ -19,7 +19,7 @@ for case in range(cases):
     name = list(callers)[case % len(callers)]
     terms = list(dict.fromkeys(rng.choice(bands[rng.choice(list(bands))]) for _ in range(rng.randint(1, 6))))
     asked.append((name, terms, rng.choice((1, 10, 100, 1000))))
-lines = "\n".join(json.dumps({"terms": t, "k": k, "lo": callers[c] and [a for a, _ in callers[c]], "hi": callers[c] and [b for _, b in callers[c]]}) for c, t, k in asked)
+lines = "\n".join(json.dumps({"terms": t, "k": k, "lo": callers[c] and [a for a, _ in callers[c]], "hi": callers[c] and [b for _, b in callers[c]], "everything": callers[c] is None}) for c, t, k in asked)
 t = time.time()
 out = subprocess.run([str(SCRATCH / "cargo2/release/a-range-at-a-time"), str(source / "shape.db")], input=lines, capture_output=True, text=True, timeout=100)
 assert out.returncode == 0, out.stderr[-800:]

@@ -3,7 +3,7 @@
 //!   a-range-at-a-time SHAPE.db < queries.jsonl     one {"terms": [..], "k": 10, "lo": [..], "hi": [..]} a line
 //!
 //! It answers what `rank_words` answers on Postgres, in the same integers. It holds one range of sums, the best k,
-//! the blocks of the ranges one statement reads, and for each word six bytes a block of bounds.
+//! the blocks of the ranges one statement reads, for each word six bytes a block of bounds, and two counts a range.
 use rusqlite::{params, Connection, OpenFlags};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -29,6 +29,11 @@ fn peak_kb(key: &str) -> i64 {
 }
 
 fn search(db: &Connection, q: &Value) -> rusqlite::Result<Value> {
+    // Every statement of one search reads one snapshot.
+    let _one = db.unchecked_transaction()?;
+    assert!(q["k"].as_u64().is_some_and(|k| k > 0), "a search asks for one chunk or more");
+    assert!(q["everything"].as_bool() == Some(true) || (q["lo"].is_array() && q["hi"].is_array()), "a search names the path ranges it reads, or everything");
+    let everything = q["everything"].as_bool() == Some(true);
     let terms: Vec<&str> = q["terms"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
     let k = q["k"].as_u64().unwrap() as usize;
     let mut statements = 0;
@@ -37,10 +42,15 @@ fn search(db: &Connection, q: &Value) -> rusqlite::Result<Value> {
     let mut facts = db.prepare_cached("select range_no, n, total_dl from ranges")?;
     let rows: Vec<(i64, i64, i64)> = facts.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
     statements += 1;
-    if q["lo"].is_null() {
+    if everything {
         for (no, n, total) in rows { reach.insert(no, Reach { whole: true, n, total, ..Default::default() }); }
     } else {
-        let grants = Value::Array(q["lo"].as_array().unwrap().iter().zip(q["hi"].as_array().unwrap()).map(|(a, b)| json!([a, b])).collect()).to_string();
+        // Path ranges that touch, overlap or nest are one range, so no file under two of them is counted twice.
+        let mut asked: Vec<(&str, &str)> = q["lo"].as_array().unwrap().iter().zip(q["hi"].as_array().unwrap()).map(|(a, b)| (a.as_str().unwrap(), b.as_str().unwrap())).filter(|(a, b)| a < b).collect();
+        asked.sort_unstable();
+        let mut merged: Vec<(&str, &str)> = vec![];
+        for (a, b) in asked { match merged.last_mut() { Some(x) if a <= x.1 => x.1 = x.1.max(b), _ => merged.push((a, b)) } }
+        let grants = Value::Array(merged.iter().map(|(a, b)| json!([a, b])).collect()).to_string();
         let mut spans: Vec<(i64, i64)> = vec![];
         for sql in [
             "select (select first_chunk from files where base = 1 and path >= g.value ->> 0 and path < g.value ->> 1 order by path, first_chunk limit 1),
@@ -68,17 +78,19 @@ fn search(db: &Connection, q: &Value) -> rusqlite::Result<Value> {
             }
         }
     }
-    let mut dead: BTreeMap<i64, (i64, i64, Vec<u8>)> = BTreeMap::new();
-    let mut s = db.prepare_cached("select range_no, n, total_dl, dls from dead")?;
+    let mut dead: BTreeMap<i64, (i64, i64)> = BTreeMap::new();
+    let mut s = db.prepare_cached("select range_no, n, total_dl from dead")?;
     let mut rows = s.query([])?;
-    while let Some(r) = rows.next()? { if reach.contains_key(&r.get(0)?) { dead.insert(r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)); } }
+    while let Some(r) = rows.next()? { if reach.contains_key(&r.get(0)?) { dead.insert(r.get(0)?, (r.get(1)?, r.get(2)?)); } }
     statements += 1;
     // One byte a position: whether the caller reads it now.
     let readable = |no: i64, into: &mut Vec<u8>| {
         into.clear(); into.resize(WIDTH as usize, 0);
         let r = &reach[&no];
         if r.whole { into.fill(1); } else { for &(a, b) in &r.intervals { into[a as usize..b as usize].fill(1); } }
-        if let Some((_, _, d)) = dead.get(&no) { for (i, x) in into.iter_mut().enumerate() { if d[2 * i] | d[2 * i + 1] != 0 { *x = 0; } } }
+        if dead.contains_key(&no) {
+            let d: Vec<u8> = db.prepare_cached("select dls from dead where range_no = ?").unwrap().query_row([no], |x| x.get(0)).unwrap();
+            for (i, x) in into.iter_mut().enumerate() { if d[2 * i] | d[2 * i + 1] != 0 { *x = 0; } } }
     };
     let counted = |no: i64| !reach[&no].whole || dead.contains_key(&no);
 
@@ -91,7 +103,7 @@ fn search(db: &Connection, q: &Value) -> rusqlite::Result<Value> {
         let mut s = db.prepare_cached("select w.segment, w.df, w.bounds, s.last_range from words w join segments s using (segment) where term = ? order by s.first_range")?;
         let mut rows = s.query([term])?;
         statements += 1;
-        let any_counted = reach.keys().any(|&no| counted(no)) || !q["lo"].is_null();
+        let any_counted = reach.keys().any(|&no| counted(no)) || !everything;
         while let Some(r) = rows.next()? {
             let (segment, df, blob): (i64, i64, Vec<u8>) = (r.get(0)?, r.get(1)?, r.get(2)?);
             if !any_counted { dfs[w] += df; }
@@ -156,7 +168,7 @@ fn search(db: &Connection, q: &Value) -> rusqlite::Result<Value> {
         }
         if counted(no) { if met.contains_key(&no) { to_count.push(no); } }
     }
-    let ever_counted = reach.keys().any(|&no| counted(no)) || !q["lo"].is_null();
+    let ever_counted = reach.keys().any(|&no| counted(no)) || !everything;
     if ever_counted {
         let whole: Vec<i64> = met.keys().copied().filter(|&no| !counted(no)).collect();
         for part in to_count.chunks(RANGES_A_STATEMENT).chain(whole.chunks(RANGES_A_STATEMENT)) {
@@ -168,7 +180,7 @@ fn search(db: &Connection, q: &Value) -> rusqlite::Result<Value> {
         }
     }
     let avg = total as f64 / n.max(1) as f64;
-    let idfs: Vec<f64> = dfs.iter().map(|&df| if df == 0 { 0.0 } else { ((1.0 + (n as f64 - df as f64 + 0.5) / (df as f64 + 0.5)).ln() * 1_048_576.0 + 0.5).floor() / 1_048_576.0 }).collect();
+    let idfs: Vec<f64> = dfs.iter().map(|&df| if df == 0 { 0.0 } else { ((1.0 + (n as f64 - df as f64 + 0.5) / (df as f64 + 0.5)).ln() * 1_048_576.0 + 0.5).floor().max(1.0) / 1_048_576.0 }).collect();
     let norms: Vec<f64> = (0..=4096).map(|dl| 1.2 * (1.0 - 0.75 + 0.75 * dl as f64 / avg)).collect();
 
     // 4. The ranking: ranges by falling bound.
@@ -182,7 +194,7 @@ fn search(db: &Connection, q: &Value) -> rusqlite::Result<Value> {
     // The first statement reads one range, so the second already knows a k-th score.
     let mut width = 1;
     while at < order.len() {
-        let nos: Vec<i64> = order[at..].iter().take(width).filter(|x| x.0 >= theta as f64).map(|x| x.1).collect();
+        let nos: Vec<i64> = order[at..].iter().take(width).filter(|x| x.0 + terms.len() as f64 >= theta as f64).map(|x| x.1).collect();
         if nos.is_empty() { break; }
         at += nos.len(); visited += nos.len(); width = (width * 2).min(RANGES_A_STATEMENT);
         statements += meet(&nos, &mut |_, w, p, tf, dl| {

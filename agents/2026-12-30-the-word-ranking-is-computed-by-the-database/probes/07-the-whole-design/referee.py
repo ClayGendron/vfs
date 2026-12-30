@@ -40,7 +40,7 @@ class Referee:
         dfs = [len(h) for h in held]
         if not n: return {"n": 0, "total_dl": 0, "dfs": dfs}, [], []
         avg = total / n
-        idfs = [math.floor(math.log(1 + (n - df + 0.5) / (df + 0.5)) * 1048576 + 0.5) / 1048576 if df else 0.0 for df in dfs]
+        idfs = [max(1, math.floor(math.log(1 + (n - df + 0.5) / (df + 0.5)) * 1048576 + 0.5)) / 1048576 if df else 0.0 for df in dfs]
         scores: dict[int, int] = {}
         for idf, h in zip(idfs, held):
             for c, (tf, dl) in h.items():

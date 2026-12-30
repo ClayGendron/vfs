@@ -1,1 +1,1 @@
-{"engine": "sqlite", "source": "w/passes", "seed": 61, "cases": 100, "statistics": 100, "rows_and_scores": 100, "ids_as_the_kernel": 100, "scores_as_the_kernel": 100, "seconds_in_the_kernel": 0.8, "process_mb_peak": 10.9}
+{"engine": "sqlite", "source": "w/passes", "seed": 61, "cases": 100, "statistics": 100, "rows_and_scores": 100, "ids_as_the_kernel": 100, "scores_as_the_kernel": 100, "seconds_in_the_kernel": 1.2, "process_mb_peak": 11.2}

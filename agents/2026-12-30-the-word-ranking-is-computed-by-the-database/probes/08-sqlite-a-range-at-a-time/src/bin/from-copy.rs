@@ -1,6 +1,8 @@
 //! Writes the corpus maker's blocks and ranges as a SQLite file in the shape the kernel reads.
 //!
-//!   from-copy CORPUS_DIR OUT.db [files]      `files` adds ten chunks a file, ten files a folder, in path order
+//!   from-copy CORPUS_DIR OUT.db [files] [dead]
+//!
+//! `files` adds ten chunks a file, ten files a folder, in path order. `dead` kills every tenth number of every range.
 use rusqlite::{params, Connection};
 use std::io::{BufReader, Read};
 
@@ -35,6 +37,11 @@ fn main() {
     while let Some(r) = c.row() {
         let n = int(&r[1]) as usize; last = int(&r[0]); chunks += n;
         let dls: Vec<u8> = r[3][4..].chunks(4).take(n).flat_map(|x| (f32::from_be_bytes(x.try_into().unwrap()) as u16).to_le_bytes()).collect();
+        if a.iter().any(|x| x == "dead") {
+            let (mut gone, mut sum) = (vec![0u8; 32_000], 0i64);
+            for p in (0..n).step_by(10) { let dl = u16::from_le_bytes([dls[2 * p], dls[2 * p + 1]]); sum += dl as i64; gone[2 * p..2 * p + 2].copy_from_slice(&(dl + 1).to_le_bytes()); }
+            db.prepare_cached("insert into dead values (?,?,?,?)").unwrap().execute(params![last, n.div_ceil(10) as i64, sum, gone]).unwrap();
+        }
         db.prepare_cached("insert into ranges values (?,?,?,?)").unwrap().execute(params![last, n as i64, int(&r[2]), dls]).unwrap();
     }
     db.execute("insert into segments values (0, 0, ?)", [last]).unwrap();

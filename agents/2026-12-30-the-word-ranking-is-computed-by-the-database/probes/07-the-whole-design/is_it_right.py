@@ -6,7 +6,7 @@ import json, random, sys, time
 from pathlib import Path
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE.parent))
-from common import SCRATCH, connect
+from common import ASK, SCRATCH, asked, connect
 from referee import Referee, granted, same_as_the_kernel
 version, schema, source, cases, seed = int(sys.argv[1]), sys.argv[2], SCRATCH / sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 60, int(sys.argv[5]) if len(sys.argv) > 5 else 1
 conn = connect(version, schema); conn.execute((HERE / "rank_words.sql").read_text())
@@ -21,7 +21,7 @@ for case in range(cases):
     terms = list(dict.fromkeys(rng.choice(bands[rng.choice(list(bands))]) for _ in range(rng.randint(1, 6))))
     k = rng.choice((1, 10, 100, 1000))
     want, top, kernel = ref.answer(terms, k, seen[name])
-    rows = conn.execute("select * from rank_words(%s, %s, %s, %s)", (terms, k, None if ranges is None else [a for a, _ in ranges], None if ranges is None else [b for _, b in ranges])).fetchall()
+    rows = conn.execute(ASK, asked(terms, k, ranges and [a for a, _ in ranges], ranges and [b for _, b in ranges])).fetchall()
     stats, got = rows[0][2], [(c, s) for c, s, _ in rows[1:]]
     ids, scores = same_as_the_kernel(got, kernel)
     good = {"statistics": all(stats[x] == want[x] for x in want), "rows_and_scores": got == top, "ids_as_the_kernel": ids, "scores_as_the_kernel": scores}

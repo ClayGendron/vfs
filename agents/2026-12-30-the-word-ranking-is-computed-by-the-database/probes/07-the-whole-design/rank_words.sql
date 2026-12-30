@@ -1,6 +1,8 @@
 -- One statement for one word search: the statistics of what the caller reads, then the best k chunks under them.
--- p_lo/p_hi are the caller's readable path ranges, half open and disjoint; null reads everything.
+-- p_lo/p_hi are the caller's readable path ranges, half open; they may touch, overlap or nest. No range reads nothing.
+-- Reading everything is asked for by name, so a list lost on the way in is refused and never read as everything.
 -- The first row answered is the statistics, and the rest are the k best chunks, ties to the lower number.
+-- p_counters adds what the search did. Those counts depend on hidden files, so they are for measuring alone.
 
 -- The readable positions of one range, from closed intervals cut to it.
 create or replace function readable_bits(p_from int[], p_to int[]) returns bit varying language sql immutable as $$
@@ -23,19 +25,25 @@ end $f$;
 -- words the files under them hold, dead ones counted. One statement whatever the number of path ranges.
 create or replace function readable_intervals(p_lo text[], p_hi text[], out ranges int[], out f int[], out t int[], out chunks bigint, out words bigint)
 language sql stable set jit = off set enable_seqscan = off set enable_bitmapscan = off as $$
-  with pieces as materialized (
-    select a.first_chunk f, b.last_chunk t, b.words_before + b.words - a.words_before words from unnest(p_lo, p_hi) g(lo, hi),
+  with asked as materialized (
+    -- Path ranges that touch, overlap or nest are one range, so no file under two of them is counted twice.
+    select min(lo collate "C") lo, max(hi collate "C") hi from (
+        select lo, hi, sum(case when lo collate "C" <= reach then 0 else 1 end) over (order by lo collate "C", hi collate "C") run from (
+            select lo, hi, max(hi collate "C") over (order by lo collate "C", hi collate "C" rows between unbounded preceding and 1 preceding) reach from unnest(p_lo, p_hi) u(lo, hi) where lo collate "C" < hi) y) x group by run),
+  pieces as materialized (
+    select a.first_chunk f, b.last_chunk t, b.words_before + b.words - a.words_before words from asked g,
       lateral (select first_chunk, words_before from files where base and path >= g.lo collate "C" and path < g.hi collate "C" order by path, first_chunk limit 1) a,
       lateral (select last_chunk, words_before, words from files where base and path >= g.lo collate "C" and path < g.hi collate "C" order by path desc, first_chunk desc limit 1) b
     union all
-    select x.first_chunk, x.last_chunk, x.words from unnest(p_lo, p_hi) g(lo, hi),
+    select x.first_chunk, x.last_chunk, x.words from asked g,
       lateral (select first_chunk, last_chunk, words from files where not base and path >= g.lo collate "C" and path < g.hi collate "C" offset 0) x),
   runs as (select f, t, sum(case when f = before + 1 then 0 else 1 end) over (order by f) run from (select f, t, lag(t) over (order by f) before from pieces) p),
   merged as (select min(f) f, max(t) t from runs group by run),
-  cut as (select r, greatest(m.f, r * 16000 + 1) - r * 16000 f, least(m.t, (r + 1) * 16000) - r * 16000 t from merged m, generate_series((m.f - 1) / 16000, (m.t - 1) / 16000) r)
+  cut as (select r, greatest(m.f - r * 16000::bigint, 1)::int f, least(m.t - r * 16000::bigint, 16000)::int t from merged m, generate_series((m.f - 1) / 16000, (m.t - 1) / 16000) r)
   select array_agg(r order by r, f), array_agg(f order by r, f), array_agg(t order by r, f), (select sum(p.t - p.f + 1) from pieces p), (select sum(p.words) from pieces p) from cut $$;
 
-create or replace function rank_words(p_terms text[], p_k int, p_lo text[] default null, p_hi text[] default null,
+drop function if exists rank_words(text[], int, text[], text[]);
+create or replace function rank_words(p_terms text[], p_k int, p_lo text[], p_hi text[], p_everything boolean default false, p_counters boolean default false,
   out chunk int, out score bigint, out statistics json) returns setof record
 language plpgsql stable
 set jit = off set enable_seqscan = off set plan_cache_mode = force_generic_plan
@@ -55,11 +63,14 @@ declare
   v_n bigint; v_total float8; v_dfs bigint[]; v_avg float8; v_idfs float8[]; v_scales float8[]; v_scale_vectors vector[];
   v_ref int; v_word vector; v_sum vector; v_cut vector; v_dead vector; v_bits bit varying; v_gone bit varying; v_marks bit varying;
   v_theta bigint := 0; v_hits bigint; v_offs int[]; v_norms float8[]; v_sums bigint[]; v_seed boolean; v_chunks int[] := '{}'; v_best bigint[] := '{}';
-  v_visited int := 0; v_marked int := 0; v_scored bigint := 0; v_counted int := 0; v_slack float8 := 1 + 2e-7 * (cardinality(p_terms) + 8);
+  v_visited int := 0; v_marked int := 0; v_scored bigint := 0; v_counted int := 0; v_words int := cardinality(p_terms); v_slack float8 := 1 + 2e-7 * (cardinality(p_terms) + 8);
   r record; i int; v_w int;
 begin
+  if p_terms is null or p_k is null or p_k < 1 or (not p_everything and (p_lo is null or p_hi is null or cardinality(p_lo) <> cardinality(p_hi))) then
+    raise exception 'a word search needs words, a count of one or more, and the path ranges the caller reads' using errcode = 'invalid_parameter_value';
+  end if;
   -- 1. What the caller reaches.
-  if p_lo is null then
+  if p_everything then
     select array_agg(first_range order by first_range), array_agg(last_range order by first_range) into v_from, v_to from segments;
     select coalesce(sum(g.n), 0), coalesce(sum(g.total_dl), 0) into v_n, v_total from unnest(v_from, v_to) s(a, b) join ranges g on g.range_no between s.a and s.b;
   else
@@ -70,7 +81,7 @@ begin
       from (select min(no) a, max(no) b from (select no, no - row_number() over (order by no) run from unnest(v_ranges) u(no)) y group by run) x;
   end if;
   -- The dead numbers of a range read whole are two stored counts.
-  select coalesce(array_agg(d.range_no), '{}'), v_n - coalesce(sum(d.n) filter (where p_lo is null or c.whole), 0), v_total - coalesce(sum(d.total_dl) filter (where p_lo is null or c.whole), 0)
+  select coalesce(array_agg(d.range_no), '{}'), v_n - coalesce(sum(d.n) filter (where p_everything or c.whole), 0), v_total - coalesce(sum(d.total_dl) filter (where p_everything or c.whole), 0)
     into v_dead_ranges, v_n, v_total
     from unnest(v_from, v_to) s(a, b) join dead d on d.range_no between s.a and s.b left join unnest(v_ranges, v_whole) c(no, whole) on c.no = d.range_no;
   -- The rows of the words, once: a few short columns a range. The postings themselves stay where they are.
@@ -81,7 +92,7 @@ begin
   select array_agg(c order by word, c), array_agg(p order by word, c), array_agg(word order by word, c) into v_lc, v_lp, v_lw
     from (select q.o::int word, u.c, u.p from unnest(p_terms) with ordinality q(term, o) cross join segments s
         cross join lateral (select chunks, packed from light where term = q.term and segment = s.segment offset 0) l, unnest(l.chunks, l.packed) u(c, p)) x
-    where p_lo is null or (x.c - 1) / c_width in (select no from unnest(v_ranges) u(no));
+    where p_everything or (x.c - 1) / c_width in (select no from unnest(v_ranges) u(no));
 
   -- 2. The statistics of what the caller reads. A range read whole with nothing dead gives its stored counts;
   --    any other range of the words is counted from its bits.
@@ -90,13 +101,13 @@ begin
           select no, w, df from unnest(v_mr, v_mw, v_md) x(no, w, df)
           union all select (c - 1) / c_width, w, 1 from unnest(v_lc, v_lw) y(c, w)) m
         left join unnest(v_ranges, v_whole) c(no, whole) using (no) left join unnest(v_dead_ranges) d(no) using (no)
-      where (p_lo is null or c.whole) and d.no is null group by m.w) k on k.w = q.o;
+      where (p_everything or c.whole) and d.no is null group by m.w) k on k.w = q.o;
   for r in
-    select no, c.a, c.b, p_lo is null or c.whole as whole, d.no is not null as has_dead, m.words, l.offs, l.light
+    select no, c.a, c.b, p_everything or c.whole as whole, d.no is not null as has_dead, m.words, l.offs, l.light
       from (select no, array_agg(w) words from unnest(v_mr, v_mw) x(no, w) group by no) m
       full join (select (c - 1) / c_width no, array_agg((c - 1) % c_width) offs, array_agg(w) light from unnest(v_lc, v_lw) y(c, w) group by 1) l using (no)
       full join unnest(v_dead_ranges) d(no) using (no) left join unnest(v_ranges, v_a, v_b, v_whole) c(no, a, b, whole) using (no)
-      where (d.no is not null or not (p_lo is null or c.whole)) and (m.no is not null or l.no is not null or not (p_lo is null or c.whole))
+      where (d.no is not null or not (p_everything or c.whole)) and (m.no is not null or l.no is not null or not (p_everything or c.whole))
   loop
     v_counted := v_counted + 1;
     v_bits := case when r.whole then c_all else readable_bits(v_f[r.a:r.b], v_t[r.a:r.b]) end;
@@ -104,10 +115,10 @@ begin
       v_dead := (select d.held::vector from dead d where d.range_no = r.no);
       v_gone := binary_quantize(v_dead);
       if not r.whole then
-        -- A dead number is held as its length plus one.
+        -- A dead number is held as its length plus one. A half range at a time keeps the sum of a vector exact.
         v_hits := bit_count(v_bits & v_gone);
         v_n := v_n - v_hits;
-        v_total := v_total + v_hits - (select sum(-(subvector(v_dead, u.f, u.t - u.f + 1) <#> subvector(v_ones, 1, u.t - u.f + 1))) from unnest(v_f[r.a:r.b], v_t[r.a:r.b]) u(f, t));
+        v_total := v_total + v_hits - (select sum(-(subvector(v_dead, s.a, s.b - s.a + 1) <#> subvector(v_ones, 1, s.b - s.a + 1))) from unnest(v_f[r.a:r.b], v_t[r.a:r.b]) u(f, t), lateral (values (u.f, least(u.t, 8000)), (greatest(u.f, 8001), u.t)) s(a, b) where s.a <= s.b);
       end if;
       v_bits := v_bits & ~v_gone;
     end if;
@@ -119,8 +130,8 @@ begin
     end if;
   end loop;
   v_avg := v_total / nullif(v_n, 0);
-  -- An idf is kept to 2^-20, so two libraries' logarithms, one unit apart in the last place, give one number.
-  v_idfs := array(select case when df = 0 then 0 else round(ln(1 + (v_n - df + 0.5::float8) / (df + 0.5::float8)) * 1048576) / 1048576 end from unnest(v_dfs) with ordinality u(df, o) order by o);
+  -- An idf is kept to 2^-20, which hides the last place of a logarithm, and is never 0 for a word that is there.
+  v_idfs := array(select case when df = 0 then 0 else greatest(1, round(ln(1 + (v_n - df + 0.5::float8) / (df + 0.5::float8)) * 1048576)) / 1048576 end from unnest(v_dfs) with ordinality u(df, o) order by o);
 
   -- 3. The ranking: ranges by falling bound, until one cannot reach the k-th score.
   if coalesce((select max(df) from unnest(v_dfs) u(df)), 0) > 0 then
@@ -134,11 +145,12 @@ begin
       select no, w, top::float8, null::int la, null::int lb from unnest(v_mr, v_mw, v_mt) x(no, w, top)
       union all
       select (u.c - 1) / c_width, u.w, max(u.p), min(u.o)::int, max(u.o)::int from unnest(v_lc, v_lp, v_lw) with ordinality u(c, p, w, o) group by 1, 2)
-    select no, c.a, c.b, p_lo is null or c.whole as whole, sum(v_scales[m.w] * m.top) * c_unit bound, array_agg(m.w order by m.w) words, array_agg(m.la order by m.w) la, array_agg(m.lb order by m.w) lb
+    select no, c.a, c.b, p_everything or c.whole as whole, sum(v_scales[m.w] * m.top) * c_unit bound, array_agg(m.w order by m.w) words, array_agg(m.la order by m.w) la, array_agg(m.lb order by m.w) lb
     from met m left join unnest(v_ranges, v_a, v_b, v_whole) c(no, a, b, whole) using (no)
     group by 1, 2, 3, 4 order by bound desc, no
   loop
-    exit when r.bound < v_theta;
+    -- A score is rounded once a word, so it may stand above its bound by less than one a word.
+    exit when r.bound + v_words < v_theta;
     v_visited := v_visited + 1;
     v_sum := null;
     for i in 1..cardinality(r.words) loop
@@ -172,17 +184,18 @@ begin
       exit when not v_seed;
       v_seed := false;
       v_theta := (select min(s) from unnest(v_sums) u(s));
-      v_cut := array_fill((v_theta / c_unit / v_slack / v_scales[v_ref])::real, array[c_width])::vector;
-      v_offs := positions(v_marks & binary_quantize(v_sum - v_cut));
+      v_cut := array_fill((greatest(v_theta - v_words, 0) / c_unit / v_slack / v_scales[v_ref])::real, array[c_width])::vector;
+      v_offs := coalesce(positions(v_marks & binary_quantize(v_sum - v_cut)), '{}');
     end loop;
     select v_chunks || coalesce(array_agg(r.no * c_width + o order by o), '{}'), v_best || coalesce(array_agg(s order by o), '{}') into v_chunks, v_best from unnest(v_offs, v_sums) u(o, s) where s >= v_theta;
-    if cardinality(v_best) >= 2 * p_k or (v_theta = 0 and cardinality(v_best) >= p_k) then
+    if cardinality(v_best) >= 2 * p_k::bigint or (v_theta = 0 and cardinality(v_best) >= p_k) then
       select array_agg(c), array_agg(s), min(s) into v_chunks, v_best, v_theta from (select c, s from unnest(v_chunks, v_best) u(c, s) order by s desc, c limit p_k) q;
-      v_cut := array_fill((v_theta / c_unit / v_slack / v_scales[v_ref])::real, array[c_width])::vector;
+      v_cut := array_fill((greatest(v_theta - v_words, 0) / c_unit / v_slack / v_scales[v_ref])::real, array[c_width])::vector;
     end if;
   end loop;
   end if;
-  return query select null::int, null::bigint, json_build_object('n', v_n, 'total_dl', v_total, 'dfs', v_dfs, 'idfs', v_idfs, 'ranges_met', (select count(distinct no) from (select unnest(v_mr) no union all select (unnest(v_lc) - 1) / c_width) x),
-    'ranges_counted', v_counted, 'ranges_visited', v_visited, 'ranges_marked', v_marked, 'chunks_scored', v_scored);
+  return query select null::int, null::bigint, case when not p_counters then json_build_object('n', v_n, 'total_dl', v_total, 'dfs', v_dfs, 'idfs', v_idfs)
+    else json_build_object('n', v_n, 'total_dl', v_total, 'dfs', v_dfs, 'idfs', v_idfs, 'ranges_met', (select count(distinct no) from (select unnest(v_mr) no union all select (unnest(v_lc) - 1) / c_width) x),
+    'ranges_counted', v_counted, 'ranges_visited', v_visited, 'ranges_marked', v_marked, 'chunks_scored', v_scored) end;
   return query select c, s, null::json from unnest(v_chunks, v_best) u(c, s) where s > 0 order by s desc, c limit p_k;
 end $f$;

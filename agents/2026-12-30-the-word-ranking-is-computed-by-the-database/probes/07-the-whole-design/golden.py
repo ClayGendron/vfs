@@ -8,7 +8,7 @@ from pathlib import Path
 HERE = Path(__file__).parent; REPO = HERE.parents[3]
 sys.path[:0] = [str(HERE), str(HERE.parent), str(REPO)]
 import common
-from common import SCRATCH, connect
+from common import ASK, SCRATCH, asked as arguments, connect
 from tests.ranking.corpora import VFS_NATIVE, vfs_native
 from vfs.models.lexical import tokenize
 OUT = SCRATCH / "w/golden"
@@ -32,10 +32,10 @@ asked = [(q, list(dict.fromkeys(tokenize(text))), k, who) for q, text in corpus.
 lo, hi = half, [p + "\x01" for p in half]
 def ask_postgres(conn):
     for _, terms, k, who in asked:
-        rows = conn.execute("select * from rank_words(%s, %s, %s, %s)", (terms, k, *((None, None) if who == "whole" else (lo, hi)))).fetchall()
+        rows = conn.execute(ASK, arguments(terms, k, *((None, None) if who == "whole" else (lo, hi)))).fetchall()
         yield {x: rows[0][2][x] for x in ("n", "total_dl", "dfs")}, [(c, s) for c, s, _ in rows[1:]]
 def ask_sqlite():
-    lines = "\n".join(json.dumps({"terms": t, "k": k, "lo": None if who == "whole" else lo, "hi": None if who == "whole" else hi}) for _, t, k, who in asked)
+    lines = "\n".join(json.dumps({"terms": t, "k": k, "lo": None if who == "whole" else lo, "hi": None if who == "whole" else hi, "everything": who == "whole"}) for _, t, k, who in asked)
     for line in subprocess.run([str(SCRATCH / "cargo2/release/a-range-at-a-time"), str(OUT / "shape.db")], input=lines, capture_output=True, text=True, check=True, timeout=100).stdout.splitlines():
         a = json.loads(line); yield a["statistics"], [tuple(x) for x in a["rows"]]
 def check(label, answers) -> None:

@@ -1,2 +1,2 @@
-{"pg": 15, "schema": "passes", "seed": 2, "cases": 100, "statistics": 100, "rows_and_scores": 100, "ids_as_the_kernel": 100, "scores_as_the_kernel": 100, "seconds": 9.7}
-{"pg": 19, "schema": "passes", "seed": 3, "cases": 100, "statistics": 100, "rows_and_scores": 100, "ids_as_the_kernel": 100, "scores_as_the_kernel": 100, "seconds": 8.8}
+{"pg": 15, "schema": "passes", "seed": 115, "cases": 100, "statistics": 100, "rows_and_scores": 100, "ids_as_the_kernel": 100, "scores_as_the_kernel": 100, "seconds": 10.0}
+{"pg": 19, "schema": "passes", "seed": 119, "cases": 100, "statistics": 100, "rows_and_scores": 100, "ids_as_the_kernel": 100, "scores_as_the_kernel": 100, "seconds": 10.0}

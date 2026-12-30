@@ -1,0 +1,3 @@
+{"engine": "sqlite", "chunks": {"every tree": 92278, "two hidden trees fewer": 49937}, "readable": 37000, "queries": 80, "rows_compared": 30065, "same_statistics": 80, "same_rows_and_scores": 80}
+{"engine": "15", "chunks": {"every tree": 92278, "two hidden trees fewer": 49937}, "readable": 37000, "queries": 80, "rows_compared": 30065, "same_statistics": 80, "same_rows_and_scores": 80}
+{"engine": "19", "chunks": {"every tree": 92278, "two hidden trees fewer": 49937}, "readable": 37000, "queries": 80, "rows_compared": 30065, "same_statistics": 80, "same_rows_and_scores": 80}

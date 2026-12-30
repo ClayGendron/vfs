@@ -5,7 +5,7 @@
 import json, random, sys
 from pathlib import Path
 HERE = Path(__file__).parent; sys.path[:0] = [str(HERE), str(HERE.parent)]
-from common import SCRATCH, connect, counts, plan
+from common import ASK, SCRATCH, asked, connect, counts, plan
 from referee import Referee, granted
 version, schema = int(sys.argv[1]), sys.argv[2]
 conn = connect(version, schema); conn.execute((HERE / "rank_words.sql").read_text()); ref, rng = Referee(SCRATCH / sys.argv[3] / "shape.db"), random.Random(5)
@@ -15,8 +15,8 @@ def pages() -> dict[str, int]:
     out = {}
     for who, ranges in CALLERS.items():
         for name, words in WORDS.items():
-            fresh = connect(version, schema, work_mem="4MB"); args = (words, 1000, ranges and [a for a, _ in ranges], ranges and [b for _, b in ranges])
-            fresh.execute("select * from rank_words(%s, %s, %s, %s)", args).fetchall(); out[f"{who}, {name}"] = counts(plan(fresh, "select * from rank_words(%s, %s, %s, %s)", args))["pages"]; fresh.close()
+            fresh = connect(version, schema, work_mem="4MB"); args = asked(words, 1000, ranges and [a for a, _ in ranges], ranges and [b for _, b in ranges])
+            fresh.execute(ASK, args).fetchall(); out[f"{who}, {name}"] = counts(plan(fresh, ASK, args))["pages"]; fresh.close()
     return out
 conn.execute(f"delete from pg_statistic where starelid in (select oid from pg_class where relnamespace = '{schema}'::regnamespace)")
 conn.execute(f"update pg_class set reltuples = -1, relpages = 0 where relnamespace = '{schema}'::regnamespace and relkind = 'r'")

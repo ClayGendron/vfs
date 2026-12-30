@@ -6,13 +6,12 @@ import json, random, sys, time
 from pathlib import Path
 HERE = Path(__file__).parent; sys.path.insert(0, str(HERE.parent))
 import psycopg
-from common import connect, counts, plan
+from common import ASK as Q, asked, connect, counts, plan
 version, schema, big = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 conn = connect(version, schema, work_mem="4MB"); conn.execute((HERE / "rank_words.sql").read_text())
 folders = conn.execute("select count(*) / 10 from files where base").fetchone()[0]; rng = random.Random(7)
 grants = sorted(rng.sample(range(folders), 1000)); lo, hi = [f"/d{d:07d}/" for d in grants], [f"/d{d:07d}0" for d in grants]
-CASES = {"whole, three common": (["common_a", "common_b", "common_c"], 1000, None, None), "whole, one rare": (["fixed"], 1000, None, None), "1,000 grants, three common": (["common_a", "common_b", "common_c"], 1000, lo, hi)}
-Q = "select * from rank_words(%s, %s, %s, %s)"
+CASES = {"whole, three common": asked(["common_a", "common_b", "common_c"], 1000), "whole, one rare": asked(["fixed"], 1000), "1,000 grants, three common": asked(["common_a", "common_b", "common_c"], 1000, lo, hi)}
 def measure() -> dict[str, tuple[int, float, int]]:
     out = {}
     for name, args in CASES.items():

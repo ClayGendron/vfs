@@ -41,6 +41,11 @@ class Peak(threading.Thread):
     @property
     def mb(self) -> float: return round(self.most / 1024, 1)
 
+ASK = "select * from rank_words(%s, %s, %s, %s, %s, true)"
+def asked(terms: list[str], k: int, lo: list[str] | None = None, hi: list[str] | None = None) -> tuple:
+    """The arguments of one search, with no path ranges for a caller who reads everything."""
+    return terms, k, lo or [], hi or [], lo is None
+
 def plan(conn: psycopg.Connection, query: str, params: object = None) -> dict:
     return conn.execute("explain (analyze, buffers, format json) " + query, params).fetchone()[0][0]
 

@@ -31,6 +31,6 @@ for name, source in STORES.items():
     else:
         schema = "hidden_" + source[2:]; load(int(engine), SCRATCH / source, schema); conn = connect(int(engine), schema)
         got = [conn.execute("select * from rank_words(%s, %s, %s, %s)", (t, k, [a for a, _ in GRANTS], [b for _, b in GRANTS])).fetchall() for t, k in asked]
-        answers[name] = [({x: r[0][2][x] for x in ("n", "total_dl", "dfs", "idfs")}, [(where(c), s) for c, s, _ in r[1:]]) for r in got]
+        answers[name] = [(r[0][2], [(where(c), s) for c, s, _ in r[1:]]) for r in got]
 a, b = answers.values()
 print(json.dumps({"engine": engine, "chunks": sizes, "readable": a[0][0]["n"], "queries": len(asked), "rows_compared": sum(len(x[1]) for x in a), "same_statistics": sum(x[0] == y[0] for x, y in zip(a, b)), "same_rows_and_scores": sum(x[1] == y[1] for x, y in zip(a, b))}))

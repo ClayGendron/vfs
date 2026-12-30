@@ -8,4 +8,8 @@
 {"engine": "postgres 18.7, after ANALYZE", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
 {"engine": "postgres 19.0, pgvector 1.0.0, no statistics", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
 {"engine": "postgres 19.0, after ANALYZE", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
+{"engine": "postgres 15.14, pgvector 0.8.0, no statistics", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
+{"engine": "postgres 15.14, after ANALYZE", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
+{"engine": "postgres 17.10, pgvector 0.8.2, no statistics", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
+{"engine": "postgres 17.10, after ANALYZE", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
 {"engine": "sqlite", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
