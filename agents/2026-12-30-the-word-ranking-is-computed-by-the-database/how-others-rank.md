@@ -6,12 +6,13 @@ Claims are marked as in the memo. EXECUTED means a probe ran it and its output i
 
 ## The answer
 
-1. **For a caller who reads everything, ParadeDB and pg_textsearch are faster in every search that was run.** Three words that each stand in one chunk in ten, `k` = 1,000, 100,000,000 chunks, one core: the ranges shape takes 2.6 s and ParadeDB takes not run. VectorChord takes 928 ms, and it is slower than the ranges shape in 3 of the 10 searches at that size. EXECUTED
-2. **For a caller who reads one large unbroken part of the tree, only ParadeDB with a partitioned index is faster.** The same search over 1% of the chunks, side by side, takes the ranges shape 81 ms. ParadeDB takes not run as it comes, and not run with its index partitioned by folder. Its documentation advises that and calls it a beta. VectorChord takes 10.5 s. EXECUTED
-3. **For a caller whose grants are scattered, ParadeDB is faster.** Over 1,000 folders spread through 10,000,000 chunks it is 4.7 to 5.8 times faster, and the ranges shape falls further behind with 10,000. EXECUTED
-4. **None of them gives the answer vfs requires from one shared index.** Each one counts how rare a word is over every chunk, hidden ones too. On real files that alone changes 8% to 14% of the first ten chunks for a caller with grants. EXECUTED
-5. **Lakebase is of the same kind as the engines that were run.** Its documentation names the same method, the same statistics over the whole index, and a filter that is applied after the ranking unless it is told otherwise. READ. It runs only as Databricks' own service, so it could not be measured here. The closest engine that can be run was built and measured in its place.
-6. **The recommendation stands, on two rules and not on speed.** The bar asks for statistics of what each caller may read, and for nothing beyond pgvector on any Postgres. Only the ranges shape meets both. On speed alone ParadeDB is the better engine. For three common words at full scale the ranges shape takes several times as long.
+1. **For a caller who reads everything, ParadeDB and pg_textsearch are faster in every search that was run.** Three words that each stand in one chunk in ten, `k` = 1,000, 100,000,000 chunks, one core: the ranges shape takes 2.6 s and ParadeDB takes 406 ms. VectorChord takes 928 ms, and it is slower than the ranges shape in 3 of the 10 searches at that size. EXECUTED
+2. **For a caller who reads one large unbroken part of the tree, only ParadeDB with a partitioned index is faster.** The same search over 1% of the chunks, side by side, takes the ranges shape 81 ms. ParadeDB takes 304 ms as it comes, and 38 ms with its index partitioned by folder. Its documentation advises that and calls it a beta. VectorChord takes 10.5 s. EXECUTED
+3. **For a caller with scattered grants, it depends on how many.** Over 1,000 folders ParadeDB is 4.7 to 6.0 times faster at 10,000,000 chunks. At 100,000,000 the two are about level: 700 ms against 588 ms. Over 10,000 folders at that size ParadeDB is 4.9 to 6.5 times faster. EXECUTED
+4. **For a caller who reads one folder, the ranges shape is far ahead of ParadeDB.** It takes 2.9 ms. ParadeDB takes 577 ms, or 72 ms with partitions. The other engines leave their word index alone there and are as quick as the ranges shape. EXECUTED
+5. **None of them gives the answer vfs requires from one shared index.** Each one counts how rare a word is over every chunk, hidden ones too. On real files that alone changes 8% to 14% of the first ten chunks for a caller with grants. EXECUTED
+6. **Lakebase is of the same kind as the engines that were run.** Its documentation names the same method, the same statistics over the whole index, and a filter that is applied after the ranking unless it is told otherwise. READ. It runs only as Databricks' own service, so it could not be measured here. The closest engine that can be run was measured in its place. For the search of the first two answers it took 993 ms for a caller of everything and 13.1 s for 1% of the chunks. EXECUTED
+7. **The recommendation stands, on two rules and not on speed.** The bar asks for statistics of what each caller may read, and for nothing beyond pgvector on any Postgres. Only the ranges shape meets both. On speed alone no engine wins for every caller. ParadeDB with a partitioned index comes closest: it is ahead or about level for nearly every caller, except one who may read very little.
 
 ## Lakebase
 
@@ -124,20 +125,20 @@ EXECUTED unless marked. The made corpora of the memo were written again as docum
 | Seven, three of them common | 10 | 295 | 10 | 29 | 26 | 40 |
 | Seven, three of them common | 1,000 | 602 | 43 | 69 | 187 | 196 |
 
-100,000,000 chunks. ParadeDB is still being measured here. pg_textsearch was not built at this size: its build for a tenth of it took 299 seconds.
+100,000,000 chunks. The ranges shape was run again beside each engine, and its figure is from the first of those runs. Its slowest run of a search was about a sixth slower than its fastest in the middle case, and four fifths slower in the worst. So two figures that differ by a quarter or less are about level. pg_textsearch was not built at this size: its build for a tenth of it took 299 seconds.
 
 | Words | `k` | Ranges | ParadeDB | VectorChord 0.3.0 | Stand-in for Lakebase |
 |---|---|---|---|---|---|
-| One rare | 10 | 8.2 | not run | 1.0 | 3.2 |
-| One rare | 1,000 | 31 | not run | 1.2 | 5.2 |
-| One common | 10 | 28 | not run | 18 | 22 |
-| One common | 1,000 | 411 | not run | 778 | 618 |
-| A rare and two common | 10 | 54 | not run | 161 | 126 |
-| A rare and two common | 1,000 | 1.9 s | not run | 3.7 s | 4.6 s |
-| Three common | 10 | 1.7 s | not run | 728 | 922 |
-| Three common | 1,000 | 2.6 s | not run | 928 | 993 |
-| Seven, three of them common | 10 | 2.9 s | not run | 103 | 164 |
-| Seven, three of them common | 1,000 | 3.9 s | not run | 643 | 1.2 s |
+| One rare | 10 | 8.2 | 2.2 | 1.0 | 3.2 |
+| One rare | 1,000 | 31 | 2.8 | 1.2 | 5.2 |
+| One common | 10 | 28 | 4.6 | 18 | 22 |
+| One common | 1,000 | 411 | 27 | 778 | 618 |
+| A rare and two common | 10 | 54 | 32 | 161 | 126 |
+| A rare and two common | 1,000 | 1.9 s | 222 | 3.7 s | 4.6 s |
+| Three common | 10 | 1.7 s | 190 | 728 | 922 |
+| Three common | 1,000 | 2.6 s | 406 | 928 | 993 |
+| Seven, three of them common | 10 | 2.9 s | 77 | 103 | 164 |
+| Seven, three of them common | 1,000 | 3.9 s | 145 | 643 | 1.2 s |
 
 pg_textsearch's maker reports 40.6 ms in the middle for 138,000,000 short passages on a larger machine, for searches of 1 to 8 words and small `k`. READ, from a search result
 
@@ -170,26 +171,27 @@ A folder here is 100 chunks. "1% in one place" is an unbroken run of folders: 1,
 
 | Caller | Words | `k` | Ranges | ParadeDB | ParadeDB, by folder | VectorChord 0.3.0 | Stand-in for Lakebase |
 |---|---|---|---|---|---|---|---|
-| One folder | A rare and two common | 10 | 5.1 | not run | not run | not run | 4.1 |
-| One folder | A rare and two common | 1,000 | 2.7 | not run | not run | not run | 4.0 |
-| One folder | Three common | 10 | 5.2 | not run | not run | not run | 4.0 |
-| One folder | Three common | 1,000 | 2.9 | not run | not run | not run | 4.0 |
-| 1% in one place | A rare and two common | 10 | 23 | not run | not run | 7.4 s | 10.7 s |
-| 1% in one place | A rare and two common | 1,000 | 63 | not run | not run | 7.6 s | 9.2 s |
-| 1% in one place | Three common | 10 | 28 | not run | not run | 8.2 s | 10.2 s |
-| 1% in one place | Three common | 1,000 | 81 | not run | not run | 10.5 s | 13.1 s |
-| 1,000 folders | A rare and two common | 10 | 288 | not run | not run | 3.1 s | 4.4 s |
-| 1,000 folders | A rare and two common | 1,000 | 590 | not run | not run | not run | 14.5 s |
-| 1,000 folders | Three common | 10 | 413 | not run | not run | not run | 2.4 s |
-| 1,000 folders | Three common | 1,000 | 700 | not run | not run | not run | 10.9 s |
-| 10,000 folders | A rare and two common | 10 | 1.7 s | not run | not run | not run | 4.4 s |
-| 10,000 folders | A rare and two common | 1,000 | 2.4 s | not run | not run | not run | 5.2 s |
-| 10,000 folders | Three common | 10 | 2.4 s | not run | not run | not run | 1.1 s |
-| 10,000 folders | Three common | 1,000 | 3.6 s | not run | not run | not run | 7.6 s |
+| One folder | A rare and two common | 10 | 5.1 | 348 | 48 | not run | 4.1 |
+| One folder | A rare and two common | 1,000 | 2.7 | 472 | 52 | not run | 4.0 |
+| One folder | Three common | 10 | 5.2 | 362 | 52 | not run | 4.0 |
+| One folder | Three common | 1,000 | 2.9 | 577 | 72 | not run | 4.0 |
+| 1% in one place | A rare and two common | 10 | 23 | 97 | 16 | 7.4 s | 10.7 s |
+| 1% in one place | A rare and two common | 1,000 | 63 | 213 | 29 | 7.6 s | 9.2 s |
+| 1% in one place | Three common | 10 | 28 | 307 | 27 | 8.2 s | 10.2 s |
+| 1% in one place | Three common | 1,000 | 81 | 304 | 38 | 10.5 s | 13.1 s |
+| 1,000 folders | A rare and two common | 10 | 288 | 299 | 345 | 3.1 s | 4.4 s |
+| 1,000 folders | A rare and two common | 1,000 | 590 | 498 | 581 | not run | 14.5 s |
+| 1,000 folders | Three common | 10 | 413 | 440 | 536 | not run | 2.4 s |
+| 1,000 folders | Three common | 1,000 | 700 | 588 | 746 | not run | 10.9 s |
+| 10,000 folders | A rare and two common | 10 | 1.7 s | 262 | 465 | not run | 4.4 s |
+| 10,000 folders | A rare and two common | 1,000 | 2.4 s | 450 | 613 | not run | 5.2 s |
+| 10,000 folders | Three common | 10 | 2.4 s | 410 | 609 | not run | 1.1 s |
+| 10,000 folders | Three common | 1,000 | 3.6 s | 723 | 842 | not run | 7.6 s |
 
 - **The ranges shape reads only what stands in the caller's places**: 3,618 pages for the 1% at 100,000,000 chunks, where VectorChord touched 44,788,236. An engine that ranks first and filters second does the opposite. The fewer chunks a caller may read, the more it must rank before it has `k` that may be shown.
 - **ParadeDB with partitions reads one part and leaves the others.** That is the ranges shape's own idea in compiled code. It costs a caller with scattered folders more than an index without partitions does: 317 ms against 105 ms for 10,000 folders at 10,000,000 chunks.
-- **With 1,000 scattered folders the ranges shape has lost its lead to ParadeDB.** The memo's second shortfall says why: it pays for each separate place.
+- **Scattered grants are the ranges shape's weak side.** It pays for each separate place, which is the memo's second shortfall. ParadeDB pays little for them and more for the size of the corpus. So ParadeDB leads by far with 1,000 folders at 10,000,000 chunks, the two are about level at 100,000,000, and ParadeDB leads again with 10,000 folders.
+- **A caller with little to read pays ParadeDB as much as a caller with everything.** One folder at 100,000,000 chunks took it 577 ms, and everything took 406 ms. Partitions bring one folder down to 72 ms.
 - **For one folder most engines leave their word index alone.** pg_textsearch and both versions of VectorChord let Postgres read the 100 chunks through the ordinary index on `folder` and sort them. That is quick. It also returns chunks that hold none of the words, with a score of zero.
 
 ### Is the answer right
@@ -227,6 +229,10 @@ A trap: ParadeDB adds the score of the filter itself, as its documentation says.
 | Seconds to build it, up to 4 processes | 3.7 on one, from vfs's own index | 1.8 | 14.6 | 5.5 | 18.1 |
 | Index of 10,000,000 made chunks, MB | not compared | 989 | 172 | 119 | 154 |
 | Seconds to build that | not compared | 56 | 299 | 3 | 177 |
+| Index of 100,000,000 made chunks, MB | not compared | 9,982 | not run | 1,189 | 1,544 |
+| Seconds to build that | not compared | 990 | not run | 40 | 1,748 |
+
+ParadeDB's index of 100,000,000 chunks was built with two processes and 512 MB for the build. With four and 1 GB it ran out of memory three times, on this machine of 16 GB with the other servers up.
 
 VectorChord 0.3.0 gives every word a page of its own, so 405,218 different words took 3,465 MB. Code is full of rare names, and that is the reference deployment's case.
 
@@ -245,11 +251,11 @@ The requirements are the memo's. The Lakebase column is READ or INFERRED. The ot
 | Requirement | Ranges on Postgres | Lakebase, READ | ParadeDB | pg_textsearch | VectorChord, both versions |
 |---|---|---|---|---|---|
 | 1. Rows to the host | Met | Met | Met | Met | Met |
-| 2. Server cost at 100,000,000 chunks | Partly met: bounded memory. 2.6 s for three common words and 3.9 s for seven words here. The memo's runs gave 2.9 to 4.6 s for the three, and 4.5 to 5.8 s after a night | Unknown: nothing published at this size | Still being measured | Not run at this size. 68 ms at 10,000,000 | Up to 3.7 s for a caller of everything, and 10.5 s for 1% in one place. 0.3.0 holds 332 MB a connection |
+| 2. Server cost at 100,000,000 chunks | Partly met: bounded memory. 2.6 s for three common words and 3.9 s for seven words here. The memo's runs gave 2.9 to 4.6 s for the three, and 4.5 to 5.8 s after a night | Unknown: nothing published at this size | 406 ms for a caller of everything. For 1% in one place 304 ms, or 38 ms with partitions | Not run at this size. 68 ms at 10,000,000 | Up to 3.7 s for a caller of everything, and 10.5 s for 1% in one place. 0.3.0 holds 332 MB a connection |
 | 3. Same answer on both engines | Met, with the SQLite kernel | Not met: no SQLite counterpart. INFERRED | Not met: one-byte lengths, 98% of the shipped scorer's first 100 | Not met, the same | Not met, the same |
 | 4. Stable plans | Met | Unknown | Not measured | Not measured | Not measured |
 | 5. Statistics of the visible set | Met for the answer, not for the cost | Not met: over the whole index | Not met | Not met | Not met |
-| 6. The same work for few and many grants | One statement for any number | One statement. The filter comes after the ranking unless asked | One statement, and the steadiest time of all | One statement. It ranks deeper until `k` are found | One statement. The filter asks about one row at a time |
+| 6. The same work for few and many grants | One statement for any number | One statement. The filter comes after the ranking unless asked | One statement, and the steadiest time of all. One folder costs it as much as everything | One statement. It ranks deeper until `k` are found | One statement. The filter asks about one row at a time |
 | 7. Bytes a posting, real corpus | 16.2 | Unknown | 5.36 | 6.16 | 0.3.0: 382.69, a page or more a word. The newest: 6.49 |
 | 8. Locks | Met | Unknown | Not measured | Not measured | Not measured |
 | 9. Deployability | Met: any Postgres 15 to 19 with pgvector | Not met: Databricks and Neon only, from Postgres 16 | Not met: AGPL-3.0, loaded at start | Not met: from Postgres 17, loaded at start, few managed services | Not met: AGPLv3 or ELv2, up to Postgres 18 |
@@ -268,6 +274,7 @@ The requirements are the memo's. The Lakebase column is READ or INFERRED. The ot
 - **Its speed at this scale is not published.** Its index is laid out for object storage, and a cold search there may behave unlike anything measured here.
 - **Made words are spread evenly.** Real words gather in folders. That helps an engine that skips and hurts one that filters late, by amounts not measured at scale.
 - **One search at a time.** Other engines were not run under many callers, nor cold.
+- **ParadeDB's partitions were tried once, on a fresh index in 16 parts.** What writes do to them was not measured.
 - **Vendors' figures are their own.** They are quoted where nothing else exists.
 
 ## Sources

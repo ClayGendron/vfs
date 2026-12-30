@@ -9,6 +9,8 @@
 {"engine": "newest", "corpus": "10000000", "chunks": 10000000, "load_s": 8.3, "build_s": 177.0, "table_mb": 522.1, "index_mb": 154.5}
 {"engine": "newest", "corpus": "100000000", "chunks": 100000000, "load_s": 137.9, "build_s": 1747.8, "table_mb": 5218.1, "index_mb": 1544.1}
 {"engine": "paradedb, by folder", "corpus": "10000000", "chunks": 10000000, "load_s": 6.2, "build_s": 62.2, "table_mb": 521.8, "index_mb": 984.6}
+{"engine": "paradedb", "corpus": "100000000", "chunks": 100000000, "load_s": 56.2, "build_s": 990.5, "table_mb": 5217.8, "index_mb": 9982.0}
+{"engine": "paradedb, by folder", "corpus": "100000000", "chunks": 100000000, "load_s": 63.9, "build_s": 1105.8, "table_mb": 5217.8, "index_mb": 9930.6}
 {"engine": "newest", "corpus": "real", "chunks": 92278, "postings": 9053495, "words": 405218, "postings_over_255": 5, "build_s": 18.1, "index_mb": 58.7, "bytes_a_posting": 6.49}
 {"engine": "paradedb", "corpus": "real", "chunks": 92278, "postings": 9053495, "words": 405218, "postings_over_255": 5, "build_s": 1.8, "index_mb": 48.5, "bytes_a_posting": 5.36}
 {"engine": "textsearch", "corpus": "real", "chunks": 92278, "postings": 9053495, "words": 405218, "postings_over_255": 5, "build_s": 14.6, "index_mb": 55.7, "bytes_a_posting": 6.16}
