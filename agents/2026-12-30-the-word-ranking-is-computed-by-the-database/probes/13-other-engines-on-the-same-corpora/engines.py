@@ -21,6 +21,8 @@ INDEX = {
     "paradedb": f"create index docs_bm25 on docs using bm25 (chunk, folder, (({TEXT})::pdb.whitespace('alias=body'))) with (key_field = 'chunk')",
     "vectorchord": "create index docs_bm25 on docs using bm25 (body bm25_ops)",
 }
+# What ParadeDB advises for a filter by tenant: segments that each hold a run of the filter's column.
+BY_FOLDER = INDEX["paradedb"].replace("key_field = 'chunk'", "key_field = 'chunk', partition_by = 'folder', target_segment_count = 16")
 # The real corpus is held as text itself.
 INDEX_OF_TEXT = {"textsearch": "create index docs_bm25 on docs using bm25 (body) with (text_config = 'simple')", "paradedb": "create index docs_bm25 on docs using bm25 (chunk, folder, (body::pdb.whitespace)) with (key_field = 'chunk')", "vectorchord": INDEX["vectorchord"], "newest": "create index docs_bm25 on docs using bm25 (to_tsvector('simple'::regconfig, body) bm25_ops)"}
 BODY = {"textsearch": "text", "paradedb": "text", "vectorchord": "bm25vector"}
@@ -49,8 +51,8 @@ def query(engine: str, schema: str, words: list[str], k: int, where: str = "", n
         return f"select chunk, {body} <@> {q} from docs {'where ' + where if where else ''} order by {body} <@> {q} limit {k}"
     return f"select chunk, -pdb.score(chunk) from docs where {'body' if named else f"({TEXT}::pdb.whitespace('alias=body'))"} ||| '{text}' {'and ' + where if where else ''} order by pdb.score(chunk) desc limit {k}"
 
-def settle(conn, engine: str, k: int, one_core: bool = True, prefilter: bool = True) -> None:
+def settle(conn, engine: str, k: int, one_core: bool = True, prefilter: bool = True, limit: int = 0) -> None:
     """The settings a search runs under: one core, and a depth each engine can answer."""
     conn.execute(f"set max_parallel_workers_per_gather = {0 if one_core else 4}")
     if engine == "vectorchord": conn.execute(f"set bm25_catalog.bm25_limit = {k}")
-    if engine == "newest": conn.execute(f"set bm25.\"limit\" = {k}; set bm25.prefilter = {'on' if prefilter else 'off'}")
+    if engine == "newest": conn.execute(f"set bm25.\"limit\" = {limit or k}; set bm25.prefilter = {'on' if prefilter else 'off'}")
