@@ -10,7 +10,7 @@ A corpus is a schema with the tables of `07-the-whole-design/tables.sql`. What a
 a schema of its own, `NAME__CORPUS`, first on the search path. `visible` counts what the caller may read, and `corpus` the whole live index.
 """
 from __future__ import annotations
-import importlib.util, json, os, random, re, socket, statistics, subprocess, sys, threading, time
+import importlib.util, json, os, pickle, random, re, socket, statistics, subprocess, sys, threading, time
 from pathlib import Path
 import psycopg
 HERE = Path(__file__).resolve().parent; sys.path[:0] = [str(HERE), str(HERE.parent), str(HERE.parent / "07-the-whole-design")]
@@ -105,6 +105,7 @@ def check(name: str, cases: int, seed: int) -> None:
         for b in bad[:3]: print(json.dumps(b))
 
 def cost(name: str, corpus: str, opt: dict[str, str]) -> None:
+    answers = SCRATCH / f"answers_{corpus}.pickle"; kept = pickle.loads(answers.read_bytes()) if answers.exists() else {}
     d, wire, base = load(name)(name, corpus), Wire(PORTS[load(name).server]), load("ranges")("ranges", corpus)
     relayed = load(name)(name, corpus, wire.port); backend = host_pid(d.server, d.run("select pg_backend_pid()")[0][0]); runs = int(opt.get("runs", 5))
     for d_ in (d, relayed): d_.conn.execute("set statement_timeout = '60s'")
@@ -120,8 +121,11 @@ def cost(name: str, corpus: str, opt: dict[str, str]) -> None:
                         for _ in range(runs): t = time.perf_counter(); d.search(*ask); ms.append((time.perf_counter() - t) * 1000)
                         relayed.search(*ask); wire.bytes = wire.trips = 0; relayed.search(*ask)
                     except psycopg.Error as e: print(json.dumps({**out, "stopped": str(e).splitlines()[0][:90]}), flush=True); d.conn.rollback(); continue
-                    right = got == base.search(*ask) if name != "ranges" else None
+                    key = json.dumps([corpus, caller, words, k, mode])         # the baseline's own run leaves its answers, so it is not run again beside each rival
+                    if name == "ranges": kept[key] = got; right = None
+                    else: right = got == (kept[key] if key in kept else base.search(*ask))
                     print(json.dumps({**out, "ms": round(statistics.median(ms), 1), "pages": used, "server_mb": round(peak.server_mb, 1), "host_mb": round(peak.host_mb, 1), "kb_to_host": round(wire.bytes / 1024, 1), "round_trips": wire.trips, "rows": len(got), "right": right}), flush=True)
+    if name == "ranges": answers.write_bytes(pickle.dumps(kept))
 
 if __name__ == "__main__":
     verb, *rest = sys.argv[1:]
