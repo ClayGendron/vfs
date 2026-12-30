@@ -1,13 +1,15 @@
 {"engine": "textsearch", "corpus": "1000000", "chunks": 1000000, "load_s": 1.2, "build_s": 42.9, "table_mb": 52.2, "index_mb": 16.4}
 {"engine": "paradedb", "corpus": "1000000", "chunks": 1000000, "load_s": 1.2, "build_s": 7.9, "table_mb": 52.2, "index_mb": 103.2}
 {"engine": "vectorchord", "corpus": "1000000", "chunks": 1000000, "load_s": 1.2, "build_s": 0.3, "table_mb": 72.2, "index_mb": 12.2}
-{"engine": "vectorchord", "corpus": "10000000", "chunks": 10000000, "load_s": 8.6, "build_s": 3.1, "table_mb": 722.4, "index_mb": 119.2}
-{"engine": "paradedb", "corpus": "10000000", "chunks": 10000000, "load_s": 5.8, "build_s": 53.3, "table_mb": 521.8, "index_mb": 989.2}
-{"engine": "textsearch", "corpus": "10000000", "chunks": 10000000, "load_s": 8.7, "build_s": 301.8, "table_mb": 521.8, "index_mb": 172.1}
+{"engine": "vectorchord", "corpus": "10000000", "chunks": 10000000, "load_s": 8.5, "build_s": 3.1, "table_mb": 722.4, "index_mb": 119.2}
+{"engine": "paradedb", "corpus": "10000000", "chunks": 10000000, "load_s": 6.8, "build_s": 55.5, "table_mb": 521.8, "index_mb": 989.3}
+{"engine": "textsearch", "corpus": "10000000", "chunks": 10000000, "load_s": 8.0, "build_s": 299.4, "table_mb": 521.8, "index_mb": 172.1}
 {"engine": "vectorchord", "corpus": "100000000", "chunks": 100000000, "load_s": 145.3, "build_s": 39.8, "table_mb": 7223.6, "index_mb": 1188.7}
 {"engine": "newest", "corpus": "1000000", "chunks": 1000000, "load_s": 1.2, "build_s": 18.6, "table_mb": 52.3, "index_mb": 15.5}
-{"engine": "newest", "corpus": "10000000", "chunks": 10000000, "load_s": 8.5, "build_s": 187.1, "table_mb": 522.1, "index_mb": 154.5}
+{"engine": "newest", "corpus": "10000000", "chunks": 10000000, "load_s": 8.3, "build_s": 177.0, "table_mb": 522.1, "index_mb": 154.5}
+{"engine": "newest", "corpus": "100000000", "chunks": 100000000, "load_s": 137.9, "build_s": 1747.8, "table_mb": 5218.1, "index_mb": 1544.1}
+{"engine": "paradedb, by folder", "corpus": "10000000", "chunks": 10000000, "load_s": 6.2, "build_s": 62.2, "table_mb": 521.8, "index_mb": 984.6}
 {"engine": "newest", "corpus": "real", "chunks": 92278, "postings": 9053495, "words": 405218, "postings_over_255": 5, "build_s": 18.1, "index_mb": 58.7, "bytes_a_posting": 6.49}
-{"engine": "paradedb", "corpus": "real", "chunks": 92278, "postings": 9053495, "words": 405218, "postings_over_255": 5, "build_s": 2.1, "index_mb": 48.6, "bytes_a_posting": 5.37}
-{"engine": "textsearch", "corpus": "real", "chunks": 92278, "postings": 9053495, "words": 405218, "postings_over_255": 5, "build_s": 16.5, "index_mb": 55.7, "bytes_a_posting": 6.16}
-{"engine": "vectorchord", "corpus": "real", "chunks": 92278, "postings": 9053495, "words": 405218, "postings_over_255": 5, "build_s": 5.7, "index_mb": 3464.7, "bytes_a_posting": 382.69}
+{"engine": "paradedb", "corpus": "real", "chunks": 92278, "postings": 9053495, "words": 405218, "postings_over_255": 5, "build_s": 1.8, "index_mb": 48.5, "bytes_a_posting": 5.36}
+{"engine": "textsearch", "corpus": "real", "chunks": 92278, "postings": 9053495, "words": 405218, "postings_over_255": 5, "build_s": 14.6, "index_mb": 55.7, "bytes_a_posting": 6.16}
+{"engine": "vectorchord", "corpus": "real", "chunks": 92278, "postings": 9053495, "words": 405218, "postings_over_255": 5, "build_s": 5.5, "index_mb": 3464.7, "bytes_a_posting": 382.69}
