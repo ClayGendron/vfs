@@ -1,0 +1,14 @@
+each word its own idf
+float8   hash aggregate against sorted, words backward       400 of 273705 sums differ; top 1000 in another place: 0; ids that differ: 0
+float8   hash aggregate against sorted, words forward          0 of 273705 sums differ; top 1000 in another place: 0; ids that differ: 0
+float8   hash aggregate against SQLite                       242 of 273705 sums differ; top 1000 in another place: 0; ids that differ: 0
+integer  hash aggregate against sorted, words backward         0 of 273705 sums differ; top 1000 in another place: 0; ids that differ: 0
+integer  hash aggregate against sorted, words forward          0 of 273705 sums differ; top 1000 in another place: 0; ids that differ: 0
+integer  hash aggregate against SQLite                         0 of 273705 sums differ; top 1000 in another place: 0; ids that differ: 0
+one idf for every word
+float8   hash aggregate against sorted, words backward       217 of 273705 sums differ; top 1000 in another place: 4; ids that differ: 0
+float8   hash aggregate against sorted, words forward          0 of 273705 sums differ; top 1000 in another place: 0; ids that differ: 0
+float8   hash aggregate against SQLite                       187 of 273705 sums differ; top 1000 in another place: 2; ids that differ: 0
+integer  hash aggregate against sorted, words backward         0 of 273705 sums differ; top 1000 in another place: 0; ids that differ: 0
+integer  hash aggregate against sorted, words forward          0 of 273705 sums differ; top 1000 in another place: 0; ids that differ: 0
+integer  hash aggregate against SQLite                         0 of 273705 sums differ; top 1000 in another place: 0; ids that differ: 0

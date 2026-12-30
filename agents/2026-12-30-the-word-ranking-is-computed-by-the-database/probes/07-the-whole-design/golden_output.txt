@@ -1,0 +1,11 @@
+{"engine": "postgres 15.20, pgvector 1.0.0, no statistics", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
+{"engine": "postgres 15.20, after ANALYZE", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
+{"engine": "postgres 16.16, pgvector 1.0.0, no statistics", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
+{"engine": "postgres 16.16, after ANALYZE", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
+{"engine": "postgres 17.12, pgvector 1.0.0, no statistics", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
+{"engine": "postgres 17.12, after ANALYZE", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
+{"engine": "postgres 18.7, pgvector 1.0.0, no statistics", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
+{"engine": "postgres 18.7, after ANALYZE", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
+{"engine": "postgres 19.0, pgvector 1.0.0, no statistics", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
+{"engine": "postgres 19.0, after ANALYZE", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
+{"engine": "sqlite", "chunks": 1540, "of 40": 40, "asked": 160, "statistics": 160, "rows_and_scores": 160, "ids_as_the_kernel": 160, "scores_as_the_kernel": 160}
