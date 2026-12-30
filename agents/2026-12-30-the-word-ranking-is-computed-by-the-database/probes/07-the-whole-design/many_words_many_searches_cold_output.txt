@@ -1,0 +1,14 @@
+{"pg": 19, "schema": "w10m", "common_words": 3, "k": 10, "ms": 183, "pages": 17338, "temp_mb": 0.0, "backend_peak_mb": 7.8, "ranges_visited": 625, "chunks_scored": 118}
+{"pg": 19, "schema": "w10m", "common_words": 3, "k": 1000, "ms": 400, "pages": 35778, "temp_mb": 0.0, "backend_peak_mb": 8.4, "ranges_visited": 625, "chunks_scored": 12351}
+{"pg": 19, "schema": "w10m", "common_words": 5, "k": 10, "ms": 331, "pages": 28363, "temp_mb": 0.0, "backend_peak_mb": 8.8, "ranges_visited": 625, "chunks_scored": 135}
+{"pg": 19, "schema": "w10m", "common_words": 5, "k": 1000, "ms": 649, "pages": 54631, "temp_mb": 0.0, "backend_peak_mb": 8.9, "ranges_visited": 625, "chunks_scored": 14055}
+{"pg": 19, "schema": "w10m", "common_words": 10, "k": 10, "ms": 640, "pages": 53088, "temp_mb": 0.0, "backend_peak_mb": 9.9, "ranges_visited": 625, "chunks_scored": 123}
+{"pg": 19, "schema": "w10m", "common_words": 10, "k": 1000, "ms": 1102, "pages": 102440, "temp_mb": 0.0, "backend_peak_mb": 10.0, "ranges_visited": 625, "chunks_scored": 14167}
+{"pg": 19, "schema": "w10m", "common_words": 20, "k": 10, "ms": 1316, "pages": 107793, "temp_mb": 0.0, "backend_peak_mb": 12.0, "ranges_visited": 625, "chunks_scored": 134}
+{"pg": 19, "schema": "w10m", "common_words": 20, "k": 1000, "ms": 3277, "pages": 194378, "temp_mb": 0.0, "backend_peak_mb": 12.2, "ranges_visited": 625, "chunks_scored": 13155}
+{"pg": 19, "schema": "w100m", "searches_at_once": 1, "seconds_each": [4.88]}
+{"pg": 19, "schema": "w100m", "searches_at_once": 2, "seconds_each": [4.2, 4.21]}
+{"pg": 19, "schema": "w100m", "searches_at_once": 4, "seconds_each": [4.39, 4.3, 4.21, 4.32]}
+{"pg": 19, "schema": "w100m", "words": ["fixed"], "k": 10, "warm_ms": 21, "cold_ms": 168, "pages_from_disk": 615, "mb_from_disk": 5, "pages": 1994}
+{"pg": 19, "schema": "w100m", "words": ["common_a"], "k": 1000, "warm_ms": 1314, "cold_ms": 2649, "pages_from_disk": 30934, "mb_from_disk": 253, "pages": 164639}
+{"pg": 19, "schema": "w100m", "words": ["common_a", "common_b", "common_c"], "k": 1000, "warm_ms": 4074, "cold_ms": 6656, "pages_from_disk": 59803, "mb_from_disk": 490, "pages": 483914}

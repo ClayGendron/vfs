@@ -1,11 +1,12 @@
 //! Reads the word index vfs built over real files, numbers its chunks again, and writes the whole design's tables.
 //!
-//!   from-index STORE.db OUT few=8 changed=0.05 deltas=4 seed=1
+//!   from-index STORE.db OUT few=8 changed=0.05 deltas=4 seed=1 keep=/a/,/b/
 //!
 //! Every file is in the base, in path order. A share `changed` of the files was then written again with the same
 //! words: their base numbers are dead, and each is held once more by one of `deltas` partial passes, whose numbers
 //! start at the next range. OUT gets Postgres binary COPY files of the new shape and of today's blocks over the same
-//! numbers, and `shape.db`, the SQLite counterpart: today's blocks with a bound a block, and the per-range rows.
+//! `keep` leaves out every file not under one of its folders. OUT also gets the same
+//! numbers in `shape.db`, the SQLite counterpart: today's blocks with a bound a block, and the per-range rows.
 use rusqlite::{params, Connection, OpenFlags};
 use std::collections::HashMap;
 use std::fs::File;
@@ -86,8 +87,10 @@ fn main() {
     let mut files: Vec<(String, Vec<(i64, u32)>)> = vec![];
     let mut q = db.prepare("select e.path, d.chunk_id, d.dl from vfs_lex_docs d join vfs_entries e on e.entry_id = d.entry_id order by e.path, d.chunk_id").unwrap();
     let mut rows = q.query([]).unwrap();
+    let keep: Option<Vec<&str>> = args.iter().find_map(|a| a.strip_prefix("keep=")).map(|x| x.split(',').collect());
     while let Some(r) = rows.next().unwrap() {
         let path: String = r.get(0).unwrap();
+        if keep.as_ref().is_some_and(|k| !k.iter().any(|x| path.starts_with(x))) { continue; }
         if files.last().map_or(true, |f| f.0 != path) { files.push((path, vec![])); }
         files.last_mut().unwrap().1.push((r.get(1).unwrap(), r.get(2).unwrap()));
     }
@@ -200,7 +203,7 @@ fn main() {
         for _ in 0..read_varint(&ids, &mut i) {
             id += read_varint(&ids, &mut i);
             let (tf, dl) = (read_varint(&tfs, &mut j) as u32, read_varint(&dls, &mut k) as u32);
-            for &(s, n) in &new[&(id as i64)] { held[s].push((n, tf, dl)); }
+            for &(s, n) in new.get(&(id as i64)).into_iter().flatten() { held[s].push((n, tf, dl)); }
         }
     }
     put(&word, &mut held);

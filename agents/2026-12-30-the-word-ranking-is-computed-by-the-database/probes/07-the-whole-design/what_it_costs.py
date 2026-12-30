@@ -10,7 +10,7 @@ from pathlib import Path
 HERE = Path(__file__).parent; sys.path.insert(0, str(HERE.parent))
 from common import Peak, connect, counts, plan
 version, schema, label = int(sys.argv[1]), sys.argv[2], sys.argv[3]
-opt = {a.split("=")[0]: a.split("=")[1].split(",") for a in sys.argv[4:]}
+opt = {a.split("=")[0]: [x.replace("#", ",") for x in a.split("=")[1].split(",")] for a in sys.argv[4:]}  # "#" stands for a comma in a name
 QUERIES = {"one rare word": ["fixed"], "one common word": ["common_a"], "a rare and two common": ["fixed", "common_a", "common_b"], "one in 1,000 and two common": ["scarce", "common_a", "common_b"], "three common words": ["common_a", "common_b", "common_c"]}
 conn = connect(version, schema, work_mem="4MB"); conn.execute((HERE / "rank_words.sql").read_text())
 folders = conn.execute("select count(*) / 10 from files where base").fetchone()[0]

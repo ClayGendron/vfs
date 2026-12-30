@@ -1,0 +1,2 @@
+{"engine": "sqlite 3.55.0", "schema": "c1m", "rows_visited": 298259, "ms": 137, "process_mb_before": 40, "process_mb_peak": 40, "bytes_a_posting": 16.1, "plan": "SCAN rows < USE TEMP B-TREE FOR GROUP BY < USE TEMP B-TREE FOR ORDER BY"}
+{"engine": "sqlite 3.55.0", "schema": "c10m", "rows_visited": 2985853, "ms": 1510, "process_mb_before": 40, "process_mb_peak": 40, "bytes_a_posting": 16.3, "plan": "SCAN rows < USE TEMP B-TREE FOR GROUP BY < USE TEMP B-TREE FOR ORDER BY"}

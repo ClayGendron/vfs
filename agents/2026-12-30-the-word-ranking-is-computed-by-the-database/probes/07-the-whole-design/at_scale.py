@@ -1,7 +1,7 @@
 """Build the whole design's tables over a made corpus, or add a day's or a night's changes to them.
 
     at_scale.py VERSION MADE_SCHEMA NEW_SCHEMA            the rebuild alone
-    at_scale.py VERSION NEW_SCHEMA changes FILES PASSES RANGES_A_PASS
+    at_scale.py VERSION NEW_SCHEMA changes FILES PASSES RANGES_A_PASS     (FILES 0 takes every change away)
 """
 import json, sys, time
 from pathlib import Path
@@ -12,8 +12,9 @@ conn.execute("set max_parallel_workers_per_gather = 0"); conn.execute("set maint
 if sys.argv[3] == "changes":
     schema = sys.argv[2]; conn.execute(f"set search_path = {schema}, public")
     for name, value in zip(("files", "passes", "ranges_a_pass"), sys.argv[4:]): conn.execute(f"select set_config('probe.{name}', %s, false)", (value,))
-    conn.execute("set synchronize_seqscans = off")
-    conn.execute((HERE / "changes.sql").read_text())
+    conn.execute("delete from ranges using segments where segment > 0 and range_no between first_range and last_range; delete from heavy using segments where segment > 0 and range_no between first_range and last_range")
+    conn.execute("delete from files where not base; truncate dead; delete from segments where segment > 0")
+    if sys.argv[4] != "0": conn.execute((HERE / "changes.sql").read_text())
 else:
     schema = sys.argv[3]
     conn.execute(f"drop schema if exists {schema} cascade; create schema {schema}; set search_path = {schema}, public")
