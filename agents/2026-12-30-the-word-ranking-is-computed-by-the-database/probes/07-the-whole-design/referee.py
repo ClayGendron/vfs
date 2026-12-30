@@ -34,10 +34,12 @@ class Referee:
         """The live chunk numbers of the files a caller reads, file by file."""
         if ranges is None: return self.lengths.keys() - self.dead
         return {n for path, a, b in self.files if any(lo <= path < hi for lo, hi in ranges) for n in range(a, b + 1)} - self.dead
-    def answer(self, terms: list[str], k: int, seen: set[int]):
-        n = len(seen); total = sum(self.lengths[x] for x in seen)
+    def answer(self, terms: list[str], k: int, seen: set[int], counted: set[int] | None = None):
+        """The best k of what the caller reads, under the statistics of `counted`, or of what the caller reads when it is not given."""
+        whole = seen if counted is None else counted
+        n = len(whole); total = sum(self.lengths[x] for x in whole)
         held = [{c: p for c, p in self.postings(t).items() if c in seen} for t in terms]
-        dfs = [len(h) for h in held]
+        dfs = [len(h) for h in held] if counted is None else [len(self.postings(t).keys() & whole) for t in terms]
         if not n: return {"n": 0, "total_dl": 0, "dfs": dfs}, [], []
         avg = total / n
         idfs = [max(1, math.floor(math.log(1 + (n - df + 0.5) / (df + 0.5)) * 1048576 + 0.5)) / 1048576 if df else 0.0 for df in dfs]
