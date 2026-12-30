@@ -6,15 +6,15 @@ Claims are marked by how they are known. EXECUTED means a probe in `probes/` ran
 
 No shape that was tried meets the whole bar. The best one computes the ranking inside Postgres 15 to 19 with nothing beyond pgvector, the vector extension vfs already requires. One statement returns the statistics and `k` ranked rows, and the host never holds a posting. A posting is one entry of a word's list: a chunk that holds the word, and how often. EXECUTED
 
-It falls short in three places. EXECUTED unless marked
+It falls short in three places. The first two are on Postgres and the third is on SQLite. EXECUTED unless marked
 
-1. **Time, in requirement 2.** A search with two or more common words reads almost every part of the index. Three words that each stand in one chunk in ten take 2.9 to 4.6 seconds of one core at 100,000,000 chunks. After a night's changes they take 4.5 to 5.8 seconds. Memory stays within 30 MB and the search stops at its deadline. But the time grows with the corpus and with the number of common words. Ten such words would take between 6 and 16 seconds, and vfs stops a search after 10. INFERRED for ten
+1. **Time, in requirement 2.** A search with two or more common words reads every range of the index they stand in at `k` = 1,000. Three words that each stand in one chunk in ten take 2.9 to 4.6 seconds of one core at 100,000,000 chunks. After a night's changes they take 4.5 to 5.8 seconds. Memory stays within 30 MB for callers of up to 10,000 grants, and the search stops at its deadline. But the time grows with the corpus and with the number of common words. Ten such words would take between 6 and 16 seconds, and vfs stops a search after 10. INFERRED for ten
 2. **What a scattered caller pays, in requirement 5.** The statistics are right for every caller. Their cost follows the number of separate places a caller can read, not only the amount. One grant over 1,000,000 chunks reads 3,642 pages in 93 milliseconds. Ten thousand grants over the same amount read 460,408 pages in 4.8 seconds, which is more than a caller who reads everything pays.
-3. **The number of statements on SQLite, in requirement 6.** SQLite has no server, so its counterpart is a compiled kernel in the calling process. It sends 48, 567 and 715 small statements for one caller of everything, 1,000 grants and 10,000 grants at 10,000,000 chunks. None of them leaves the process.
+3. **What passes through the process on SQLite, in requirements 1 and 6.** SQLite has no server, so its counterpart is a compiled kernel meant to run in the calling process. It was measured as a small program of its own. Blocks of postings pass through it, 16 ranges at a time, and it peaks at 18 MB. It sends 48, 567 and 715 small statements for a caller of everything, 1,000 grants and 10,000 grants at 10,000,000 chunks.
 
 The recommendation is to build this shape. Today the same three-word search brings 233,078 blocks and 119.5 MB to the host, and the host's process peaks at 1,274 MB. The new shape brings 1,001 rows. EXECUTED
 
-Asking for fewer chunks saves more than any further change to the shape for a search that holds one rare word. For a rare word with two common ones, `k` = 1,000 reads 173,516 pages in 2.1 seconds. A `k` of 100 reads 19,444 pages in 0.3 to 0.5 seconds. EXECUTED
+Asking for fewer chunks is a large saving that needs no new shape. For a rare word with two common ones, `k` = 1,000 reads 173,516 pages in 2.1 seconds. A `k` of 100 reads 19,444 pages in 0.3 to 0.5 seconds. EXECUTED
 
 ## The question
 
@@ -32,9 +32,9 @@ Today's cost at that size, for three common words and `k` = 1,000: 233,078 block
 
 - **Servers.** Postgres 15 and 19 in containers with pgvector 1.0.0, 2 GB of shared buffers and `work_mem` at 4 MB, on a shared machine of four cores. Correctness also ran on Postgres 16, 17 and 18, and on pgvector 0.8.0 and 0.8.2.
 - **Made corpora** of 1,000,000, 10,000,000 and 100,000,000 chunks. Chunk lengths follow the lengths measured in a real store. They hold only the words the queries ask for: three words in one chunk in ten, one in a hundred, one in a thousand, and one word of about a hundred chunks. The largest corpus was built whole, so its figures are measured there and not projected.
-- **A real corpus** of 92,278 chunks and 9,053,495 postings with its full vocabulary, cut from the reference clones and indexed by vfs. It also exists with four partial passes over 1,034 changed files.
+- **A real corpus** of 92,278 chunks and 9,053,495 postings with its full vocabulary, cut from the reference clones and indexed by vfs. It also exists with four partial passes over 1,034 changed files, and with 40 passes over 3,908 changed files.
 - **The golden corpus** of `tests/ranking/`: 1,540 chunks and 40 queries. It fits in one range, so it tests the scores and not the skipping. The other corpora test the skipping.
-- **Clocks** are given only beside counts. The cost at 100,000,000 chunks was measured three times, on both servers at once. For a caller who reads everything the pages agreed within 0.1%. The same search took up to 1.7 times as long in one run as in another. A range of times covers all three runs on both versions. A single time is the last run's on Postgres 19. The two earlier runs, made before small changes to the function, are kept in `probes/11-what-the-whole-design-costs/earlier-runs`.
+- **Clocks** are given only beside counts. The cost at 100,000,000 chunks was measured three times, on both servers at once. For a caller who reads everything the pages agreed within 5%, and most within 0.1%. The same search took up to 1.8 times as long in one run as in another for such a caller, and up to 3.3 times for a caller with grants. A range of times covers all three runs on both versions. A single time is the last run's on Postgres 19. The two earlier runs, made before small changes to the function, are kept in `probes/11-what-the-whole-design-costs/earlier-runs`.
 
 ## The recommended shape
 
@@ -51,11 +51,11 @@ Three common words at 100,000,000 chunks hold 29,833,798 postings. The server ad
 
 **Why the answer is the same everywhere.** The vectors hold bounds, and bounds are only used to throw chunks away. The scores that decide the order are whole numbers of 2^-32, one a word, so the order of adding cannot change them. The logarithm is rounded to 2^-20. That hides the last place in which two systems' mathematics libraries differ, except about once in a billion words. INFERRED. One logarithm shared by both engines would close that gap.
 
-**Against the Rust scorer.** Given the same rounded logarithm, the scorer vfs ships returned the same chunks in the same order. That held for all 160 golden searches on every version, for 560 searches of the real corpus across the versions and SQLite, and for 60 searches of the made corpora up to 100,000,000 chunks. Scores agreed within 10^-8. With the logarithm as vfs takes it today, scores move by up to 1.7 millionths, and 3 of the 60 lists came back in another order, among chunks whose scores are that close. The recorded top ten files matched for all 40 golden queries. EXECUTED
+**Against the Rust scorer.** Given the same rounded logarithm, the scorer vfs ships returned the same chunks in the same order. That held for all 160 golden searches on every version, for 740 searches of the real corpus across the versions and SQLite, and for 60 searches of the made corpora up to 100,000,000 chunks. Scores agreed within 10^-8. With the logarithm as vfs takes it today, scores move by up to 1.7 millionths, and 3 of the 60 lists came back in another order. The recorded top ten files matched for all 40 golden queries. EXECUTED. Only chunks whose scores lie that close can change places. INFERRED
 
 **SQLite.** Today's block table stays. A word gains a list of its blocks' first numbers and bounds, and a range gains a row of lengths. A Rust kernel reads the blocks of 16 ranges at a time and scores with the same whole numbers.
 
-**The traps found on the way.** A hostile pass over the first prototype broke it. Each fault below was reproduced, and is fixed on both engines where it applied. Five of the fixes were then undone one at a time in a copy of the Postgres function, and the probe failed each time. EXECUTED, `probes/12-is-the-whole-design-right`
+**The traps found on the way.** A hostile pass over the first prototype broke it. Each fault below is fixed on both engines where it applied. The first five fixes were then undone one at a time in a copy of the Postgres function, and the probe failed each time. EXECUTED, `probes/12-is-the-whole-design-right`. The last fault has a saved output too, in `probes/11-what-the-whole-design-costs/earlier-runs`. The other three were seen while the prototype was being repaired, and no output of the fault itself was kept.
 
 - A grant inside another grant was counted twice. A range could then pass for one read whole, and hidden chunks were returned. Path ranges are now joined before anything is counted.
 - A missing list of grants read as "everything". Reading everything is now asked for by name, and a missing list is refused.
@@ -69,20 +69,20 @@ Three common words at 100,000,000 chunks hold 29,833,798 postings. The server ad
 
 ## The nine requirements
 
-"Ranges" is the recommended shape. "Rows" is one row a posting, grouped by the engine. "Arrays" is a block of postings a row, unnested by one statement. "Arrays in steps" is the same over 160,000 chunk numbers at a time. GIN is the text index built into Postgres, and FTS5 is SQLite's. The words are the three common ones and `k` is 1,000 unless a cell says otherwise. EXECUTED unless a cell says otherwise
+"Ranges" is the recommended shape. "Rows" is one row a posting, grouped by the engine. "Arrays" is a block of postings a row, unnested by one statement. "Arrays in steps" is the same over 160,000 chunk numbers at a time. GIN is the text index built into Postgres, and FTS5 is SQLite's. The words are the three common ones and `k` is 1,000 unless a cell says otherwise. EXECUTED unless a cell says otherwise. "By design" means INFERRED from how the shape is written, and not run
 
 | Requirement | Ranges, Postgres | Ranges, SQLite kernel | Rows | Arrays | Arrays in steps | GIN, FTS5 | Third-party |
 |---|---|---|---|---|---|---|---|
 | 1. Rows to the host | Met: `k` + 1 | Not met as written: the blocks of 16 ranges at a time pass through the process, inside compiled code. Its memory peaks at 18 MB | Met: `k` | Met: `k` | Met: `k` | Met: `k` | Met, READ |
 | 2. Server cost at 100,000,000 chunks | Partly met. Memory: 30 MB at most for up to 10,000 grants, 52 MB for 100,000 single files. Stops 1 to 2 ms after a 500 ms limit. Not met for time: 2.9 to 4.6 s, 4.5 to 5.8 s after a night | Partly met. 18 MB, stops 3 ms after a 500 ms limit. 1.2 to 1.7 s, 2.4 s with a tenth of the numbers dead | Not met: 31.2 s, 2,927 MB temporary | Not met: 3.7 s and 309 MB temporary at a tenth of the size | Memory met. 1.8 s at a tenth of the size | Not met: visits 89% of chunks | Not measured |
-| 3. Same answer on both engines | Met: 160 of 160 golden searches on each of 15 to 19, and every real and made search | Met: 160 of 160, 100 of 100, and the same as Postgres in 40 of 40 at 10,000,000 and 100,000,000 chunks | Met with whole-number weights | Met with whole-number weights | Met with whole-number weights | Not met: 4 and 0 of the right ten | Not met: no SQLite form, READ |
-| 4. Stable plans | Met: 36 statements, one plan each before and after `ANALYZE`, on 15 to 19 | Met: the kernel names its seeks | Same plan and answer, but temporary bytes fall from 309 to 233 MB | Not met: the plan changes | Not measured | Not measured | Not measured |
+| 3. Same answer on both engines | Met: 160 of 160 golden searches on each of 15 to 19, and every search of the real corpus. On the made corpora 60 of 60 with the rounded logarithm, and 57 of 60 with today's | Met: 160 of 160 golden, 160 of 160 real, and the same as Postgres in 40 of 40 at 10,000,000 and 100,000,000 chunks | Met with whole-number weights | Met with whole-number weights | Met with whole-number weights | Not met: 4 and 0 of the right ten | Not met: no SQLite form, READ |
+| 4. Stable plans | Met: 36 statements, one plan each before and after `ANALYZE`, on 15 to 19 | By design: the kernel names its seeks | Same plan and answer, but temporary bytes fall from 309 to 233 MB | Not met: the plan changes | Not measured | Not measured | Not measured |
 | 5. Statistics of the visible set | Met for the answer: 80 of 80 searches identical with two hidden trees removed. Not met for the cost: 3,642 pages for one grant, 460,408 for 10,000 over the same amount | Met for the answer: 80 of 80. Cost not measured by scatter alone | Not measured | Not measured | Not measured | Not met, READ | Not met, READ |
-| 6. Statements for 1, 1,000 and 10,000 grants | Met: 1, 1 and 1 from the host. The function runs its own statements inside the server, several a range | Not met as written: 567 and 715 for 1,000 and 10,000 at 10,000,000 chunks. A caller of everything sends 48 there, 399 at 100,000,000, and 790 with dead numbers | Not measured | Not measured | Not measured | Not met | Not met |
+| 6. Statements for 1, 1,000 and 10,000 grants | Met: 1, 1 and 1 from the host. The function runs its own statements inside the server, several a range | Not met as written: 567 and 715 for 1,000 and 10,000 at 10,000,000 chunks. A caller of everything sends 48 there, 399 at 100,000,000, and 790 with dead numbers | Not measured | Not measured | Not measured | Not met by design | Not met by design |
 | 7. Bytes a posting | 16.2 against today's 17.9 on the real corpus. For common words at 100,000,000 chunks, 8.8 against 5.3 | Today's blocks, one bound a block more | 76.0 with the index | 9.7 | 9.7 | 27.0 with the counts, and 7.2 | Not measured |
-| 7. Base, passes and dead numbers together | Met: 100 passes of 1,120,000 files, and 996,560 files' numbers dead | Met on the real corpus with 4 passes | Not measured | Not measured | Not measured | Not met | Their own, READ |
-| 8. Statement size and locks | Met: one statement, arrays as parameters, only the lock every read takes | Met: 16 ranges a statement, and 7,500 searches answered beside a writer | Met | Met | Met | Met | Not measured |
-| 9. Deployability | Met: pgvector 0.8.0, 0.8.2 and 1.0.0. PostgreSQL licence | The crate vfs already ships | Met | Met | Met | Met | Not met, READ |
+| 7. Base, passes and dead numbers together | Met: right with 40 passes and 3,908 changed files on the real corpus. The cost was measured with 100 passes at 100,000,000 chunks | Met: right with the same 40 passes | Not measured | Not measured | Not measured | Not met by design | Their own, READ |
+| 8. Statement size and locks | Met: one statement, arrays as parameters, only the lock every read takes | Met: 16 ranges a statement, and 7,500 searches answered beside a writer | Met by design | Met by design | Met by design | Met by design | Not measured |
+| 9. Deployability | Met: pgvector 0.8.0, 0.8.2 and 1.0.0. PostgreSQL licence | By design: the crate vfs already ships | Met by design | Met by design | Met by design | Met by design | Not met, READ |
 
 ## The recommended shape in numbers
 
@@ -103,7 +103,7 @@ Three common words at 100,000,000 chunks hold 29,833,798 postings. The server ad
 
 **The laws.** Pages and time follow the ranges visited times the words. Ranges are the corpus divided by 16,000. A rare word visits only the ranges it stands in. One common word stops early, because its best ranges come first. Several common words visit every range, because their bounds are close together. The chunks scored exactly follow `k` and barely the corpus. INFERRED from the tables
 
-**The law of memory.** It is a constant of about 8 MB, about 1 KB a range for three words, and the caller's list of grants. It grows with the corpus, slowly. `work_mem` was 4 MB and does not cap it, because arrays held by a function are outside that setting. No single setting caps it. INFERRED
+**The law of memory.** It is a constant of about 8 MB, about 1 KB a range for three words on Postgres 19 and 2.4 KB on Postgres 15, and the caller's list of grants. It grows with the corpus, slowly. `work_mem` was 4 MB and does not cap it, because arrays held by a function are outside that setting. No single setting caps it. INFERRED
 
 | Three common words, `k` = 1,000 | 1,000,000 | 10,000,000 | 100,000,000 |
 |---|---|---|---|
@@ -115,7 +115,7 @@ Three common words at 100,000,000 chunks hold 29,833,798 postings. The server ad
 
 EXECUTED
 
-**Callers and changes.** A day is 50,000 changed files in 40 passes. A night is 1,050,000 changed files in 100 passes. Both leave dead numbers in every range of the base. Three common words, `k` = 1,000, Postgres 19. EXECUTED
+**Callers and changes.** A day stands for 50,000 changed files. It is 40 passes that post 64,000 files, with the numbers of about 49,900 dead. A night stands for 1,050,000 changed files. It is 100 passes that post 1,120,000, with the numbers of 996,560 dead. Both leave dead numbers in every range of the base. Three common words, `k` = 1,000, Postgres 19. EXECUTED
 
 | Caller | Just rebuilt | After a day | After a night |
 |---|---|---|---|
@@ -138,11 +138,11 @@ One common word at `k` = 10 is hurt most by changes. It takes 29 milliseconds ju
 | One rare, two common | 1,462 pages, 62 ms | 2,924 pages, 115 ms | 19,444 pages, 469 ms | 127,382 pages, 2.0 s | 173,516 pages, 2.1 s |
 | Three common | 148,509 pages, 2.9 s | 154,597 pages, 1.9 s | 167,251 pages, 3.1 s | 194,280 pages, 2.6 s | 246,790 pages, 3.1 s |
 
-**Several at once.** After a night's changes, one search of three common words took 4.3 seconds, two at once 4.4 each, and four at once 4.2 to 5.2, on four cores. Each one uses a core. EXECUTED
+**Several at once.** After a night's changes, one search of three common words took 4.3 seconds, two at once 4.4 each, and four at once 4.2 to 5.2, on four cores. An earlier run gave 4.8 for one, 4.4 and 6.7 for two, and 4.7 to 6.5 for four. EXECUTED. Each search uses one core. INFERRED
 
 **Empty caches.** The same search took 7.1 seconds with nothing cached and 4.3 with everything cached. It read 490 MB from disk. A rare word took 86 milliseconds against 19. EXECUTED, on this machine's disk
 
-**Each kind of search on SQLite.** One caller who reads everything, 100,000,000 chunks, with the rows, scores and statistics compared with Postgres each time. EXECUTED, `probes/08-sqlite-a-range-at-a-time`
+**Each kind of search on SQLite.** One caller who reads everything, 100,000,000 chunks, just rebuilt. The rows, scores and statistics were the same as on Postgres each time. The last column's store has no twin on Postgres and was not compared. EXECUTED, `probes/08-sqlite-a-range-at-a-time`
 
 | Words | `k` | Ranges visited | Blocks read | Statements | Process peak MB | Time | Time, a tenth of the numbers dead |
 |---|---|---|---|---|---|---|---|
@@ -157,7 +157,9 @@ One common word at `k` = 10 is hurt most by changes. It takes 29 milliseconds ju
 | Three common | 10 | 6,250 | 251,810 | 399 | 18.0 | 1.5 s | 3.6 s |
 | Three common | 1,000 | 6,250 | 251,810 | 399 | 17.9 | 1.7 s | 2.4 s |
 
-**The laws on SQLite.** Blocks read and time follow the ranges visited times the words, as on Postgres. A rare word is dearer than there: its one block spans the corpus, so the kernel reads that block again for every range. Keeping it would remove that cost, and was not tried. Memory is about 4 MB, the bounds of the words' blocks, and one range of sums. Three common words took 2.7 seconds with nothing cached. In an earlier run one search, a rare word with two common ones at `k` = 10, took 17.0 seconds. EXECUTED. The servers were writing heavily to the same disk then, and the file was probably not cached. INFERRED
+**The laws on SQLite.** Blocks read follow the ranges visited times the words, as on Postgres. Time follows the blocks loosely, because it also depends on what the machine holds in its cache: the same 12,476 blocks took 1.6 seconds and then 0.2. A rare word is dearer than there: its one block spans the corpus, so the kernel reads that block again for every range. Keeping it would remove that cost, and was not tried. Memory is about 4 MB, the bounds of the words' blocks, and one range of sums. INFERRED
+
+**An empty cache on SQLite.** Three common words took 2.7 seconds with nothing cached. In an earlier run one search, a rare word with two common ones at `k` = 10, took 17.0 seconds. EXECUTED. The servers were writing heavily to the same disk then, and the file was probably not cached. INFERRED
 
 **What a day of this costs.** 15,000 searches a day come at two a second at peak. If every one were three common words at `k` = 1,000, six to twelve cores would be busy at peak. If every one held one common word at `k` = 10, it would be 0.1 cores just rebuilt and 1.8 after a night. INFERRED. The true mix of words is not known.
 
@@ -241,4 +243,4 @@ The prototype gives the size of the parts: 217 lines of SQL for the tables and t
 
 ## In one line
 
-Postgres can rank by words itself with what vfs already installs, in one statement and 30 MB, and what stays slow is a search of several common words or a caller with thousands of scattered grants.
+Postgres can rank by words itself with what vfs already installs, in one statement, and in 30 MB for callers of up to 10,000 grants. What stays slow is a search of several common words or a caller with thousands of scattered grants.

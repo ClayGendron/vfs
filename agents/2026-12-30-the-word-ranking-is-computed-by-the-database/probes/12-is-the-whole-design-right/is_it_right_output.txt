@@ -5,3 +5,5 @@
 {"pg": 19, "schema": "passes", "seed": 119, "cases": 100, "statistics": 100, "rows_and_scores": 100, "ids_as_the_kernel": 100, "scores_as_the_kernel": 100, "seconds": 8.4}
 {"pg": "15.14, pgvector 0.8.0", "schema": "passes", "seed": 80, "cases": 40, "statistics": 40, "rows_and_scores": 40, "ids_as_the_kernel": 40, "scores_as_the_kernel": 40, "seconds": 6.0}
 {"pg": "17.10, pgvector 0.8.2", "schema": "passes", "seed": 82, "cases": 40, "statistics": 40, "rows_and_scores": 40, "ids_as_the_kernel": 40, "scores_as_the_kernel": 40, "seconds": 6.2}
+{"pg": 15, "schema": "many", "seed": 315, "cases": 60, "statistics": 60, "rows_and_scores": 60, "ids_as_the_kernel": 60, "scores_as_the_kernel": 60, "seconds": 10.6}
+{"pg": 19, "schema": "many", "seed": 319, "cases": 60, "statistics": 60, "rows_and_scores": 60, "ids_as_the_kernel": 60, "scores_as_the_kernel": 60, "seconds": 7.9}

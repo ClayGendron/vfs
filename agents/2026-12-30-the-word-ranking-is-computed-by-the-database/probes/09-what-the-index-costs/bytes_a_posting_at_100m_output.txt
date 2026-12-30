@@ -1,0 +1,2 @@
+{"pg": 19, "shape": "today", "table": "c100m.blocks", "postings": 30943592, "bytes": 164741120, "bytes_a_posting": 5.32}
+{"pg": 19, "shape": "ranges", "table": "w100m.heavy", "postings": 30933481, "bytes": 271663104, "bytes_a_posting": 8.78}
