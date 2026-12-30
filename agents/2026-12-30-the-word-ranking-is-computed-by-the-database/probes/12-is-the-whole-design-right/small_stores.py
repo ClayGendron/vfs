@@ -4,9 +4,10 @@
 
 A store is a list of segments, each a list of files (path, [(length, {word: count}), ..]), and the chunk numbers that are dead.
 """
-import json, math, random, sqlite3, subprocess, sys
+import json, math, os, random, sqlite3, subprocess, sys
 from pathlib import Path
-HERE = Path(__file__).parent; sys.path[:0] = [str(HERE), str(HERE.parent)]
+HERE = Path(__file__).parent; DESIGN = HERE.parent / "07-the-whole-design"; sys.path[:0] = [str(HERE), str(DESIGN), str(HERE.parent)]
+import common
 from common import ASK, SCRATCH, asked, connect
 engine = sys.argv[1]; WIDTH = 16000; UNIT = 4294967296
 def varint(v: int) -> bytes:
@@ -81,7 +82,7 @@ class Store:
         copy("heavy", heavy); copy("light", light)
 
 if engine != "sqlite":
-    conn = connect(int(engine)); conn.execute("drop schema if exists small cascade; create schema small; set search_path = small, public"); conn.execute((HERE / "tables.sql").read_text()); conn.execute((HERE / "rank_words.sql").read_text())
+    common.PORTS.setdefault(int(engine), 15400 + int(engine)); s = os.environ.get("SMALL", "small"); conn = connect(int(engine)); conn.execute("create extension if not exists vector"); conn.execute(f"drop schema if exists {s} cascade; create schema {s}; set search_path = {s}, public"); conn.execute((DESIGN / "tables.sql").read_text()); conn.execute(Path(os.environ.get("RANK_WORDS", DESIGN / "rank_words.sql")).read_text())
 def ask(store: Store, questions):
     if engine == "sqlite":
         f = SCRATCH / "q/small.db"; store.to_sqlite(f)

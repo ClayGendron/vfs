@@ -1,0 +1,2 @@
+{"pg": 19, "schema": "c10m", "table": "rows", "columns": [["term_id", "integer"], ["chunk", "integer"], ["tf", "smallint"], ["dl", "smallint"]], "postings": 3097083, "heap_bytes_a_posting": 44.4, "bytes_a_posting_with_index": 76.0}
+{"pg": 19, "schema": "c10m", "table": "arrays", "columns": [["term_id", "integer"], ["block_no", "integer"], ["first", "integer"], ["last", "integer"], ["chunks", "integer[]"], ["tfs", "smallint[]"], ["dls", "smallint[]"]], "postings": 3097083, "heap_bytes_a_posting": 1.4, "bytes_a_posting_with_index": 9.7}

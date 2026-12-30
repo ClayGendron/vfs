@@ -46,7 +46,7 @@ drop function if exists rank_words(text[], int, text[], text[]);
 create or replace function rank_words(p_terms text[], p_k int, p_lo text[], p_hi text[], p_everything boolean default false, p_counters boolean default false,
   out chunk int, out score bigint, out statistics json) returns setof record
 language plpgsql stable
-set jit = off set enable_seqscan = off set plan_cache_mode = force_generic_plan
+set jit = off set enable_seqscan = off set enable_bitmapscan = off set enable_memoize = off set plan_cache_mode = force_generic_plan
 as $f$
 declare
   c_width constant int := 16000;
@@ -72,7 +72,7 @@ begin
   -- 1. What the caller reaches.
   if p_everything then
     select array_agg(first_range order by first_range), array_agg(last_range order by first_range) into v_from, v_to from segments;
-    select coalesce(sum(g.n), 0), coalesce(sum(g.total_dl), 0) into v_n, v_total from unnest(v_from, v_to) s(a, b) join ranges g on g.range_no between s.a and s.b;
+    select coalesce(sum(g.n), 0), coalesce(sum(g.total_dl), 0) into v_n, v_total from unnest(v_from, v_to) s(a, b) cross join lateral (select n, total_dl from ranges where range_no between s.a and s.b offset 0) g;
   else
     select x.ranges, x.f, x.t, coalesce(x.chunks, 0), coalesce(x.words, 0) into v_ir, v_f, v_t, v_n, v_total from readable_intervals(p_lo, p_hi) x;
     select array_agg(q.no order by q.no), array_agg(q.a order by q.no), array_agg(q.b order by q.no), array_agg(q.whole order by q.no) into v_ranges, v_a, v_b, v_whole
@@ -83,7 +83,8 @@ begin
   -- The dead numbers of a range read whole are two stored counts.
   select coalesce(array_agg(d.range_no), '{}'), v_n - coalesce(sum(d.n) filter (where p_everything or c.whole), 0), v_total - coalesce(sum(d.total_dl) filter (where p_everything or c.whole), 0)
     into v_dead_ranges, v_n, v_total
-    from unnest(v_from, v_to) s(a, b) join dead d on d.range_no between s.a and s.b left join unnest(v_ranges, v_whole) c(no, whole) on c.no = d.range_no;
+    from (select d.* from unnest(v_from, v_to) s(a, b) cross join lateral (select range_no, n, total_dl from dead where range_no between s.a and s.b offset 0) d offset 0) d
+      left join unnest(v_ranges, v_whole) c(no, whole) on c.no = d.range_no;
   -- The rows of the words, once: a few short columns a range. The postings themselves stay where they are.
   -- The lateral with OFFSET 0 leaves one plan, a seek by word and range; a plain join was planned by range alone.
   select array_agg(h.range_no), array_agg(q.o::int), array_agg(h.df), array_agg(h.top) into v_mr, v_mw, v_md, v_mt

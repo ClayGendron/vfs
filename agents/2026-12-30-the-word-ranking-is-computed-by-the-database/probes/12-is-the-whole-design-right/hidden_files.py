@@ -7,7 +7,7 @@ numbers differ between the stores, so rows are compared as (path, position in th
 """
 import bisect, json, random, sqlite3, subprocess, sys
 from pathlib import Path
-HERE = Path(__file__).parent; sys.path[:0] = [str(HERE), str(HERE.parent)]
+HERE = Path(__file__).parent; DESIGN = HERE.parent / "07-the-whole-design"; sys.path[:0] = [str(HERE), str(DESIGN), str(HERE.parent)]
 from common import SCRATCH, connect
 from load import load
 GRANTS = [("/postgres/src/", "/postgres/src0"), ("/tantivy/", "/tantivy0")]

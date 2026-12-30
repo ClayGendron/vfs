@@ -18,8 +18,8 @@ if sys.argv[3] == "changes":
 else:
     schema = sys.argv[3]
     conn.execute(f"drop schema if exists {schema} cascade; create schema {schema}; set search_path = {schema}, public")
-    conn.execute((HERE / "tables.sql").read_text()); conn.execute((HERE / "at_scale.sql").read_text().replace("made.", sys.argv[2] + "."))
-    conn.execute((HERE / "rank_words.sql").read_text())
+    conn.execute((HERE.parent / "07-the-whole-design" / "tables.sql").read_text()); conn.execute((HERE / "at_scale.sql").read_text().replace("made.", sys.argv[2] + "."))
+    conn.execute((HERE.parent / "07-the-whole-design" / "rank_words.sql").read_text())
 for table in ("segments", "ranges", "dead", "heavy", "light", "files"): conn.execute(f"vacuum analyze {table}")
 sizes = {x: dict(zip(("rows", "mb"), conn.execute(f"select count(*), round(pg_total_relation_size('{x}') / 1e6, 1)::float8 from {x}").fetchone())) for x in ("segments", "ranges", "dead", "heavy", "light", "files")}
 print(json.dumps({"pg": version, "schema": schema, "seconds": round(time.time() - t), **sizes}))

@@ -8,7 +8,7 @@ HERE = Path(__file__).parent; sys.path.insert(0, str(HERE.parent))
 import psycopg
 from common import ASK as Q, asked, connect, counts, plan
 version, schema, big = int(sys.argv[1]), sys.argv[2], sys.argv[3]
-conn = connect(version, schema, work_mem="4MB"); conn.execute((HERE / "rank_words.sql").read_text())
+conn = connect(version, schema, work_mem="4MB"); conn.execute((HERE.parent / "07-the-whole-design" / "rank_words.sql").read_text())
 folders = conn.execute("select count(*) / 10 from files where base").fetchone()[0]; rng = random.Random(7)
 grants = sorted(rng.sample(range(folders), 1000)); lo, hi = [f"/d{d:07d}/" for d in grants], [f"/d{d:07d}0" for d in grants]
 CASES = {"whole, three common": asked(["common_a", "common_b", "common_c"], 1000), "whole, one rare": asked(["fixed"], 1000), "1,000 grants, three common": asked(["common_a", "common_b", "common_c"], 1000, lo, hi)}

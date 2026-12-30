@@ -1,0 +1,10 @@
+{"pg": 15, "schema": "w1m", "scorer": "logarithm as today", "asked": 12, "same_chunks_in_order": 11, "furthest_score": 1.2e-06}
+{"pg": 15, "schema": "w1m", "scorer": "logarithm rounded", "asked": 12, "same_chunks_in_order": 12, "furthest_score": 3.2e-10}
+{"pg": 15, "schema": "w10m", "scorer": "logarithm as today", "asked": 12, "same_chunks_in_order": 12, "furthest_score": 1.7e-06}
+{"pg": 15, "schema": "w10m", "scorer": "logarithm rounded", "asked": 12, "same_chunks_in_order": 12, "furthest_score": 3.3e-10}
+{"pg": 19, "schema": "w1m", "scorer": "logarithm as today", "asked": 12, "same_chunks_in_order": 11, "furthest_score": 1.2e-06}
+{"pg": 19, "schema": "w1m", "scorer": "logarithm rounded", "asked": 12, "same_chunks_in_order": 12, "furthest_score": 3.2e-10}
+{"pg": 19, "schema": "w10m", "scorer": "logarithm as today", "asked": 12, "same_chunks_in_order": 12, "furthest_score": 1.7e-06}
+{"pg": 19, "schema": "w10m", "scorer": "logarithm rounded", "asked": 12, "same_chunks_in_order": 12, "furthest_score": 3.3e-10}
+{"pg": 19, "schema": "w100m", "scorer": "logarithm as today", "asked": 12, "same_chunks_in_order": 11, "furthest_score": 1.1e-06}
+{"pg": 19, "schema": "w100m", "scorer": "logarithm rounded", "asked": 12, "same_chunks_in_order": 12, "furthest_score": 3.4e-10}

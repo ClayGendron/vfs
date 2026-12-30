@@ -36,6 +36,8 @@ fn search(db: &Connection, q: &Value) -> rusqlite::Result<Value> {
     let everything = q["everything"].as_bool() == Some(true);
     let terms: Vec<&str> = q["terms"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
     let k = q["k"].as_u64().unwrap() as usize;
+    // The caller's deadline is looked at before every statement that reads blocks.
+    let deadline = q["timeout_ms"].as_u64().map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
     let mut statements = 0;
     // 1. What the caller reaches.
     let mut reach: BTreeMap<i64, Reach> = BTreeMap::new();
@@ -127,6 +129,7 @@ fn search(db: &Connection, q: &Value) -> rusqlite::Result<Value> {
     let mut fetched = 0u64;
     let mut most_held = 0usize;
     let mut meet = |nos: &[i64], f: &mut dyn FnMut(i64, usize, usize, u32, u32), end: &mut dyn FnMut(i64)| -> rusqlite::Result<usize> {
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) { return Err(rusqlite::Error::InvalidQuery); }
         let mut wanted = vec![];
         for (at, no) in nos.iter().enumerate() {
             for &(w, a, b) in met.get(no).map_or(&[][..], |x| x) {
@@ -223,7 +226,10 @@ fn main() {
     for line in std::io::stdin().lock().lines() {
         let q: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let (before, t) = (peak_kb("VmRSS"), std::time::Instant::now());
-        let mut a = search(&db, &q).unwrap();
+        let mut a = match search(&db, &q) {
+            Err(rusqlite::Error::InvalidQuery) => { println!("{}", json!({"stopped_after_ms": t.elapsed().as_millis() as u64})); continue; }
+            answered => answered.unwrap(),
+        };
         a["counts"]["ms"] = json!((t.elapsed().as_secs_f64() * 1e4).round() / 10.0);
         a["counts"]["process_mb_before"] = json!((before as f64 / 102.4).round() / 10.0);
         a["counts"]["process_mb_peak"] = json!((peak_kb("VmHWM") as f64 / 102.4).round() / 10.0);

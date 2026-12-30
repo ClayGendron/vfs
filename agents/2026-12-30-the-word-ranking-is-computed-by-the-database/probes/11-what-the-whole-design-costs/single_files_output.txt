@@ -1,0 +1,4 @@
+{"pg": 19, "schema": "w100m", "single_files": 10000, "readable_chunks": 100000, "words": 1, "k": 1000, "ms": 143, "pages": 136796, "temp_mb": 0.0, "backend_peak_mb": 14.7, "ranges_visited": 0}
+{"pg": 19, "schema": "w100m", "single_files": 10000, "readable_chunks": 100000, "words": 3, "k": 1000, "ms": 4932, "pages": 458019, "temp_mb": 0.9, "backend_peak_mb": 15.5, "ranges_visited": 4997}
+{"pg": 19, "schema": "w100m", "single_files": 100000, "readable_chunks": 1000000, "words": 1, "k": 1000, "ms": 1397, "pages": 1291198, "temp_mb": 32.4, "backend_peak_mb": 51.9, "ranges_visited": 106}
+{"pg": 19, "schema": "w100m", "single_files": 100000, "readable_chunks": 1000000, "words": 3, "k": 1000, "ms": 8015, "pages": 1680829, "temp_mb": 33.3, "backend_peak_mb": 52.0, "ranges_visited": 6250}

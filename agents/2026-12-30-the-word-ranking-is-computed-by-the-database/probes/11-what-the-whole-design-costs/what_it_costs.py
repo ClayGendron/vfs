@@ -12,7 +12,7 @@ from common import ASK, Peak, asked, connect, counts, plan
 version, schema, label = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 opt = {a.split("=")[0]: [x.replace("#", ",") for x in a.split("=")[1].split(",")] for a in sys.argv[4:]}  # "#" stands for a comma in a name
 QUERIES = {"one rare word": ["fixed"], "one common word": ["common_a"], "a rare and two common": ["fixed", "common_a", "common_b"], "one in 1,000 and two common": ["scarce", "common_a", "common_b"], "three common words": ["common_a", "common_b", "common_c"]}
-conn = connect(version, schema, work_mem="4MB"); conn.execute((HERE / "rank_words.sql").read_text())
+conn = connect(version, schema, work_mem="4MB"); conn.execute((HERE.parent / "07-the-whole-design" / "rank_words.sql").read_text())
 folders = conn.execute("select count(*) / 10 from files where base").fetchone()[0]
 rng = random.Random(7); name = lambda d: f"/d{d:07d}"
 def spread(count): return [(name(d) + "/", name(d) + "0") for d in sorted(rng.sample(range(folders), min(count, folders)))]

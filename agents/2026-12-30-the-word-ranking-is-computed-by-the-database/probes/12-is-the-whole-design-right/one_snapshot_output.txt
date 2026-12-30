@@ -1,0 +1,3 @@
+{"engine": "sqlite", "searches": 7500, "flips": 2915, "state A": 4148, "state B": 3352, "neither": 0}
+{"engine": "15", "searches": 6447, "flips": 48036, "state A": 3719, "state B": 2728, "neither": 0}
+{"engine": "19", "searches": 6254, "flips": 37574, "state A": 3739, "state B": 2515, "neither": 0}

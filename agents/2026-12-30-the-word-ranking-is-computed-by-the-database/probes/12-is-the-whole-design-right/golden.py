@@ -5,8 +5,8 @@
 """
 import asyncio, json, subprocess, sys
 from pathlib import Path
-HERE = Path(__file__).parent; REPO = HERE.parents[3]
-sys.path[:0] = [str(HERE), str(HERE.parent), str(REPO)]
+HERE = Path(__file__).parent; DESIGN = HERE.parent / "07-the-whole-design"; REPO = HERE.parents[3]
+sys.path[:0] = [str(HERE), str(DESIGN), str(HERE.parent), str(REPO)]
 import common
 from common import ASK, SCRATCH, asked as arguments, connect
 from tests.ranking.corpora import VFS_NATIVE, vfs_native

@@ -1,0 +1,55 @@
+{"engine": "15", "store": "one grant inside another", "asked": 30, "right": 30}
+{"engine": "15", "store": "a word in every chunk, two best alike, a hidden file above both", "asked": 4, "right": 4}
+{"engine": "15", "store": "the same, no hidden file", "asked": 4, "right": 4}
+{"engine": "15", "store": "a word in every chunk, the best close together", "asked": 5, "right": 5}
+{"engine": "15", "store": "long dead chunks beside a few living ones", "asked": 2, "right": 2}
+{"engine": "15", "store": "everything dead", "asked": 2, "right": 2}
+{"engine": "15", "store": "a word in each of 1,100,000 chunks", "asked": 2, "right": 2}
+{"engine": "15", "refused of five that name no caller, no words or no count": 5}
+{"engine": "15", "random_stores_asked": 3200, "right": 3200}
+{"engine": "16", "store": "one grant inside another", "asked": 30, "right": 30}
+{"engine": "16", "store": "a word in every chunk, two best alike, a hidden file above both", "asked": 4, "right": 4}
+{"engine": "16", "store": "the same, no hidden file", "asked": 4, "right": 4}
+{"engine": "16", "store": "a word in every chunk, the best close together", "asked": 5, "right": 5}
+{"engine": "16", "store": "long dead chunks beside a few living ones", "asked": 2, "right": 2}
+{"engine": "16", "store": "everything dead", "asked": 2, "right": 2}
+{"engine": "16", "store": "a word in each of 1,100,000 chunks", "asked": 2, "right": 2}
+{"engine": "16", "refused of five that name no caller, no words or no count": 5}
+{"engine": "16", "random_stores_asked": 0, "right": 0}
+{"engine": "17", "store": "one grant inside another", "asked": 30, "right": 30}
+{"engine": "17", "store": "a word in every chunk, two best alike, a hidden file above both", "asked": 4, "right": 4}
+{"engine": "17", "store": "the same, no hidden file", "asked": 4, "right": 4}
+{"engine": "17", "store": "a word in every chunk, the best close together", "asked": 5, "right": 5}
+{"engine": "17", "store": "long dead chunks beside a few living ones", "asked": 2, "right": 2}
+{"engine": "17", "store": "everything dead", "asked": 2, "right": 2}
+{"engine": "17", "store": "a word in each of 1,100,000 chunks", "asked": 2, "right": 2}
+{"engine": "17", "refused of five that name no caller, no words or no count": 5}
+{"engine": "17", "random_stores_asked": 0, "right": 0}
+{"engine": "18", "store": "one grant inside another", "asked": 30, "right": 30}
+{"engine": "18", "store": "a word in every chunk, two best alike, a hidden file above both", "asked": 4, "right": 4}
+{"engine": "18", "store": "the same, no hidden file", "asked": 4, "right": 4}
+{"engine": "18", "store": "a word in every chunk, the best close together", "asked": 5, "right": 5}
+{"engine": "18", "store": "long dead chunks beside a few living ones", "asked": 2, "right": 2}
+{"engine": "18", "store": "everything dead", "asked": 2, "right": 2}
+{"engine": "18", "store": "a word in each of 1,100,000 chunks", "asked": 2, "right": 2}
+{"engine": "18", "refused of five that name no caller, no words or no count": 5}
+{"engine": "18", "random_stores_asked": 0, "right": 0}
+{"engine": "19", "store": "one grant inside another", "asked": 30, "right": 30}
+{"engine": "19", "store": "a word in every chunk, two best alike, a hidden file above both", "asked": 4, "right": 4}
+{"engine": "19", "store": "the same, no hidden file", "asked": 4, "right": 4}
+{"engine": "19", "store": "a word in every chunk, the best close together", "asked": 5, "right": 5}
+{"engine": "19", "store": "long dead chunks beside a few living ones", "asked": 2, "right": 2}
+{"engine": "19", "store": "everything dead", "asked": 2, "right": 2}
+{"engine": "19", "store": "a word in each of 1,100,000 chunks", "asked": 2, "right": 2}
+{"engine": "19", "refused of five that name no caller, no words or no count": 5}
+{"engine": "19", "random_stores_asked": 3200, "right": 3200}
+{"engine": "sqlite", "store": "one grant inside another", "asked": 30, "right": 30}
+{"engine": "sqlite", "store": "a word in every chunk, two best alike, a hidden file above both", "asked": 4, "right": 4}
+{"engine": "sqlite", "store": "the same, no hidden file", "asked": 4, "right": 4}
+{"engine": "sqlite", "store": "a word in every chunk, the best close together", "asked": 5, "right": 5}
+{"engine": "sqlite", "store": "long dead chunks beside a few living ones", "asked": 2, "right": 2}
+{"engine": "sqlite", "store": "everything dead", "asked": 2, "right": 2}
+{"engine": "sqlite", "store": "a word in each of 1,100,000 chunks", "asked": 2, "right": 2}
+{"engine": "sqlite", "random_stores_asked": 2400, "right": 2400}
+{"engine": "15.14, pgvector 0.8.0", "random_stores_asked": 400, "right": 400}
+{"engine": "17.10, pgvector 0.8.2", "random_stores_asked": 400, "right": 400}

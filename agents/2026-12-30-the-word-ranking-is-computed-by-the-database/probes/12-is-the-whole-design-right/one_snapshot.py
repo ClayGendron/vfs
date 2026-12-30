@@ -6,7 +6,7 @@ State A holds 100 readable chunks with the word and none dead; state B holds the
 """
 import json, sqlite3, subprocess, sys, threading, time
 from pathlib import Path
-HERE = Path(__file__).parent; sys.path[:0] = [str(HERE), str(HERE.parent)]
+HERE = Path(__file__).parent; DESIGN = HERE.parent / "07-the-whole-design"; sys.path[:0] = [str(HERE), str(DESIGN), str(HERE.parent)]
 engine, seconds = sys.argv[1], float(sys.argv[2]); sys.argv = [sys.argv[0], engine]
 from common import ASK, SCRATCH, asked, connect
 import small_stores as s

@@ -1,0 +1,1 @@
+{"builder": "from-index: today's index in, both shapes out as COPY files and the SQLite counterpart", "seconds": 3.7, "cpu_seconds": 3.3, "peak_mb": 34, "files": 13162, "changed": 0, "ranges": 6, "postings": 9053495, "rows": {"segments": 1, "ranges": 6, "dead": 0, "files": 13162, "heavy": 49152, "light": 394292, "blocks": 459163}}

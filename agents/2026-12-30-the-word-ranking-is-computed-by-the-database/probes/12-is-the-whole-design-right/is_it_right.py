@@ -4,12 +4,16 @@
 """
 import json, random, sys, time
 from pathlib import Path
-HERE = Path(__file__).parent
-sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE.parent))
+HERE = Path(__file__).parent; DESIGN = HERE.parent / "07-the-whole-design";
+sys.path[:0] = [str(HERE), str(DESIGN), str(HERE.parent)]
+import common
 from common import ASK, SCRATCH, asked, connect
+from load import load
 from referee import Referee, granted, same_as_the_kernel
 version, schema, source, cases, seed = int(sys.argv[1]), sys.argv[2], SCRATCH / sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 60, int(sys.argv[5]) if len(sys.argv) > 5 else 1
-conn = connect(version, schema); conn.execute((HERE / "rank_words.sql").read_text())
+common.PORTS.setdefault(version, 15400 + version); connect(version).execute("create extension if not exists vector")
+if connect(version).execute("select to_regclass(%s)", (schema + ".heavy",)).fetchone()[0] is None: load(version, source, schema)
+conn = connect(version, schema); conn.execute((DESIGN / "rank_words.sql").read_text())
 ref, rng = Referee(source / "shape.db"), random.Random(seed)
 dfs = ref.db.execute("select term, sum(df) from words group by term").fetchall()
 bands = {name: [t for t, d in dfs if lo <= d < hi] for name, lo, hi in (("rare", 1, 9), ("few", 9, 200), ("some", 200, 3000), ("common", 3000, 10**9))}

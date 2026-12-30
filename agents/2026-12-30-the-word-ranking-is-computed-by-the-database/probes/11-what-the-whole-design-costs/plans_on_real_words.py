@@ -4,11 +4,11 @@
 """
 import json, random, sys
 from pathlib import Path
-HERE = Path(__file__).parent; sys.path[:0] = [str(HERE), str(HERE.parent)]
+HERE = Path(__file__).parent; sys.path[:0] = [str(HERE.parent / "07-the-whole-design"), str(HERE.parent)]
 from common import ASK, SCRATCH, asked, connect, counts, plan
 from referee import Referee, granted
 version, schema = int(sys.argv[1]), sys.argv[2]
-conn = connect(version, schema); conn.execute((HERE / "rank_words.sql").read_text()); ref, rng = Referee(SCRATCH / sys.argv[3] / "shape.db"), random.Random(5)
+conn = connect(version, schema); conn.execute((HERE.parent / "07-the-whole-design" / "rank_words.sql").read_text()); ref, rng = Referee(SCRATCH / sys.argv[3] / "shape.db"), random.Random(5)
 CALLERS = {"whole": None, "40 folders": granted(ref, rng, 40, True), "4,000 files": granted(ref, rng, 4000, False)}
 WORDS = {"rare": ["levenshtein"], "mixed": ["tupletablesort", "postings", "the", "index"], "common": ["the", "int", "return"]}
 def pages() -> dict[str, int]:

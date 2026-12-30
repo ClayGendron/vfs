@@ -1,0 +1,5 @@
+{"pg": 19, "undone": "path ranges are joined", "stores_answered_wrong": ["one grant inside another"], "stopped_with": null}
+{"pg": 19, "undone": "the cut leaves room for rounding", "stores_answered_wrong": ["a word in every chunk, two best alike, a hidden file above both", "a word in every chunk, the best close together"], "stopped_with": null}
+{"pg": 19, "undone": "long lengths are added half a range at a time", "stores_answered_wrong": ["long dead chunks beside a few living ones"], "stopped_with": null}
+{"pg": 19, "undone": "a weight is never 0", "stores_answered_wrong": [], "stopped_with": "PL/pgSQL function rank_words(text[],integer,text[],text[],boolean,boolean) line "}
+{"pg": 19, "undone": "a missing list is refused", "stores_answered_wrong": ["refusals"], "stopped_with": null}

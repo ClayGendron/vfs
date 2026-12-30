@@ -1,0 +1,3 @@
+{"store": "q/100m.db", "deadline_ms": 100, "stopped_after_ms": 106}
+{"store": "q/100m.db", "deadline_ms": 500, "stopped_after_ms": 503}
+{"store": "q/100m.db", "deadline_ms": 1000, "stopped_after_ms": 1001}
