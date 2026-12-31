@@ -1,4 +1,4 @@
-"""What each design takes on real files, where most words are rare and the store is small: 92,278 chunks, with 40 partial passes.
+"""What each design takes on real files, where most words are rare and the store is small: 92,278 live chunks, with 4 partial passes.
 
     real_files.py DESIGN,... [ASKS] [SEED]
 

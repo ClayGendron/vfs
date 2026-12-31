@@ -2,7 +2,7 @@
 
     contest.py prepare CORPUS                       what the whole corpus counts, beside the corpus's own tables
     contest.py build DESIGN CORPUS                  the design's own tables, with their size and the time they took
-    contest.py check DESIGN [CASES] [SEED]          real files, clean and with 40 passes: the rows and the scores the referee works out
+    contest.py check DESIGN [CASES] [SEED]          real files, clean and with 4 passes:  the rows and the scores the referee works out
     contest.py cost DESIGN CORPUS [callers=...] [words=...] [k=10,1000] [count=visible,corpus] [runs=5]
 
 A design is `designs/NAME/design.py` with `design = <a subclass of Design>`, here or in the folder named by CONTEST_DESIGNS.
@@ -20,7 +20,7 @@ QUERIES = {"one rare": ["fixed"], "one common": ["common_a"], "a rare and two co
 
 class Design:
     """One design over one corpus, on one connection. `build` makes what it needs, and `search` answers [(chunk, score)], best first."""
-    server = 18                                   # the key of the server in `common.PORTS`
+    server = int(os.environ.get("CONTEST_SERVER", 18))   # the key of the server in `common.PORTS`
     def __init__(self, name: str, corpus: str, port: int | None = None) -> None:
         self.name, self.corpus, self.port = name, corpus, port or PORTS[self.server]
         self.conn = psycopg.connect(f"postgresql://vfs:vfs@127.0.0.1:{self.port}/vfs", autocommit=True, application_name="contest")

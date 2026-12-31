@@ -1,0 +1,19 @@
+# tiers: log
+- Measured: a bit operation on 16,000 bits costs about 1.1 us in the server, a count of bits 0.1 us, a row of 6 KB met by a merge join under 1 us. The baseline spends about 77 us a word a range on vectors.
+- Idea 1, kept: levels of strength as three strings of bits a word a range; "sum of bounds >= goal" as AND/OR. c10m three common k=1000: 73 ms against 297; k=10: 33 against 144.
+- Idea 2, kept: a list of the strongest postings for a search of one common word: 5.4 ms against 142 at k=1000.
+- Idea 3, kept: path ranges of up to 16 files take one seek, not two: 31k pages against 97k for 10,000 folders.
+- Bits compressed by TOAST: half the size, but 5 us to open each string of a common word. Common words are now kept plain and rarer ones compressed.
+- Idea 4, kept: recode the levels so that "present" is one operation and "strong" none (six levels, not seven); choose how many levels to tell apart by a price (operations against marked chunks). three common k=1000 73 -> 45 ms, k=10 33 -> 25 (c10m).
+- Idea 5, kept: find set bits by trimming zero bytes (`ltrim(varbit_send(b))`): 12 us -> 4 us a range.
+- Idea 6, kept: lengths once a block of 2,000 chunks when marks are dense: one common, one folder, k=1000 11.5 -> 7.5 ms.
+- Idea 7, kept: whole folders and single files are keys looked up as one list (`spots`, `files`), and overlaps are joined as numbers and not as text. 10,000 folders: 90 -> 30 ms, 31k -> 1.5k pages. 13 MB at c10m.
+- Fault found: a LIMIT stood outside the aggregate, so every listed posting was tested for being dead.
+- Idea 8, kept: open a range's rows once for all its candidates in the light-word step.
+- Fault found on real words, invisible on the synthetic ones: words do not fall independently, so the first floor is often too high. The first retry (eight times as many) scored 14,467 chunks for 1,000; the second (between two points) crept down in five runs. Now: one step between the points, then the k-th score found, which is sure to end it.
+- Kept: planning costs about 35 us an operation, so it is in the price. Odd path ranges are joined as text before the passes are walked.
+- Loses: 100,000 chunks of real words. Unseen seeds, 300 cases each, p50 tiers/ranges ms: passes 18.2/13.9 and 10.6/8.5, plain 11.1/8.9 and 6.9/5.0. Seed 1 was tuned on. Also folder, seven words, k=10: 12.7/9.3 ms.
+- Checked: seeds 1-4 on earlier versions, 5 and 6 on the final code, 60 of 60; attack.py seeds 2, 3 (final code) 1,200 cases, none wrong. No statistics (0 rows in pg_stats): same times. Base rows equal in c10m and c10m_day, all five tables. No temp files (control query wrote one).
+- Not checked: Postgres 15, 16, 17, 19 (only 18 runs here); 100,000,000 chunks; a pass as its own statements; memory of the build.
+- Fault found by a trace after attack.py: neighbours in the passes never joined (the base's word count hid theirs), so a wide prefix gave 64,625 intervals and not 665. Fixed: 200 -> 73 ms; searches slower by 3 ms or more at c10m_day, seed 9: 31 -> 9 of 120.
+- Last version: check seeds 7, 8 60 of 60; attack.py passes 4, plain 4, c10m_day 9 and 10, 840 cases, none wrong. last_c10m.txt and last_c10m_day.txt are its costs, visible count. final_*.txt hold both counts, one edit earlier.

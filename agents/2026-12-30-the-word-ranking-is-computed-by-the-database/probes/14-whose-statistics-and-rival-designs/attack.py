@@ -1,15 +1,16 @@
 """Attack one design with the shapes a careful builder forgets, each answer held to the referee's.
 
-    attack.py DESIGN [CASES] [SEED]
+    attack.py DESIGN [CASES] [SEED] [CORPUS]
 
 Path ranges nest, overlap, touch, repeat, run backwards, start or end inside a file's name, or miss every file. Words repeat or do not exist.
-`k` is 1, or more than there is. Each ask is made under both counts, on real files with 40 partial passes, and on one connection in a random order.
+`k` is 1, or more than there is. Each ask is made under both counts, on real files with 4 partial passes (`passes`)
+or 40 (`many`), and on one connection in a random order.
 """
 import json, random, sys
 import contest
 from referee import Referee
 name, cases, seed = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 120, int(sys.argv[3]) if len(sys.argv) > 3 else 1
-ref, rng = Referee(contest.SCRATCH / "w/passes/shape.db"), random.Random(seed); d = contest.load(name)(name, "passes")
+corpus_name = sys.argv[4] if len(sys.argv) > 4 else "passes"; ref, rng = Referee(contest.SCRATCH / "w" / corpus_name / "shape.db"), random.Random(seed); d = contest.load(name)(name, corpus_name)
 dfs = ref.db.execute("select term, sum(df) from words group by term").fetchall(); bands = [[t for t, n in dfs if lo <= n < hi] for lo, hi in ((1, 3), (3, 200), (200, 5000), (5000, 10**9))]
 paths = sorted({p for p, _, _ in ref.files}); everything = ref.visible(None); tally = {}; bad = []
 def one() -> tuple[str, str]:
@@ -36,5 +37,5 @@ for case in range(cases):
         except Exception as e: got = repr(e)[:300]
         tally[mode] = tally.get(mode, 0) + (got == want)
         if got != want: bad.append({"count": mode, "ranges": asked if asked is None else len(asked), "readable": len(seen), "terms": terms, "k": k, "first_difference": next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), None) if isinstance(got, list) else got, "rows": [len(got) if isinstance(got, list) else None, len(want)]})
-print(json.dumps({"design": name, "asks": cases, "seed": seed, **{f"right, {m}": n for m, n in tally.items()}}))
+print(json.dumps({"design": name, "real files": corpus_name, "asks": cases, "seed": seed, **{f"right, {m}": n for m, n in tally.items()}}))
 for b in bad[:4]: print(json.dumps(b)[:700])

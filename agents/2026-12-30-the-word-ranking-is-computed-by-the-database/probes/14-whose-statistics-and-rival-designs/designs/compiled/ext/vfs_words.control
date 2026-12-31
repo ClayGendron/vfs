@@ -1,0 +1,5 @@
+comment = 'word ranking for vfs'
+default_version = '0.1'
+module_pathname = '$libdir/vfs_words'
+relocatable = true
+trusted = false
