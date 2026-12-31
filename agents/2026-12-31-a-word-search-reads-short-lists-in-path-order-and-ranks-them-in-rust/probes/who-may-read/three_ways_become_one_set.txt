@@ -1,0 +1,1 @@
+{'worlds': 6000, 'files judged': 630000, 'wrong': 0, 'readable': 443540, 'readable by ownership alone': 18088, 'rows with a stale level': 5335, 'judged inside a sealed region': 120000}

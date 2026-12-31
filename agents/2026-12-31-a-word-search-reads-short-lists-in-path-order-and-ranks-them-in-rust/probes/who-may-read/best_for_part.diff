@@ -1,0 +1,10 @@
+431c431
+<                 for x in buf[r].chunks(8) { let c = u32_at(x, 0); if self.dead.binary_search(&c).is_err() { got.push((c, exact(idf, u16_at(x, 4) as u32, u16_at(x, 6) as u32, self.avg))); } }
+---
+>                 for x in buf[r].chunks(8) { let c = u32_at(x, 0); if self.dead.binary_search(&c).is_err() && (!self.known || { let v = self.vis.partition_point(|y| y.1 < c); v < self.vis.len() && self.vis[v].0 <= c }) { got.push((c, exact(idf, u16_at(x, 4) as u32, u16_at(x, 6) as u32, self.avg))); } }
+439a440
+>         if self.known { return self.start_tiers(); }
+477c478
+<     fn counted(&mut self) { for w in &mut self.words { w.live += w.seen.len() as u64; } self.start_tiers(); }
+---
+>     fn counted(&mut self) { for w in &mut self.words { w.live += w.seen.len() as u64; } if self.words.len() == 1 && self.words[0].bigs.iter().all(|b| b.here || !b.hb.is_empty()) && self.words[0].bigs.iter().all(|b| !b.here) { self.weights(true); if self.start_best(false) { return; } } self.start_tiers(); }

@@ -1,0 +1,22 @@
+
+damage store seed 1: 3000 searches: unharmed 2721, WRONG WITHOUT AN ERROR 85, raised 194, over a second 0
+   147 assertion `left == right` failed: the store gave fewer bytes than its 
+   43 index out of bounds: the len is  but the index is 
+   3 range end index  out of range for slice of length 
+   1 called `Option::unwrap()` on a `None` value
+
+#55 memory allocation of 51338280984 bytes failed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+#192 memory allocation of 34628173872 bytes failed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+damage info seed 1: 3000 searches: unharmed 1397, WRONG WITHOUT AN ERROR 322, raised 1281, over a second 0
+   535 range end index  out of range for slice of length 
+   419 assertion `left == right` failed: the store gave fewer bytes than its 
+   254 called `Option::unwrap()` on a `None` value
+   73 index out of bounds: the len is  but the index is 
+
+damage folders seed 1: 3000 searches: unharmed 2095, WRONG WITHOUT AN ERROR 744, raised 161, over a second 0
+   115 range end index  out of range for slice of length 
+   46 index out of bounds: the len is  but the index is 

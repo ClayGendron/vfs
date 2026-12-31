@@ -1,0 +1,20 @@
+copied in 2 s
+{"passes": 0, "caller": "whole", "words": "one common", "ms": 1.4, "kb": 43, "trips": 2}
+{"passes": 0, "caller": "whole", "words": "three common", "ms": 52.9, "kb": 5550, "trips": 7}
+{"passes": 0, "caller": "whole", "words": "seven", "ms": 105.5, "kb": 9413, "trips": 6}
+{"passes": 0, "caller": "folder", "words": "one common", "ms": 1.0, "kb": 24, "trips": 1}
+{"passes": 0, "caller": "folder", "words": "three common", "ms": 0.9, "kb": 72, "trips": 1}
+{"passes": 0, "caller": "folder", "words": "seven", "ms": 0.9, "kb": 76, "trips": 1}
+{"passes": 0, "caller": "1000", "words": "one common", "ms": 12.6, "kb": 315, "trips": 4}
+{"passes": 0, "caller": "1000", "words": "three common", "ms": 23.1, "kb": 890, "trips": 4}
+{"passes": 0, "caller": "1000", "words": "seven", "ms": 25.5, "kb": 1206, "trips": 4}
+passes 1: one pass takes 543 ms, writes 26092 KB; store 325 MB
+{"passes": 1, "caller": "whole", "words": "one common", "ms": 55.3, "kb": 6460, "trips": 2}
+{"passes": 1, "caller": "whole", "words": "three common", "ms": 132.1, "kb": 12763, "trips": 7}
+{"passes": 1, "caller": "whole", "words": "seven", "ms": 204.2, "kb": 16354, "trips": 6}
+{"passes": 1, "caller": "folder", "words": "one common", "ms": 1.1, "kb": 30, "trips": 1}
+{"passes": 1, "caller": "folder", "words": "three common", "ms": 0.9, "kb": 79, "trips": 1}
+{"passes": 1, "caller": "folder", "words": "seven", "ms": 0.7, "kb": 83, "trips": 1}
+{"passes": 1, "caller": "1000", "words": "one common", "ms": 144.9, "kb": 23951, "trips": 4}
+{"passes": 1, "caller": "1000", "words": "three common", "ms": 163.1, "kb": 24526, "trips": 4}
+{"passes": 1, "caller": "1000", "words": "seven", "ms": 159.0, "kb": 24842, "trips": 4}

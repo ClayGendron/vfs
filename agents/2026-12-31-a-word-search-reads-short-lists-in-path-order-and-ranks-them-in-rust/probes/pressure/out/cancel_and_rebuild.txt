@@ -1,0 +1,17 @@
+cancel by KeyboardInterrupt in the host -> no error | next search right: True | transaction IDLE
+cancel by an error of the library -> no error | next search right: True | transaction IDLE
+server timeout -> QueryCanceled('canceling statement due to statement timeout\nCONTEXT:  | next search right: True
+two passes at once -> ['landed', 'UniqueViolation(\'duplicate key value violates unique constraint "store_pkey"\\nDETAIL:  Key (page)=(3472) already exists.\\nCONTEXT:  COPY sto'] | segments in info 2
+a pass failing half way -> RuntimeError('the host died here') | store as before: True
+the same pass again -> landed
+cancel by KeyboardInterrupt in the host -> no error | next search right: True | transaction IDLE
+cancel by an error of the library -> no error | next search right: True | transaction IDLE
+server timeout -> QueryCanceled('canceling statement due to statement timeout\nCONTEXT:  | next search right: True
+index out of bounds: the len is 0 but the index is 0
+delete and insert, one transaction | read committed | before statement 2, 3, 4, 5, 6 -> ['raised the kernel stopped', 'WRONG, no error', 'WRONG, no error', '-', '-']
+delete and insert, one transaction | repeatable read, read only | before statement 2, 3, 4, 5, 6 -> ['old', 'old', 'old', '-', '-']
+index out of bounds: the len is 0 but the index is 0
+truncate and insert, one transaction | read committed | before statement 2, 3, 4, 5, 6 -> ['raised the kernel stopped', 'WRONG, no error', 'WRONG, no error', '-', '-']
+truncate and insert, one transaction | repeatable read, read only | before statement 2, 3, 4, 5, 6 -> ['old rebuild refused: LockNotAvailable', 'old rebuild refused: LockNotAvailable', 'old rebuild refused: LockNotAvailable', '-', '-']
+cancel by KeyboardInterrupt in the host -> KeyboardInterrupt() | NEXT SEARCH FAILS: OperationalError('sending prepared query failed: another command is already in progress') | transaction ACTIVE
+cancel by an error of the library -> RuntimeError('the kernel stopped') | NEXT SEARCH FAILS: OperationalError('sending prepared query failed: another command is already in progress') | transaction ACTIVE

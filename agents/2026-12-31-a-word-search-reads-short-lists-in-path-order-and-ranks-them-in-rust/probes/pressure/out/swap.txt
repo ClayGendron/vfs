@@ -1,0 +1,1 @@
+swap seed 1: 699 searches with a rebuild inside: old answer 217, new 0, NEITHER, WITHOUT AN ERROR 143, raised 339

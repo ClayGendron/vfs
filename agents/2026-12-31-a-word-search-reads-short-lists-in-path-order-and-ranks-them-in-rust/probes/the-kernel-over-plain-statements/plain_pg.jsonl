@@ -1,0 +1,49 @@
+{"engine": "pg", "caller": "whole", "words": "one common", "k": 10, "ms": 1.6, "ms with stored functions": 4.4, "statements": 5, "mb": 0.04, "same": true}
+{"engine": "pg", "caller": "whole", "words": "one common", "k": 1000, "ms": 1.6, "ms with stored functions": 1.5, "statements": 5, "mb": 0.05, "same": true}
+{"engine": "pg", "caller": "whole", "words": "a rare and two common", "k": 10, "ms": 4.5, "ms with stored functions": 2.9, "statements": 8, "mb": 0.11, "same": true}
+{"engine": "pg", "caller": "whole", "words": "a rare and two common", "k": 1000, "ms": 157.5, "ms with stored functions": 136.0, "statements": 14, "mb": 6.38, "same": true}
+{"engine": "pg", "caller": "whole", "words": "three common", "k": 10, "ms": 101.3, "ms with stored functions": 55.2, "statements": 13, "mb": 5.68, "same": true}
+{"engine": "pg", "caller": "whole", "words": "three common", "k": 1000, "ms": 155.4, "ms with stored functions": 91.5, "statements": 14, "mb": 19.06, "same": true}
+{"engine": "pg", "caller": "whole", "words": "seven", "k": 10, "ms": 167.8, "ms with stored functions": 97.8, "statements": 16, "mb": 9.64, "same": true}
+{"engine": "pg", "caller": "whole", "words": "seven", "k": 1000, "ms": 268.6, "ms with stored functions": 182.8, "statements": 21, "mb": 27.28, "same": true}
+{"engine": "pg", "caller": "folder", "words": "one common", "k": 10, "ms": 7.4, "ms with stored functions": 6.6, "statements": 7, "mb": 0.2, "same": true}
+{"engine": "pg", "caller": "folder", "words": "one common", "k": 1000, "ms": 10.0, "ms with stored functions": 6.7, "statements": 7, "mb": 0.2, "same": true}
+{"engine": "pg", "caller": "folder", "words": "a rare and two common", "k": 10, "ms": 11.0, "ms with stored functions": 8.6, "statements": 9, "mb": 0.38, "same": true}
+{"engine": "pg", "caller": "folder", "words": "a rare and two common", "k": 1000, "ms": 11.0, "ms with stored functions": 8.5, "statements": 9, "mb": 0.39, "same": true}
+{"engine": "pg", "caller": "folder", "words": "three common", "k": 10, "ms": 12.7, "ms with stored functions": 10.2, "statements": 9, "mb": 0.57, "same": true}
+{"engine": "pg", "caller": "folder", "words": "three common", "k": 1000, "ms": 15.2, "ms with stored functions": 12.2, "statements": 9, "mb": 0.57, "same": true}
+{"engine": "pg", "caller": "folder", "words": "seven", "k": 10, "ms": 11.7, "ms with stored functions": 9.6, "statements": 13, "mb": 0.62, "same": true}
+{"engine": "pg", "caller": "folder", "words": "seven", "k": 1000, "ms": 15.7, "ms with stored functions": 12.0, "statements": 13, "mb": 0.62, "same": true}
+{"engine": "pg", "caller": "one", "words": "one common", "k": 10, "ms": 1.8, "ms with stored functions": 1.2, "statements": 6, "mb": 0.03, "same": true}
+{"engine": "pg", "caller": "one", "words": "one common", "k": 1000, "ms": 1.5, "ms with stored functions": 1.1, "statements": 6, "mb": 0.03, "same": true}
+{"engine": "pg", "caller": "one", "words": "a rare and two common", "k": 10, "ms": 1.9, "ms with stored functions": 1.2, "statements": 8, "mb": 0.06, "same": true}
+{"engine": "pg", "caller": "one", "words": "a rare and two common", "k": 1000, "ms": 2.0, "ms with stored functions": 1.4, "statements": 8, "mb": 0.06, "same": true}
+{"engine": "pg", "caller": "one", "words": "three common", "k": 10, "ms": 2.9, "ms with stored functions": 1.5, "statements": 8, "mb": 0.09, "same": true}
+{"engine": "pg", "caller": "one", "words": "three common", "k": 1000, "ms": 7.8, "ms with stored functions": 1.5, "statements": 8, "mb": 0.09, "same": true}
+{"engine": "pg", "caller": "one", "words": "seven", "k": 10, "ms": 3.3, "ms with stored functions": 1.4, "statements": 12, "mb": 0.13, "same": true}
+{"engine": "pg", "caller": "one", "words": "seven", "k": 1000, "ms": 2.3, "ms with stored functions": 1.2, "statements": 12, "mb": 0.13, "same": true}
+{"engine": "pg", "caller": "1000", "words": "one common", "k": 10, "ms": 24.5, "ms with stored functions": 14.7, "statements": 8, "mb": 0.32, "same": true}
+{"engine": "pg", "caller": "1000", "words": "one common", "k": 1000, "ms": 22.6, "ms with stored functions": 15.1, "statements": 8, "mb": 0.33, "same": true}
+{"engine": "pg", "caller": "1000", "words": "a rare and two common", "k": 10, "ms": 25.6, "ms with stored functions": 16.5, "statements": 10, "mb": 0.62, "same": true}
+{"engine": "pg", "caller": "1000", "words": "a rare and two common", "k": 1000, "ms": 32.3, "ms with stored functions": 20.9, "statements": 10, "mb": 0.62, "same": true}
+{"engine": "pg", "caller": "1000", "words": "three common", "k": 10, "ms": 36.0, "ms with stored functions": 23.1, "statements": 10, "mb": 0.91, "same": true}
+{"engine": "pg", "caller": "1000", "words": "three common", "k": 1000, "ms": 41.0, "ms with stored functions": 26.2, "statements": 10, "mb": 0.91, "same": true}
+{"engine": "pg", "caller": "1000", "words": "seven", "k": 10, "ms": 42.1, "ms with stored functions": 27.1, "statements": 14, "mb": 1.23, "same": true}
+{"engine": "pg", "caller": "1000", "words": "seven", "k": 1000, "ms": 47.2, "ms with stored functions": 31.0, "statements": 14, "mb": 1.24, "same": true}
+{"engine": "pg", "caller": "10000", "words": "one common", "k": 10, "ms": 85.5, "ms with stored functions": 62.6, "statements": 8, "mb": 1.83, "same": true}
+{"engine": "pg", "caller": "10000", "words": "one common", "k": 1000, "ms": 97.1, "ms with stored functions": 68.1, "statements": 8, "mb": 1.84, "same": true}
+{"engine": "pg", "caller": "10000", "words": "a rare and two common", "k": 10, "ms": 123.4, "ms with stored functions": 81.9, "statements": 10, "mb": 3.42, "same": true}
+{"engine": "pg", "caller": "10000", "words": "a rare and two common", "k": 1000, "ms": 126.7, "ms with stored functions": 85.4, "statements": 10, "mb": 3.43, "same": true}
+{"engine": "pg", "caller": "10000", "words": "three common", "k": 10, "ms": 131.4, "ms with stored functions": 91.5, "statements": 10, "mb": 5.01, "same": true}
+{"engine": "pg", "caller": "10000", "words": "three common", "k": 1000, "ms": 144.6, "ms with stored functions": 102.2, "statements": 10, "mb": 5.01, "same": true}
+{"engine": "pg", "caller": "10000", "words": "seven", "k": 10, "ms": 168.7, "ms with stored functions": 118.1, "statements": 15, "mb": 6.27, "same": true}
+{"engine": "pg", "caller": "10000", "words": "seven", "k": 1000, "ms": 179.3, "ms with stored functions": 113.5, "statements": 15, "mb": 6.27, "same": true}
+{"engine": "pg", "caller": "files:1000", "words": "one common", "k": 10, "ms": 19.7, "ms with stored functions": 13.2, "statements": 8, "mb": 0.32, "same": true}
+{"engine": "pg", "caller": "files:1000", "words": "one common", "k": 1000, "ms": 24.4, "ms with stored functions": 17.3, "statements": 8, "mb": 0.32, "same": true}
+{"engine": "pg", "caller": "files:1000", "words": "a rare and two common", "k": 10, "ms": 28.5, "ms with stored functions": 19.4, "statements": 10, "mb": 0.6, "same": true}
+{"engine": "pg", "caller": "files:1000", "words": "a rare and two common", "k": 1000, "ms": 33.2, "ms with stored functions": 22.3, "statements": 10, "mb": 0.6, "same": true}
+{"engine": "pg", "caller": "files:1000", "words": "three common", "k": 10, "ms": 40.2, "ms with stored functions": 23.5, "statements": 10, "mb": 0.88, "same": true}
+{"engine": "pg", "caller": "files:1000", "words": "three common", "k": 1000, "ms": 41.1, "ms with stored functions": 26.4, "statements": 10, "mb": 0.88, "same": true}
+{"engine": "pg", "caller": "files:1000", "words": "seven", "k": 10, "ms": 44.0, "ms with stored functions": 27.6, "statements": 14, "mb": 1.2, "same": true}
+{"engine": "pg", "caller": "files:1000", "words": "seven", "k": 1000, "ms": 50.4, "ms with stored functions": 30.2, "statements": 14, "mb": 1.21, "same": true}
+{"engine": "pg", "asked": 48, "same": 48}

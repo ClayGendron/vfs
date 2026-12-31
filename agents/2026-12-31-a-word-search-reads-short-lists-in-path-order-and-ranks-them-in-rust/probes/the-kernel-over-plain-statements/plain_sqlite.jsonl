@@ -1,0 +1,49 @@
+{"engine": "sqlite", "caller": "whole", "words": "one common", "k": 10, "ms": 0.2, "ms with stored functions": 5.3, "statements": 5, "mb": 0.04, "same": true}
+{"engine": "sqlite", "caller": "whole", "words": "one common", "k": 1000, "ms": 0.3, "ms with stored functions": 1.9, "statements": 5, "mb": 0.05, "same": true}
+{"engine": "sqlite", "caller": "whole", "words": "a rare and two common", "k": 10, "ms": 1.8, "ms with stored functions": 3.9, "statements": 8, "mb": 0.11, "same": true}
+{"engine": "sqlite", "caller": "whole", "words": "a rare and two common", "k": 1000, "ms": 112.6, "ms with stored functions": 86.8, "statements": 14, "mb": 6.38, "same": true}
+{"engine": "sqlite", "caller": "whole", "words": "three common", "k": 10, "ms": 66.5, "ms with stored functions": 55.8, "statements": 13, "mb": 5.68, "same": true}
+{"engine": "sqlite", "caller": "whole", "words": "three common", "k": 1000, "ms": 111.0, "ms with stored functions": 90.1, "statements": 14, "mb": 19.06, "same": true}
+{"engine": "sqlite", "caller": "whole", "words": "seven", "k": 10, "ms": 131.0, "ms with stored functions": 132.2, "statements": 16, "mb": 9.64, "same": true}
+{"engine": "sqlite", "caller": "whole", "words": "seven", "k": 1000, "ms": 210.6, "ms with stored functions": 168.8, "statements": 21, "mb": 27.28, "same": true}
+{"engine": "sqlite", "caller": "folder", "words": "one common", "k": 10, "ms": 9.7, "ms with stored functions": 6.6, "statements": 7, "mb": 0.2, "same": true}
+{"engine": "sqlite", "caller": "folder", "words": "one common", "k": 1000, "ms": 15.6, "ms with stored functions": 9.9, "statements": 7, "mb": 0.2, "same": true}
+{"engine": "sqlite", "caller": "folder", "words": "a rare and two common", "k": 10, "ms": 12.0, "ms with stored functions": 7.9, "statements": 9, "mb": 0.38, "same": true}
+{"engine": "sqlite", "caller": "folder", "words": "a rare and two common", "k": 1000, "ms": 15.8, "ms with stored functions": 9.6, "statements": 9, "mb": 0.39, "same": true}
+{"engine": "sqlite", "caller": "folder", "words": "three common", "k": 10, "ms": 11.8, "ms with stored functions": 10.4, "statements": 9, "mb": 0.57, "same": true}
+{"engine": "sqlite", "caller": "folder", "words": "three common", "k": 1000, "ms": 19.8, "ms with stored functions": 13.7, "statements": 9, "mb": 0.57, "same": true}
+{"engine": "sqlite", "caller": "folder", "words": "seven", "k": 10, "ms": 23.5, "ms with stored functions": 11.3, "statements": 13, "mb": 0.62, "same": true}
+{"engine": "sqlite", "caller": "folder", "words": "seven", "k": 1000, "ms": 18.1, "ms with stored functions": 13.8, "statements": 13, "mb": 0.62, "same": true}
+{"engine": "sqlite", "caller": "one", "words": "one common", "k": 10, "ms": 0.6, "ms with stored functions": 2.1, "statements": 6, "mb": 0.03, "same": true}
+{"engine": "sqlite", "caller": "one", "words": "one common", "k": 1000, "ms": 0.5, "ms with stored functions": 2.1, "statements": 6, "mb": 0.03, "same": true}
+{"engine": "sqlite", "caller": "one", "words": "a rare and two common", "k": 10, "ms": 0.4, "ms with stored functions": 1.9, "statements": 8, "mb": 0.06, "same": true}
+{"engine": "sqlite", "caller": "one", "words": "a rare and two common", "k": 1000, "ms": 0.6, "ms with stored functions": 2.1, "statements": 8, "mb": 0.06, "same": true}
+{"engine": "sqlite", "caller": "one", "words": "three common", "k": 10, "ms": 0.5, "ms with stored functions": 2.2, "statements": 8, "mb": 0.09, "same": true}
+{"engine": "sqlite", "caller": "one", "words": "three common", "k": 1000, "ms": 0.5, "ms with stored functions": 1.8, "statements": 8, "mb": 0.09, "same": true}
+{"engine": "sqlite", "caller": "one", "words": "seven", "k": 10, "ms": 0.7, "ms with stored functions": 1.9, "statements": 12, "mb": 0.13, "same": true}
+{"engine": "sqlite", "caller": "one", "words": "seven", "k": 1000, "ms": 0.7, "ms with stored functions": 2.0, "statements": 12, "mb": 0.13, "same": true}
+{"engine": "sqlite", "caller": "1000", "words": "one common", "k": 10, "ms": 10.9, "ms with stored functions": 14.9, "statements": 8, "mb": 0.32, "same": true}
+{"engine": "sqlite", "caller": "1000", "words": "one common", "k": 1000, "ms": 18.8, "ms with stored functions": 17.2, "statements": 8, "mb": 0.33, "same": true}
+{"engine": "sqlite", "caller": "1000", "words": "a rare and two common", "k": 10, "ms": 19.5, "ms with stored functions": 19.0, "statements": 10, "mb": 0.62, "same": true}
+{"engine": "sqlite", "caller": "1000", "words": "a rare and two common", "k": 1000, "ms": 24.8, "ms with stored functions": 22.9, "statements": 10, "mb": 0.62, "same": true}
+{"engine": "sqlite", "caller": "1000", "words": "three common", "k": 10, "ms": 48.9, "ms with stored functions": 25.4, "statements": 10, "mb": 0.91, "same": true}
+{"engine": "sqlite", "caller": "1000", "words": "three common", "k": 1000, "ms": 30.2, "ms with stored functions": 28.2, "statements": 10, "mb": 0.91, "same": true}
+{"engine": "sqlite", "caller": "1000", "words": "seven", "k": 10, "ms": 54.7, "ms with stored functions": 28.8, "statements": 14, "mb": 1.23, "same": true}
+{"engine": "sqlite", "caller": "1000", "words": "seven", "k": 1000, "ms": 38.7, "ms with stored functions": 31.2, "statements": 14, "mb": 1.24, "same": true}
+{"engine": "sqlite", "caller": "10000", "words": "one common", "k": 10, "ms": 61.5, "ms with stored functions": 64.9, "statements": 8, "mb": 1.83, "same": true}
+{"engine": "sqlite", "caller": "10000", "words": "one common", "k": 1000, "ms": 79.5, "ms with stored functions": 73.3, "statements": 8, "mb": 1.84, "same": true}
+{"engine": "sqlite", "caller": "10000", "words": "a rare and two common", "k": 10, "ms": 99.3, "ms with stored functions": 80.3, "statements": 10, "mb": 3.42, "same": true}
+{"engine": "sqlite", "caller": "10000", "words": "a rare and two common", "k": 1000, "ms": 109.9, "ms with stored functions": 89.6, "statements": 10, "mb": 3.43, "same": true}
+{"engine": "sqlite", "caller": "10000", "words": "three common", "k": 10, "ms": 141.7, "ms with stored functions": 105.7, "statements": 10, "mb": 5.01, "same": true}
+{"engine": "sqlite", "caller": "10000", "words": "three common", "k": 1000, "ms": 156.8, "ms with stored functions": 108.1, "statements": 10, "mb": 5.01, "same": true}
+{"engine": "sqlite", "caller": "10000", "words": "seven", "k": 10, "ms": 160.7, "ms with stored functions": 101.5, "statements": 15, "mb": 6.27, "same": true}
+{"engine": "sqlite", "caller": "10000", "words": "seven", "k": 1000, "ms": 165.7, "ms with stored functions": 108.3, "statements": 15, "mb": 6.27, "same": true}
+{"engine": "sqlite", "caller": "files:1000", "words": "one common", "k": 10, "ms": 13.6, "ms with stored functions": 14.2, "statements": 8, "mb": 0.32, "same": true}
+{"engine": "sqlite", "caller": "files:1000", "words": "one common", "k": 1000, "ms": 17.5, "ms with stored functions": 16.7, "statements": 8, "mb": 0.32, "same": true}
+{"engine": "sqlite", "caller": "files:1000", "words": "a rare and two common", "k": 10, "ms": 21.6, "ms with stored functions": 19.6, "statements": 10, "mb": 0.6, "same": true}
+{"engine": "sqlite", "caller": "files:1000", "words": "a rare and two common", "k": 1000, "ms": 26.4, "ms with stored functions": 22.2, "statements": 10, "mb": 0.6, "same": true}
+{"engine": "sqlite", "caller": "files:1000", "words": "three common", "k": 10, "ms": 29.7, "ms with stored functions": 24.3, "statements": 10, "mb": 0.88, "same": true}
+{"engine": "sqlite", "caller": "files:1000", "words": "three common", "k": 1000, "ms": 35.1, "ms with stored functions": 27.6, "statements": 10, "mb": 0.88, "same": true}
+{"engine": "sqlite", "caller": "files:1000", "words": "seven", "k": 10, "ms": 39.0, "ms with stored functions": 35.4, "statements": 14, "mb": 1.2, "same": true}
+{"engine": "sqlite", "caller": "files:1000", "words": "seven", "k": 1000, "ms": 41.0, "ms with stored functions": 30.9, "statements": 14, "mb": 1.21, "same": true}
+{"engine": "sqlite", "asked": 48, "same": 48}

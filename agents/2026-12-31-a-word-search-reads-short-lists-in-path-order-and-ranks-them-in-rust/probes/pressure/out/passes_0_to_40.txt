@@ -1,0 +1,40 @@
+copied in 2 s
+{"passes": 0, "caller": "whole", "words": "one common", "ms": 1.6, "kb": 43, "trips": 2}
+{"passes": 0, "caller": "whole", "words": "three common", "ms": 55.1, "kb": 5550, "trips": 7}
+{"passes": 0, "caller": "whole", "words": "seven", "ms": 103.6, "kb": 9413, "trips": 6}
+{"passes": 0, "caller": "folder", "words": "one common", "ms": 0.8, "kb": 24, "trips": 1}
+{"passes": 0, "caller": "folder", "words": "three common", "ms": 0.9, "kb": 72, "trips": 1}
+{"passes": 0, "caller": "folder", "words": "seven", "ms": 1.0, "kb": 76, "trips": 1}
+{"passes": 0, "caller": "1000", "words": "one common", "ms": 11.6, "kb": 315, "trips": 4}
+{"passes": 0, "caller": "1000", "words": "three common", "ms": 22.2, "kb": 890, "trips": 4}
+{"passes": 0, "caller": "1000", "words": "seven", "ms": 28.1, "kb": 1206, "trips": 4}
+passes 1: one pass takes 19 ms, writes 105 KB; store 297 MB
+{"passes": 1, "caller": "whole", "words": "one common", "ms": 1.2, "kb": 43, "trips": 2}
+{"passes": 1, "caller": "whole", "words": "three common", "ms": 56.4, "kb": 5565, "trips": 7}
+{"passes": 1, "caller": "whole", "words": "seven", "ms": 99.9, "kb": 9429, "trips": 6}
+{"passes": 1, "caller": "folder", "words": "one common", "ms": 0.9, "kb": 24, "trips": 1}
+{"passes": 1, "caller": "folder", "words": "three common", "ms": 1.0, "kb": 73, "trips": 1}
+{"passes": 1, "caller": "folder", "words": "seven", "ms": 0.9, "kb": 77, "trips": 1}
+{"passes": 1, "caller": "1000", "words": "one common", "ms": 13.3, "kb": 316, "trips": 4}
+{"passes": 1, "caller": "1000", "words": "three common", "ms": 24.7, "kb": 890, "trips": 4}
+{"passes": 1, "caller": "1000", "words": "seven", "ms": 27.0, "kb": 1206, "trips": 4}
+passes 10: one pass takes 18 ms, writes 105 KB; store 298 MB
+{"passes": 10, "caller": "whole", "words": "one common", "ms": 1.2, "kb": 44, "trips": 2}
+{"passes": 10, "caller": "whole", "words": "three common", "ms": 74.8, "kb": 5702, "trips": 7}
+{"passes": 10, "caller": "whole", "words": "seven", "ms": 116.3, "kb": 9573, "trips": 6}
+{"passes": 10, "caller": "folder", "words": "one common", "ms": 0.6, "kb": 25, "trips": 1}
+{"passes": 10, "caller": "folder", "words": "three common", "ms": 1.0, "kb": 75, "trips": 1}
+{"passes": 10, "caller": "folder", "words": "seven", "ms": 0.9, "kb": 82, "trips": 1}
+{"passes": 10, "caller": "1000", "words": "one common", "ms": 12.7, "kb": 317, "trips": 4}
+{"passes": 10, "caller": "1000", "words": "three common", "ms": 24.2, "kb": 893, "trips": 4}
+{"passes": 10, "caller": "1000", "words": "seven", "ms": 25.8, "kb": 1211, "trips": 4}
+passes 40: one pass takes 24 ms, writes 105 KB; store 300 MB
+{"passes": 40, "caller": "whole", "words": "one common", "ms": 1.7, "kb": 47, "trips": 2}
+{"passes": 40, "caller": "whole", "words": "three common", "ms": 91.8, "kb": 6157, "trips": 7}
+{"passes": 40, "caller": "whole", "words": "seven", "ms": 159.3, "kb": 10055, "trips": 6}
+{"passes": 40, "caller": "folder", "words": "one common", "ms": 0.7, "kb": 29, "trips": 1}
+{"passes": 40, "caller": "folder", "words": "three common", "ms": 1.3, "kb": 84, "trips": 1}
+{"passes": 40, "caller": "folder", "words": "seven", "ms": 1.4, "kb": 99, "trips": 1}
+{"passes": 40, "caller": "1000", "words": "one common", "ms": 15.2, "kb": 320, "trips": 4}
+{"passes": 40, "caller": "1000", "words": "three common", "ms": 23.9, "kb": 901, "trips": 4}
+{"passes": 40, "caller": "1000", "words": "seven", "ms": 32.4, "kb": 1228, "trips": 4}

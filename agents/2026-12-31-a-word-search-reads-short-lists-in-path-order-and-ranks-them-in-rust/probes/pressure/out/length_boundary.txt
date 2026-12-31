@@ -1,0 +1,6 @@
+LONG 32700
+PANIC seed 6 case 23.3 size 500 flags 4 terms 5 k 1 grants 2: index out of bounds: the len is 0 but the index is 0
+fuzz seed 6: 1440 searches, 1 bad, most trips 8, paths 29
+LONG 32800
+WRONG seed 6 case 2.11 size 3000 passes 0 tf 200 flags 0 terms 9 k 1000000 got 554 want 554 first diff Some(9) Some((1046, 47311094637)) Some((2247, 46928725864)) path Lists
+fuzz seed 6: 1440 searches, 271 bad, most trips 9, paths 32

@@ -1,0 +1,23 @@
+{"design": "kernel", "corpus": "pt_fixed", "build_s": 0.1, "own_tables_mb": 0.9}
+{"design": "ranges", "corpus": "pt_fixed", "build_s": 0.0, "own_tables_mb": 0.0}
+WRONG ['rare0', 'the', 'and', 'for'] k 1: 1 of the right 1 rows missing; at place 0 chunk [(35911, 37988263231)], right [(31718, 38767571936)]
+WRONG ['rare0', 'the', 'and', 'for'] k 10: 4 of the right 10 rows missing; at place 0 chunk [(35911, 37988263231)], right [(31718, 38767571936)]
+WRONG ['rare0', 'the', 'and', 'for'] k 100: 31 of the right 100 rows missing; at place 0 chunk [(35911, 37988263231)], right [(31718, 38767571936)]
+WRONG ['rare1', 'the', 'and', 'for'] k 10: 3 of the right 10 rows missing; at place 1 chunk [(69551, 35642563903)], right [(38942, 36608624180)]
+WRONG ['rare1', 'the', 'and', 'for'] k 100: 21 of the right 100 rows missing; at place 1 chunk [(69551, 35642563903)], right [(38942, 36608624180)]
+WRONG ['rare2', 'the', 'and', 'for'] k 1: 1 of the right 1 rows missing; at place 0 chunk [(67793, 34673602174)], right [(56987, 35734463304)]
+WRONG ['rare2', 'the', 'and', 'for'] k 10: 3 of the right 10 rows missing; at place 0 chunk [(67793, 34673602174)], right [(56987, 35734463304)]
+WRONG ['rare2', 'the', 'and', 'for'] k 100: 25 of the right 100 rows missing; at place 0 chunk [(67793, 34673602174)], right [(56987, 35734463304)]
+WRONG ['rare3', 'the', 'and', 'for'] k 1: 1 of the right 1 rows missing; at place 0 chunk [(51628, 32713531205)], right [(25226, 33614399488)]
+WRONG ['rare3', 'the', 'and', 'for'] k 10: 3 of the right 10 rows missing; at place 0 chunk [(51628, 32713531205)], right [(25226, 33614399488)]
+WRONG ['rare3', 'the', 'and', 'for'] k 100: 24 of the right 100 rows missing; at place 0 chunk [(51628, 32713531205)], right [(25226, 33614399488)]
+WRONG ['rare4', 'the', 'and', 'for'] k 10: 2 of the right 10 rows missing; at place 1 chunk [(8111, 36382823934)], right [(66367, 36732092967)]
+WRONG ['rare4', 'the', 'and', 'for'] k 100: 20 of the right 100 rows missing; at place 1 chunk [(8111, 36382823934)], right [(66367, 36732092967)]
+WRONG ['rare5', 'the', 'and', 'for'] k 1: 1 of the right 1 rows missing; at place 0 chunk [(56617, 36197362202)], right [(24092, 37078111963)]
+WRONG ['rare5', 'the', 'and', 'for'] k 10: 3 of the right 10 rows missing; at place 0 chunk [(56617, 36197362202)], right [(24092, 37078111963)]
+WRONG ['rare5', 'the', 'and', 'for'] k 100: 20 of the right 100 rows missing; at place 0 chunk [(56617, 36197362202)], right [(24092, 37078111963)]
+WRONG ['rare6', 'the', 'and', 'for'] k 1: 1 of the right 1 rows missing; at place 0 chunk [(30573, 35014854608)], right [(56987, 35837765482)]
+WRONG ['rare6', 'the', 'and', 'for'] k 10: 1 of the right 10 rows missing; at place 0 chunk [(30573, 35014854608)], right [(56987, 35837765482)]
+WRONG ['rare6', 'the', 'and', 'for'] k 100: 15 of the right 100 rows missing; at place 0 chunk [(30573, 35014854608)], right [(56987, 35837765482)]
+WRONG ['rare7', 'the', 'and', 'for'] k 100: 21 of the right 100 rows missing; at place 11 chunk [(60095, 31517674166)], right [(69905, 31549456864)]
+24 searches, 20 wrong

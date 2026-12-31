@@ -1,0 +1,25 @@
+    Finished `release` profile [optimized + debuginfo] target(s) in 5.85s
+FAR 134200
+fuzz seed 5: 1440 searches, 0 bad, most trips 11, paths 28
+FAR 268000
+fuzz seed 5: 1440 searches, 0 bad, most trips 11, paths 28
+LONG 2050
+PANIC seed 6 case 23.3 size 500 flags 4 terms 5 k 1 grants 2: index out of bounds: the len is 0 but the index is 0
+fuzz seed 6: 1440 searches, 1 bad, most trips 8, paths 32
+LONG 60000
+WRONG seed 6 case 2.11 size 3000 passes 0 tf 200 flags 0 terms 9 k 1000000 got 554 want 554 first diff Some(14) Some((1046, 47311094637)) Some((2550, 47101571181)) path Lists
+WRONG seed 6 case 3.2 size 3000 passes 1 tf 1 flags 3 terms 75 k 1000000 got 3093 want 3093 first diff Some(24) Some((251, 148625552789)) Some((2265, 147892129935)) path Lists
+fuzz seed 6: 1440 searches, 267 bad, most trips 9, paths 34
+LONG 65535
+WRONG seed 6 case 2.11 size 3000 passes 0 tf 200 flags 0 terms 9 k 1000000 got 554 want 554 first diff Some(14) Some((1046, 47311094637)) Some((2550, 47148958682)) path Lists
+WRONG seed 6 case 3.0 size 3000 passes 1 tf 1 flags 6 terms 71 k 100000 got 3093 want 3093 first diff Some(2624) Some((1624, 33777003548)) Some((1624, 33776728264)) path Wide>Sample>Weigh>LookAgain
+fuzz seed 6: 1440 searches, 361 bad, most trips 8, paths 31
+each of two words 200 times: 100 searches, 0 wrong
+each of two words 2000 times: 100 searches, 0 wrong
+lengths read: VmHWM:	   22836 kB
+one word read, 9000000 postings: VmHWM:	   93632 kB
+one word written: VmHWM:	  132112 kB in 1 s, store rows waiting 19 MB
+lengths read: VmHWM:	   61960 kB
+one word read, 27000000 postings: VmHWM:	  273392 kB
+one word written: VmHWM:	  385228 kB in 2 s, store rows waiting 58 MB
+

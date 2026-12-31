@@ -1,0 +1,12 @@
+{"caller": "whole", "words": 1, "slices in one question": 2, "its kb": 9, "questions": 1, "kb in all": 9}
+{"caller": "whole", "words": 3, "slices in one question": 6509, "its kb": 138, "questions": 9, "kb in all": 33393}
+{"caller": "whole", "words": 8, "slices in one question": 14885, "its kb": 495, "questions": 6, "kb in all": 59388}
+{"caller": "whole", "words": 16, "slices in one question": 23618, "its kb": 104245, "questions": 6, "kb in all": 121241}
+{"caller": "1000", "words": 1, "slices in one question": 1619, "its kb": 3, "questions": 3, "kb in all": 277}
+{"caller": "1000", "words": 3, "slices in one question": 3010, "its kb": 340, "questions": 3, "kb in all": 789}
+{"caller": "1000", "words": 8, "slices in one question": 8011, "its kb": 915, "questions": 3, "kb in all": 2050}
+{"caller": "1000", "words": 16, "slices in one question": 15992, "its kb": 1833, "questions": 3, "kb in all": 4070}
+{"caller": "10000", "words": 1, "slices in one question": 9385, "its kb": 1119, "questions": 3, "kb in all": 1662}
+{"caller": "10000", "words": 3, "slices in one question": 26907, "its kb": 3306, "questions": 3, "kb in all": 4493}
+{"caller": "10000", "words": 8, "slices in one question": 69800, "its kb": 8772, "questions": 3, "kb in all": 11529}
+{"caller": "10000", "words": 16, "slices in one question": 138458, "its kb": 17506, "questions": 3, "kb in all": 22834}

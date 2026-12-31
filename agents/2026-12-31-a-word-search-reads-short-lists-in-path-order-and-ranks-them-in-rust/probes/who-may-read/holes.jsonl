@@ -1,0 +1,9 @@
+{"base": [1, 100000000], "stat": [100000000, 23961607662]}
+{"files changed": 2500, "words": "one common", "read places and cut ms": 24, "search ms": 470, "as path ranges ms": 424, "mb": 1.3, "same": true}
+{"files changed": 2500, "words": "a rare and two common", "read places and cut ms": 16, "search ms": 171, "as path ranges ms": 156, "mb": 5.7, "same": true}
+{"files changed": 2500, "words": "three common", "read places and cut ms": 25, "search ms": 266, "as path ranges ms": 167, "mb": 20.8, "same": true}
+{"files changed": 2500, "words": "seven", "read places and cut ms": 16, "search ms": 377, "as path ranges ms": 285, "mb": 29.3, "same": true}
+{"files changed": 42000, "words": "one common", "read places and cut ms": 249, "search ms": 648, "as path ranges ms": 1169, "mb": 6.4, "same": true}
+{"files changed": 42000, "words": "a rare and two common", "read places and cut ms": 280, "search ms": 359, "as path ranges ms": 1217, "mb": 14.3, "same": true}
+{"files changed": 42000, "words": "three common", "read places and cut ms": 245, "search ms": 490, "as path ranges ms": 844, "mb": 33.0, "same": true}
+{"files changed": 42000, "words": "seven", "read places and cut ms": 235, "search ms": 637, "as path ranges ms": 993, "mb": 43.1, "same": true}

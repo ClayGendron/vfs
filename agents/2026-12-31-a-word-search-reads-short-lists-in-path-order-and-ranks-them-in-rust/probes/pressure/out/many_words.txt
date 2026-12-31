@@ -1,0 +1,2 @@
+{"corpus": "w20", "ask": "25 common words", "words": 25, "k": 10, "grants": null, "s": 7.54, "mb": 217.2, "trips": 8, "host_mb": 399, "server_mb": 252, "longest_call_ms": 167, "library_ms": 6303, "rows": 10, "again": false, "path": "tiers"}
+{"corpus": "w20", "ask": "30 common words", "words": 30, "k": 10, "grants": null, "stopped": "ProgramLimitExceeded('string buffer exceeds maximum allowed length (1073741823 bytes)\\nDETAIL:  Cannot enlarge string bu", "s": 87.54, "mb": 202.6, "host_mb": 2916, "longest_call_ms": 4419}

@@ -1,0 +1,3 @@
+twin seed 1: 1200 pairs, answers differ 0, trips differ 126, bytes differ 1200, most 376209 bytes
+twin seed 2: 1200 pairs, answers differ 0, trips differ 175, bytes differ 1199, most 679548 bytes
+twin seed 3: 1200 pairs, answers differ 0, trips differ 144, bytes differ 1200, most 448067 bytes

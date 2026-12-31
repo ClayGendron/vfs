@@ -1,0 +1,26 @@
+{"pieces": 64, "build_s": 14.2, "mb": 456, "one_mb": 442}
+{"caller": "whole", "words": "one common", "k": 10, "ms one, cut": [1.2, 40.6], "mb one, cut": [0.04, 4.26], "trips one, cut": [2, 3], "same": true}
+{"caller": "whole", "words": "one common", "k": 1000, "ms one, cut": [1.1, 40.5], "mb one, cut": [0.05, 4.27], "trips one, cut": [2, 3], "same": true}
+{"caller": "whole", "words": "three common", "k": 10, "ms one, cut": [61.2, 59.4], "mb one, cut": [5.68, 6.23], "trips one, cut": [7, 7], "same": true}
+{"caller": "whole", "words": "three common", "k": 1000, "ms one, cut": [91.9, 89.0], "mb one, cut": [19.06, 20.04], "trips one, cut": [6, 6], "same": true}
+{"caller": "whole", "words": "seven", "k": 10, "ms one, cut": [101.9, 131.7], "mb one, cut": [9.64, 16.72], "trips one, cut": [6, 7], "same": false}
+{"caller": "whole", "words": "seven", "k": 1000, "ms one, cut": [181.8, 155.2], "mb one, cut": [27.28, 29.88], "trips one, cut": [7, 7], "same": false}
+{"caller": "folder", "words": "one common", "k": 10, "ms one, cut": [5.8, 4.9], "mb one, cut": [0.2, 0.21], "trips one, cut": [3, 3], "same": true}
+{"caller": "folder", "words": "one common", "k": 1000, "ms one, cut": [7.2, 7.4], "mb one, cut": [0.2, 0.22], "trips one, cut": [3, 3], "same": true}
+{"caller": "folder", "words": "three common", "k": 10, "ms one, cut": [10.5, 10.1], "mb one, cut": [0.57, 0.64], "trips one, cut": [3, 3], "same": true}
+{"caller": "folder", "words": "three common", "k": 1000, "ms one, cut": [12.7, 12.6], "mb one, cut": [0.57, 0.64], "trips one, cut": [3, 3], "same": true}
+{"caller": "folder", "words": "seven", "k": 10, "ms one, cut": [10.8, 10.5], "mb one, cut": [0.62, 0.68], "trips one, cut": [3, 3], "same": false}
+{"caller": "folder", "words": "seven", "k": 1000, "ms one, cut": [13.0, 13.5], "mb one, cut": [0.62, 0.69], "trips one, cut": [3, 3], "same": false}
+{"caller": "1000", "words": "one common", "k": 10, "ms one, cut": [13.5, 15.9], "mb one, cut": [0.32, 0.34], "trips one, cut": [4, 4], "same": true}
+{"caller": "1000", "words": "one common", "k": 1000, "ms one, cut": [14.5, 15.1], "mb one, cut": [0.33, 0.34], "trips one, cut": [4, 4], "same": true}
+{"caller": "1000", "words": "three common", "k": 10, "ms one, cut": [23.7, 23.2], "mb one, cut": [0.91, 0.98], "trips one, cut": [4, 4], "same": true}
+{"caller": "1000", "words": "three common", "k": 1000, "ms one, cut": [24.9, 30.3], "mb one, cut": [0.91, 0.98], "trips one, cut": [4, 4], "same": true}
+{"caller": "1000", "words": "seven", "k": 10, "ms one, cut": [28.4, 24.9], "mb one, cut": [1.23, 1.28], "trips one, cut": [4, 4], "same": false}
+{"caller": "1000", "words": "seven", "k": 1000, "ms one, cut": [29.5, 31.2], "mb one, cut": [1.24, 1.29], "trips one, cut": [4, 4], "same": false}
+{"caller": "10000", "words": "one common", "k": 10, "ms one, cut": [65.6, 58.8], "mb one, cut": [1.83, 1.85], "trips one, cut": [4, 4], "same": true}
+{"caller": "10000", "words": "one common", "k": 1000, "ms one, cut": [77.1, 75.4], "mb one, cut": [1.84, 1.86], "trips one, cut": [4, 4], "same": true}
+{"caller": "10000", "words": "three common", "k": 10, "ms one, cut": [88.1, 109.7], "mb one, cut": [5.01, 5.08], "trips one, cut": [4, 4], "same": true}
+{"caller": "10000", "words": "three common", "k": 1000, "ms one, cut": [104.8, 105.1], "mb one, cut": [5.01, 5.08], "trips one, cut": [4, 4], "same": true}
+{"caller": "10000", "words": "seven", "k": 10, "ms one, cut": [105.9, 109.5], "mb one, cut": [6.27, 6.31], "trips one, cut": [4, 4], "same": false}
+{"caller": "10000", "words": "seven", "k": 1000, "ms one, cut": [111.5, 114.5], "mb one, cut": [6.27, 6.32], "trips one, cut": [4, 4], "same": false}
+{"asked": 24, "same": 16}

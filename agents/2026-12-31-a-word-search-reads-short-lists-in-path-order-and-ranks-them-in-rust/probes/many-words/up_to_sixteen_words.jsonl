@@ -1,0 +1,18 @@
+{"words": 8, "caller": "whole", "k": 1000, "ms": 321, "mb": 59.7, "trips": 7, "rise_mb": 10}
+{"words": 8, "caller": "10000", "k": 1000, "ms": 183, "mb": 11.9, "trips": 4, "rise_mb": 24}
+{"words": 8, "caller": "all but 1,000 folders", "k": 1000, "ms": 341, "mb": 63.0, "trips": 9, "rise_mb": 9}
+{"words": 12, "caller": "whole", "k": 1000, "ms": 399, "mb": 91.9, "trips": 7, "rise_mb": 11}
+{"words": 12, "caller": "10000", "k": 1000, "ms": 247, "mb": 17.6, "trips": 4, "rise_mb": 32}
+{"words": 12, "caller": "all but 1,000 folders", "k": 1000, "ms": 477, "mb": 94.5, "trips": 9, "rise_mb": 12}
+{"words": 14, "caller": "whole", "k": 1000, "ms": 400, "mb": 108.7, "trips": 7, "rise_mb": 12}
+{"words": 14, "caller": "10000", "k": 1000, "ms": 297, "mb": 20.5, "trips": 4, "rise_mb": 33}
+{"words": 14, "caller": "all but 1,000 folders", "k": 1000, "ms": 454, "mb": 114.8, "trips": 8, "rise_mb": 11}
+{"words": 16, "caller": "whole", "k": 1000, "ms": 521, "mb": 121.8, "trips": 7, "rise_mb": 12}
+{"words": 16, "caller": "10000", "k": 1000, "ms": 404, "mb": 23.4, "trips": 4, "rise_mb": 38}
+{"words": 16, "caller": "all but 1,000 folders", "k": 1000, "ms": 651, "mb": 124.8, "trips": 9, "rise_mb": 17}
+{"words": 18, "caller": "whole", "k": 1000, "ms": 614, "mb": 136.3, "trips": 7, "rise_mb": 15}
+{"words": 18, "caller": "10000", "k": 1000, "ms": 429, "mb": 26.3, "trips": 4, "rise_mb": 43}
+{"words": 18, "caller": "all but 1,000 folders", "k": 1000, "ms": 1010, "mb": 141.0, "trips": 9, "rise_mb": 25}
+{"words": 20, "caller": "whole", "k": 1000, "ms": 1177, "mb": 143.3, "trips": 7, "rise_mb": 41}
+{"words": 20, "caller": "10000", "k": 1000, "ms": 455, "mb": 28.8, "trips": 4, "rise_mb": 50}
+{"words": 20, "caller": "all but 1,000 folders", "k": 1000, "ms": 1173, "mb": 155.4, "trips": 9, "rise_mb": 27}
