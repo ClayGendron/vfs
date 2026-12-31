@@ -6,11 +6,11 @@ Claims are marked by how they are known. EXECUTED means a probe in `probes/` ran
 
 **Count only what the caller may read.** In the best designs it costs nothing, or about a sixth more than counting the whole corpus. Counting the whole corpus gives away exact facts about hidden files. A caller of 302 chunks worked out, for all 300 words tried, exactly how many hidden chunks hold the word. EXECUTED
 
-**Replace the recommended shape with `joined`.** It is the rival `tiers` for searches of up to twelve words, and the recommended shape above that. It keeps the rules the recommended shape keeps: one statement, about `k` rows to the host, nothing beyond pgvector. At 100,000,000 chunks and up to seven words it is typically nine times faster. The slowest search took 0.47 seconds, where the recommended shape's took 3.9. EXECUTED for `tiers`, which answers these searches
+**Which design to run is settled in `which-design-to-run-at-enterprise-scale.md`, and it is `kernel`.** This document first recommended `joined`, because it keeps the rule that only about `k` rows reach the host. Later measurements spoke against it: it takes about four times the database's processor time of `kernel`, and searches of more than twelve common words take it 10 seconds or more at 100,000,000 chunks. EXECUTED
 
-**Two faster designs each ask for something.** `kernel` does the arithmetic in vfs's own Rust and sends up to 26 MB to the host for one search. Once the network is counted it is about as fast as `joined` for a caller of everything, and often up to twice as fast for a caller with scattered grants. `compiled` is the fastest by far, with no search over 0.1 seconds, but needs a library installed on the database server. EXECUTED, except the price of the network, which is INFERRED
+**The best design in SQL alone is `joined`.** It is the rival `tiers` for searches of up to twelve words, and the recommended shape above that. It sends one statement, returns about `k` rows and needs nothing beyond pgvector. At 100,000,000 chunks and up to seven words it is typically nine times faster than the recommended shape. The slowest of those searches took 0.47 seconds, where the recommended shape's took 3.9. EXECUTED for `tiers`, which answers these searches
 
-**Three things stand between `joined` and a release.** Its tables must be written by vfs's own indexer, because building them in SQL is far too slow for real text. A partial pass must be written and timed. Searches of many common words have not been timed at 100,000,000 chunks.
+**Two compiled designs are faster, and each asks for something.** `kernel` does the arithmetic in vfs's own Rust. It sent up to 26 MB to the host for one search here, and up to 143 MB for one of 20 common words. `compiled` is the fastest for searches of up to seven words, with none over 0.1 seconds, but needs a library installed on the database server. EXECUTED
 
 ## Whose statistics
 
@@ -156,6 +156,8 @@ A store of 92,278 real chunks with 405,218 words and four partial passes. Each c
 
 ## With the network counted
 
+`which-design-to-run-at-enterprise-scale.md` has times behind a link that really delays the bytes. They put `kernel` further ahead than the estimate in this section does. EXECUTED
+
 `kernel` is timed above on one machine, where the bytes it moves are almost free. This table adds 1 millisecond a round trip and 10 a megabyte, which stands for a database in the same region. `k` = 1,000, `visible`, in milliseconds. EXECUTED for the bytes and trips, INFERRED for the price
 
 | Caller | Words | Sent by `kernel` | Trips | `kernel` | `tiers` | `compiled` |
@@ -242,7 +244,6 @@ Everything a search reads, in megabytes, with the files' own table where the des
 ## What this did not cover
 
 - **Real vocabulary at 100,000,000 chunks.** The large corpora hold seven words made to order. The real files hold 405,218 words in 92,278 chunks.
-- **More than seven common words at that size.** Above twelve, `joined` does what `ranges` does, and `memo.md` puts ten common words at 6 to 16 seconds.
 - **A cold disk.** Everything was in memory.
 - **A partial pass of `joined`, and a nightly rebuild landing beside a search.**
 - **`compiled` on another version of Postgres or another processor.**
@@ -250,9 +251,9 @@ Everything a search reads, in megabytes, with the files' own table where the des
 ## Choices left for a ruling
 
 1. **Whose statistics the first release counts.** This work points to what the caller may read: it costs little or nothing, and the ground for the other ruling does not hold. Whichever is chosen, two rulings now disagree, and the one that stands should be written on `dev`.
-2. **`joined` or `kernel`.** `joined` keeps the ranking in the database and sends about `k` rows. `kernel` is faster for most callers and could be one body of code for both engines. It moves megabytes to the host, which the brief for this work set out to avoid, though 18 MB where today moves 119.5 for the same three words.
+2. **Whether megabytes may reach the host.** `kernel` is the design to run, and it breaks the rule that only about `k` rows do. It moves 18 MB where today moves 119.5 for the same three words. `joined` keeps the rule and pays for it.
 3. **`compiled` as an extra.** It could be offered later to deployments that run their own server. It would be a further engine to hold equal to the others.
 
 ## In one line
 
-Count only what the caller may read, because it costs almost nothing and hides everything it should; and rank in SQL with bits of strength a chunk, which is typically nine times faster than the shape recommended before.
+Count only what the caller may read, because it costs almost nothing and hides everything it should; and rank with compact lists and compiled code, or, where that is refused, with bits of strength a chunk in SQL.

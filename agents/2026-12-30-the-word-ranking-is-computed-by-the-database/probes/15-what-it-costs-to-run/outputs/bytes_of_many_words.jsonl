@@ -1,0 +1,8 @@
+{"words": 3, "caller": "whole", "k": 1000, "mb": 33.5, "round_trips": 10}
+{"words": 3, "caller": "10000", "k": 1000, "mb": 4.8, "round_trips": 4}
+{"words": 6, "caller": "whole", "k": 1000, "mb": 91.4, "round_trips": 10}
+{"words": 6, "caller": "10000", "k": 1000, "mb": 9.1, "round_trips": 4}
+{"words": 12, "caller": "whole", "k": 1000, "mb": 91.9, "round_trips": 7}
+{"words": 12, "caller": "10000", "k": 1000, "mb": 17.6, "round_trips": 4}
+{"words": 20, "caller": "whole", "k": 1000, "mb": 143.3, "round_trips": 7}
+{"words": 20, "caller": "10000", "k": 1000, "mb": 28.8, "round_trips": 4}

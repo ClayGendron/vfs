@@ -1,0 +1,132 @@
+{"design": "tiers", "caller": "whole", "words": "one common", "k": 10, "server_cpu_ms": 2.0, "host_cpu_ms": 0.4, "ms": 3.0}
+{"design": "tiers", "caller": "whole", "words": "one common", "k": 1000, "server_cpu_ms": 5.8, "host_cpu_ms": 0.5, "ms": 6.8}
+{"design": "tiers", "caller": "whole", "words": "a rare and two common", "k": 10, "server_cpu_ms": 10.2, "host_cpu_ms": 0.5, "ms": 11.2}
+{"design": "tiers", "caller": "whole", "words": "a rare and two common", "k": 1000, "server_cpu_ms": 205.9, "host_cpu_ms": 0.9, "ms": 207.2}
+{"design": "tiers", "caller": "whole", "words": "three common", "k": 10, "server_cpu_ms": 192.8, "host_cpu_ms": 0.6, "ms": 194.1}
+{"design": "tiers", "caller": "whole", "words": "three common", "k": 1000, "server_cpu_ms": 290.1, "host_cpu_ms": 0.8, "ms": 291.3}
+{"design": "tiers", "caller": "whole", "words": "seven", "k": 10, "server_cpu_ms": 358.8, "host_cpu_ms": 0.8, "ms": 359.9}
+{"design": "tiers", "caller": "whole", "words": "seven", "k": 1000, "server_cpu_ms": 533.3, "host_cpu_ms": 1.2, "ms": 534.6}
+{"design": "tiers", "caller": "folder", "words": "one common", "k": 10, "server_cpu_ms": 2.7, "host_cpu_ms": 0.5, "ms": 3.6}
+{"design": "tiers", "caller": "folder", "words": "one common", "k": 1000, "server_cpu_ms": 20.0, "host_cpu_ms": 0.7, "ms": 21.0}
+{"design": "tiers", "caller": "folder", "words": "a rare and two common", "k": 10, "server_cpu_ms": 7.8, "host_cpu_ms": 0.5, "ms": 8.6}
+{"design": "tiers", "caller": "folder", "words": "a rare and two common", "k": 1000, "server_cpu_ms": 22.1, "host_cpu_ms": 0.7, "ms": 23.8}
+{"design": "tiers", "caller": "folder", "words": "three common", "k": 10, "server_cpu_ms": 10.5, "host_cpu_ms": 0.4, "ms": 11.4}
+{"design": "tiers", "caller": "folder", "words": "three common", "k": 1000, "server_cpu_ms": 32.9, "host_cpu_ms": 0.7, "ms": 34.0}
+{"design": "tiers", "caller": "folder", "words": "seven", "k": 10, "server_cpu_ms": 19.5, "host_cpu_ms": 0.5, "ms": 20.5}
+{"design": "tiers", "caller": "folder", "words": "seven", "k": 1000, "server_cpu_ms": 45.0, "host_cpu_ms": 0.9, "ms": 46.3}
+{"design": "tiers", "caller": "1000", "words": "one common", "k": 10, "server_cpu_ms": 13.8, "host_cpu_ms": 1.7, "ms": 15.7}
+{"design": "tiers", "caller": "1000", "words": "one common", "k": 1000, "server_cpu_ms": 26.6, "host_cpu_ms": 1.9, "ms": 28.8}
+{"design": "tiers", "caller": "1000", "words": "a rare and two common", "k": 10, "server_cpu_ms": 25.1, "host_cpu_ms": 1.6, "ms": 27.0}
+{"design": "tiers", "caller": "1000", "words": "a rare and two common", "k": 1000, "server_cpu_ms": 43.5, "host_cpu_ms": 1.9, "ms": 45.9}
+{"design": "tiers", "caller": "1000", "words": "three common", "k": 10, "server_cpu_ms": 35.8, "host_cpu_ms": 1.7, "ms": 38.0}
+{"design": "tiers", "caller": "1000", "words": "three common", "k": 1000, "server_cpu_ms": 52.4, "host_cpu_ms": 1.9, "ms": 54.5}
+{"design": "tiers", "caller": "1000", "words": "seven", "k": 10, "server_cpu_ms": 67.2, "host_cpu_ms": 1.7, "ms": 69.3}
+{"design": "tiers", "caller": "1000", "words": "seven", "k": 1000, "server_cpu_ms": 95.4, "host_cpu_ms": 1.8, "ms": 98.2}
+{"design": "tiers", "caller": "10000", "words": "one common", "k": 10, "server_cpu_ms": 72.1, "host_cpu_ms": 13.4, "ms": 86.1}
+{"design": "tiers", "caller": "10000", "words": "one common", "k": 1000, "server_cpu_ms": 116.9, "host_cpu_ms": 13.7, "ms": 130.8}
+{"design": "tiers", "caller": "10000", "words": "a rare and two common", "k": 10, "server_cpu_ms": 127.6, "host_cpu_ms": 14.2, "ms": 142.6}
+{"design": "tiers", "caller": "10000", "words": "a rare and two common", "k": 1000, "server_cpu_ms": 155.0, "host_cpu_ms": 13.5, "ms": 168.9}
+{"design": "tiers", "caller": "10000", "words": "three common", "k": 10, "server_cpu_ms": 168.2, "host_cpu_ms": 13.2, "ms": 182.4}
+{"design": "tiers", "caller": "10000", "words": "three common", "k": 1000, "server_cpu_ms": 192.8, "host_cpu_ms": 13.2, "ms": 206.2}
+{"design": "tiers", "caller": "10000", "words": "seven", "k": 10, "server_cpu_ms": 273.2, "host_cpu_ms": 13.8, "ms": 287.5}
+{"design": "tiers", "caller": "10000", "words": "seven", "k": 1000, "server_cpu_ms": 353.3, "host_cpu_ms": 15.7, "ms": 372.5}
+{"design": "tiers", "all of them": 32, "server_cpu_ms, mean": 111.8, "host_cpu_ms, mean": 4.2, "ms, mean": 116.6}
+{"design": "kernel", "caller": "whole", "words": "one common", "k": 10, "server_cpu_ms": 0.4, "host_cpu_ms": 0.4, "ms": 1.0}
+{"design": "kernel", "caller": "whole", "words": "one common", "k": 1000, "server_cpu_ms": 0.7, "host_cpu_ms": 0.7, "ms": 2.5}
+{"design": "kernel", "caller": "whole", "words": "a rare and two common", "k": 10, "server_cpu_ms": 1.7, "host_cpu_ms": 1.1, "ms": 4.3}
+{"design": "kernel", "caller": "whole", "words": "a rare and two common", "k": 1000, "server_cpu_ms": 50.6, "host_cpu_ms": 47.1, "ms": 85.7}
+{"design": "kernel", "caller": "whole", "words": "three common", "k": 10, "server_cpu_ms": 29.7, "host_cpu_ms": 32.0, "ms": 50.4}
+{"design": "kernel", "caller": "whole", "words": "three common", "k": 1000, "server_cpu_ms": 57.8, "host_cpu_ms": 62.4, "ms": 92.0}
+{"design": "kernel", "caller": "whole", "words": "seven", "k": 10, "server_cpu_ms": 53.2, "host_cpu_ms": 63.1, "ms": 100.8}
+{"design": "kernel", "caller": "whole", "words": "seven", "k": 1000, "server_cpu_ms": 84.8, "host_cpu_ms": 119.6, "ms": 163.9}
+{"design": "kernel", "caller": "folder", "words": "one common", "k": 10, "server_cpu_ms": 1.8, "host_cpu_ms": 2.9, "ms": 5.7}
+{"design": "kernel", "caller": "folder", "words": "one common", "k": 1000, "server_cpu_ms": 3.0, "host_cpu_ms": 3.6, "ms": 7.6}
+{"design": "kernel", "caller": "folder", "words": "a rare and two common", "k": 10, "server_cpu_ms": 1.6, "host_cpu_ms": 4.9, "ms": 7.5}
+{"design": "kernel", "caller": "folder", "words": "a rare and two common", "k": 1000, "server_cpu_ms": 2.6, "host_cpu_ms": 5.7, "ms": 9.3}
+{"design": "kernel", "caller": "folder", "words": "three common", "k": 10, "server_cpu_ms": 2.0, "host_cpu_ms": 7.2, "ms": 10.0}
+{"design": "kernel", "caller": "folder", "words": "three common", "k": 1000, "server_cpu_ms": 3.4, "host_cpu_ms": 9.3, "ms": 13.5}
+{"design": "kernel", "caller": "folder", "words": "seven", "k": 10, "server_cpu_ms": 2.3, "host_cpu_ms": 7.2, "ms": 10.6}
+{"design": "kernel", "caller": "folder", "words": "seven", "k": 1000, "server_cpu_ms": 3.4, "host_cpu_ms": 8.5, "ms": 12.6}
+{"design": "kernel", "caller": "1000", "words": "one common", "k": 10, "server_cpu_ms": 8.6, "host_cpu_ms": 2.5, "ms": 12.4}
+{"design": "kernel", "caller": "1000", "words": "one common", "k": 1000, "server_cpu_ms": 10.7, "host_cpu_ms": 2.9, "ms": 14.9}
+{"design": "kernel", "caller": "1000", "words": "a rare and two common", "k": 10, "server_cpu_ms": 12.2, "host_cpu_ms": 3.6, "ms": 16.8}
+{"design": "kernel", "caller": "1000", "words": "a rare and two common", "k": 1000, "server_cpu_ms": 15.3, "host_cpu_ms": 4.1, "ms": 20.9}
+{"design": "kernel", "caller": "1000", "words": "three common", "k": 10, "server_cpu_ms": 17.3, "host_cpu_ms": 4.6, "ms": 22.3}
+{"design": "kernel", "caller": "1000", "words": "three common", "k": 1000, "server_cpu_ms": 22.8, "host_cpu_ms": 5.7, "ms": 29.0}
+{"design": "kernel", "caller": "1000", "words": "seven", "k": 10, "server_cpu_ms": 21.3, "host_cpu_ms": 5.6, "ms": 26.7}
+{"design": "kernel", "caller": "1000", "words": "seven", "k": 1000, "server_cpu_ms": 23.6, "host_cpu_ms": 8.0, "ms": 30.7}
+{"design": "kernel", "caller": "10000", "words": "one common", "k": 10, "server_cpu_ms": 41.2, "host_cpu_ms": 11.3, "ms": 49.5}
+{"design": "kernel", "caller": "10000", "words": "one common", "k": 1000, "server_cpu_ms": 48.0, "host_cpu_ms": 12.0, "ms": 58.0}
+{"design": "kernel", "caller": "10000", "words": "a rare and two common", "k": 10, "server_cpu_ms": 55.4, "host_cpu_ms": 17.7, "ms": 66.5}
+{"design": "kernel", "caller": "10000", "words": "a rare and two common", "k": 1000, "server_cpu_ms": 60.4, "host_cpu_ms": 18.3, "ms": 72.8}
+{"design": "kernel", "caller": "10000", "words": "three common", "k": 10, "server_cpu_ms": 74.2, "host_cpu_ms": 28.7, "ms": 92.0}
+{"design": "kernel", "caller": "10000", "words": "three common", "k": 1000, "server_cpu_ms": 79.6, "host_cpu_ms": 29.5, "ms": 98.4}
+{"design": "kernel", "caller": "10000", "words": "seven", "k": 10, "server_cpu_ms": 81.5, "host_cpu_ms": 33.1, "ms": 100.6}
+{"design": "kernel", "caller": "10000", "words": "seven", "k": 1000, "server_cpu_ms": 82.1, "host_cpu_ms": 36.1, "ms": 104.6}
+{"design": "kernel", "all of them": 32, "server_cpu_ms, mean": 29.8, "host_cpu_ms, mean": 18.7, "ms, mean": 43.5}
+{"design": "compiled", "caller": "whole", "words": "one common", "k": 10, "server_cpu_ms": 0.9, "host_cpu_ms": 0.3, "ms": 1.4}
+{"design": "compiled", "caller": "whole", "words": "one common", "k": 1000, "server_cpu_ms": 10.1, "host_cpu_ms": 0.6, "ms": 10.9}
+{"design": "compiled", "caller": "whole", "words": "a rare and two common", "k": 10, "server_cpu_ms": 1.7, "host_cpu_ms": 0.3, "ms": 2.3}
+{"design": "compiled", "caller": "whole", "words": "a rare and two common", "k": 1000, "server_cpu_ms": 52.5, "host_cpu_ms": 0.8, "ms": 53.5}
+{"design": "compiled", "caller": "whole", "words": "three common", "k": 10, "server_cpu_ms": 39.4, "host_cpu_ms": 0.5, "ms": 40.5}
+{"design": "compiled", "caller": "whole", "words": "three common", "k": 1000, "server_cpu_ms": 43.9, "host_cpu_ms": 0.6, "ms": 44.7}
+{"design": "compiled", "caller": "whole", "words": "seven", "k": 10, "server_cpu_ms": 40.3, "host_cpu_ms": 0.4, "ms": 41.1}
+{"design": "compiled", "caller": "whole", "words": "seven", "k": 1000, "server_cpu_ms": 55.9, "host_cpu_ms": 0.6, "ms": 56.8}
+{"design": "compiled", "caller": "folder", "words": "one common", "k": 10, "server_cpu_ms": 1.1, "host_cpu_ms": 0.2, "ms": 1.5}
+{"design": "compiled", "caller": "folder", "words": "one common", "k": 1000, "server_cpu_ms": 2.4, "host_cpu_ms": 0.5, "ms": 3.3}
+{"design": "compiled", "caller": "folder", "words": "a rare and two common", "k": 10, "server_cpu_ms": 2.7, "host_cpu_ms": 0.4, "ms": 3.5}
+{"design": "compiled", "caller": "folder", "words": "a rare and two common", "k": 1000, "server_cpu_ms": 4.6, "host_cpu_ms": 0.7, "ms": 6.2}
+{"design": "compiled", "caller": "folder", "words": "three common", "k": 10, "server_cpu_ms": 3.8, "host_cpu_ms": 0.3, "ms": 4.4}
+{"design": "compiled", "caller": "folder", "words": "three common", "k": 1000, "server_cpu_ms": 6.9, "host_cpu_ms": 0.6, "ms": 7.7}
+{"design": "compiled", "caller": "folder", "words": "seven", "k": 10, "server_cpu_ms": 3.7, "host_cpu_ms": 0.3, "ms": 4.3}
+{"design": "compiled", "caller": "folder", "words": "seven", "k": 1000, "server_cpu_ms": 7.9, "host_cpu_ms": 0.6, "ms": 8.6}
+{"design": "compiled", "caller": "1000", "words": "one common", "k": 10, "server_cpu_ms": 5.9, "host_cpu_ms": 0.5, "ms": 6.8}
+{"design": "compiled", "caller": "1000", "words": "one common", "k": 1000, "server_cpu_ms": 6.5, "host_cpu_ms": 0.7, "ms": 7.7}
+{"design": "compiled", "caller": "1000", "words": "a rare and two common", "k": 10, "server_cpu_ms": 7.6, "host_cpu_ms": 0.5, "ms": 8.6}
+{"design": "compiled", "caller": "1000", "words": "a rare and two common", "k": 1000, "server_cpu_ms": 8.9, "host_cpu_ms": 0.7, "ms": 9.8}
+{"design": "compiled", "caller": "1000", "words": "three common", "k": 10, "server_cpu_ms": 9.5, "host_cpu_ms": 0.4, "ms": 10.4}
+{"design": "compiled", "caller": "1000", "words": "three common", "k": 1000, "server_cpu_ms": 11.1, "host_cpu_ms": 0.7, "ms": 12.0}
+{"design": "compiled", "caller": "1000", "words": "seven", "k": 10, "server_cpu_ms": 10.5, "host_cpu_ms": 0.5, "ms": 11.6}
+{"design": "compiled", "caller": "1000", "words": "seven", "k": 1000, "server_cpu_ms": 12.5, "host_cpu_ms": 0.8, "ms": 13.7}
+{"design": "compiled", "caller": "10000", "words": "one common", "k": 10, "server_cpu_ms": 26.1, "host_cpu_ms": 1.1, "ms": 27.6}
+{"design": "compiled", "caller": "10000", "words": "one common", "k": 1000, "server_cpu_ms": 26.0, "host_cpu_ms": 1.3, "ms": 27.7}
+{"design": "compiled", "caller": "10000", "words": "a rare and two common", "k": 10, "server_cpu_ms": 33.6, "host_cpu_ms": 1.2, "ms": 35.2}
+{"design": "compiled", "caller": "10000", "words": "a rare and two common", "k": 1000, "server_cpu_ms": 33.5, "host_cpu_ms": 1.2, "ms": 34.9}
+{"design": "compiled", "caller": "10000", "words": "three common", "k": 10, "server_cpu_ms": 42.5, "host_cpu_ms": 1.1, "ms": 43.8}
+{"design": "compiled", "caller": "10000", "words": "three common", "k": 1000, "server_cpu_ms": 45.7, "host_cpu_ms": 1.3, "ms": 47.0}
+{"design": "compiled", "caller": "10000", "words": "seven", "k": 10, "server_cpu_ms": 43.7, "host_cpu_ms": 1.1, "ms": 45.3}
+{"design": "compiled", "caller": "10000", "words": "seven", "k": 1000, "server_cpu_ms": 48.9, "host_cpu_ms": 1.3, "ms": 50.5}
+{"design": "compiled", "all of them": 32, "server_cpu_ms, mean": 20.3, "host_cpu_ms, mean": 0.7, "ms, mean": 21.4}
+{"design": "ranges", "caller": "whole", "words": "one common", "k": 10, "server_cpu_ms": 17.9, "host_cpu_ms": 0.4, "ms": 18.6}
+{"design": "ranges", "caller": "whole", "words": "one common", "k": 1000, "server_cpu_ms": 356.3, "host_cpu_ms": 0.9, "ms": 357.3}
+{"design": "ranges", "caller": "whole", "words": "a rare and two common", "k": 10, "server_cpu_ms": 39.3, "host_cpu_ms": 0.5, "ms": 40.3}
+{"design": "ranges", "caller": "whole", "words": "a rare and two common", "k": 1000, "server_cpu_ms": 1779.2, "host_cpu_ms": 1.8, "ms": 1781.0}
+{"design": "ranges", "caller": "whole", "words": "three common", "k": 10, "server_cpu_ms": 1930.6, "host_cpu_ms": 1.7, "ms": 1951.6}
+{"design": "ranges", "caller": "whole", "words": "three common", "k": 1000, "server_cpu_ms": 2880.4, "host_cpu_ms": 2.7, "ms": 2900.5}
+{"design": "ranges", "caller": "whole", "words": "seven", "k": 10, "server_cpu_ms": 2940.8, "host_cpu_ms": 2.3, "ms": 2946.0}
+{"design": "ranges", "caller": "whole", "words": "seven", "k": 1000, "server_cpu_ms": 3848.8, "host_cpu_ms": 3.2, "ms": 3858.6}
+{"design": "ranges", "caller": "folder", "words": "one common", "k": 10, "server_cpu_ms": 7.5, "host_cpu_ms": 0.5, "ms": 8.5}
+{"design": "ranges", "caller": "folder", "words": "one common", "k": 1000, "server_cpu_ms": 40.8, "host_cpu_ms": 0.7, "ms": 42.0}
+{"design": "ranges", "caller": "folder", "words": "a rare and two common", "k": 10, "server_cpu_ms": 20.5, "host_cpu_ms": 0.5, "ms": 21.3}
+{"design": "ranges", "caller": "folder", "words": "a rare and two common", "k": 1000, "server_cpu_ms": 56.7, "host_cpu_ms": 0.7, "ms": 57.7}
+{"design": "ranges", "caller": "folder", "words": "three common", "k": 10, "server_cpu_ms": 27.7, "host_cpu_ms": 0.5, "ms": 28.4}
+{"design": "ranges", "caller": "folder", "words": "three common", "k": 1000, "server_cpu_ms": 72.9, "host_cpu_ms": 0.9, "ms": 74.4}
+{"design": "ranges", "caller": "folder", "words": "seven", "k": 10, "server_cpu_ms": 42.2, "host_cpu_ms": 0.6, "ms": 43.5}
+{"design": "ranges", "caller": "folder", "words": "seven", "k": 1000, "server_cpu_ms": 112.7, "host_cpu_ms": 0.8, "ms": 114.0}
+{"design": "ranges", "caller": "1000", "words": "one common", "k": 10, "server_cpu_ms": 145.8, "host_cpu_ms": 2.0, "ms": 148.4}
+{"design": "ranges", "caller": "1000", "words": "one common", "k": 1000, "server_cpu_ms": 307.1, "host_cpu_ms": 2.8, "ms": 309.8}
+{"design": "ranges", "caller": "1000", "words": "a rare and two common", "k": 10, "server_cpu_ms": 289.3, "host_cpu_ms": 2.7, "ms": 292.1}
+{"design": "ranges", "caller": "1000", "words": "a rare and two common", "k": 1000, "server_cpu_ms": 493.0, "host_cpu_ms": 2.2, "ms": 497.0}
+{"design": "ranges", "caller": "1000", "words": "three common", "k": 10, "server_cpu_ms": 411.9, "host_cpu_ms": 2.7, "ms": 414.8}
+{"design": "ranges", "caller": "1000", "words": "three common", "k": 1000, "server_cpu_ms": 551.8, "host_cpu_ms": 2.6, "ms": 554.7}
+{"design": "ranges", "caller": "1000", "words": "seven", "k": 10, "server_cpu_ms": 674.7, "host_cpu_ms": 2.3, "ms": 676.8}
+{"design": "ranges", "caller": "1000", "words": "seven", "k": 1000, "server_cpu_ms": 1040.0, "host_cpu_ms": 2.8, "ms": 1043.2}
+{"design": "ranges", "caller": "10000", "words": "one common", "k": 10, "server_cpu_ms": 589.7, "host_cpu_ms": 16.4, "ms": 612.3}
+{"design": "ranges", "caller": "10000", "words": "one common", "k": 1000, "server_cpu_ms": 1436.6, "host_cpu_ms": 17.2, "ms": 1454.3}
+{"design": "ranges", "caller": "10000", "words": "a rare and two common", "k": 10, "server_cpu_ms": 1524.2, "host_cpu_ms": 14.1, "ms": 1538.5}
+{"design": "ranges", "caller": "10000", "words": "a rare and two common", "k": 1000, "server_cpu_ms": 2215.6, "host_cpu_ms": 15.6, "ms": 2233.6}
+{"design": "ranges", "caller": "10000", "words": "three common", "k": 10, "server_cpu_ms": 2224.1, "host_cpu_ms": 15.6, "ms": 2250.7}
+{"design": "ranges", "caller": "10000", "words": "three common", "k": 1000, "server_cpu_ms": 3020.8, "host_cpu_ms": 15.4, "ms": 3035.5}
+{"design": "ranges", "caller": "10000", "words": "seven", "k": 10, "server_cpu_ms": 3621.5, "host_cpu_ms": 15.2, "ms": 3642.5}
+{"design": "ranges", "caller": "10000", "words": "seven", "k": 1000, "server_cpu_ms": 4724.4, "host_cpu_ms": 17.0, "ms": 4740.3}
+{"design": "ranges", "all of them": 32, "server_cpu_ms, mean": 1170.1, "host_cpu_ms, mean": 5.2, "ms, mean": 1177.8}

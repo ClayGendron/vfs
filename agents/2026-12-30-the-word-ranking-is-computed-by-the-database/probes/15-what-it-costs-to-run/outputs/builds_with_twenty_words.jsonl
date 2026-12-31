@@ -1,0 +1,5 @@
+{"n": 100000000, "avg_dl": 239.61308324, "total_dl": 23961308324, "df": {"w00": 11922821, "w01": 11400165, "w02": 10888720, "w03": 10359382, "w04": 9841073, "w05": 9323956, "w06": 8795830, "w07": 8283909, "w08": 7761322, "w09": 7227792, "w10": 6719915, "w11": 6190486, "w12": 5666739, "w13": 5145683, 47 s
+{"design": "kernel", "corpus": "w20", "build_s": 20.6, "own_tables_mb": 772.1}
+{"design": "ranges", "corpus": "w20", "build_s": 0.0, "own_tables_mb": 0.0}
+{"design": "joined", "corpus": "w20", "build_s": 331.6, "own_tables_mb": 1146.3}
+{"design": "compiled", "corpus": "w20", "build_s": 13.8, "own_tables_mb": 541.8}

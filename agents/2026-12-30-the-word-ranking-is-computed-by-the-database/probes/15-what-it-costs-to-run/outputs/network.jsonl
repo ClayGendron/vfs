@@ -1,0 +1,108 @@
+{"design": "tiers", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "whole", "words": "one common", "k": 1000, "ms": 7.4}
+{"design": "tiers", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "whole", "words": "three common", "k": 1000, "ms": 283.5}
+{"design": "tiers", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "whole", "words": "seven", "k": 1000, "ms": 536.5}
+{"design": "tiers", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "folder", "words": "one common", "k": 1000, "ms": 28.9}
+{"design": "tiers", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "folder", "words": "three common", "k": 1000, "ms": 34.5}
+{"design": "tiers", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "folder", "words": "seven", "k": 1000, "ms": 44.0}
+{"design": "tiers", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "1000", "words": "one common", "k": 1000, "ms": 32.6}
+{"design": "tiers", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "1000", "words": "three common", "k": 1000, "ms": 56.1}
+{"design": "tiers", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "1000", "words": "seven", "k": 1000, "ms": 96.5}
+{"design": "tiers", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "10000", "words": "one common", "k": 1000, "ms": 140.2}
+{"design": "tiers", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "10000", "words": "three common", "k": 1000, "ms": 212.3}
+{"design": "tiers", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "10000", "words": "seven", "k": 1000, "ms": 355.6}
+{"design": "tiers", "link": "same region: 1 ms, 1 Gbit/s", "caller": "whole", "words": "one common", "k": 1000, "ms": 8.2}
+{"design": "tiers", "link": "same region: 1 ms, 1 Gbit/s", "caller": "whole", "words": "three common", "k": 1000, "ms": 299.9}
+{"design": "tiers", "link": "same region: 1 ms, 1 Gbit/s", "caller": "whole", "words": "seven", "k": 1000, "ms": 538.7}
+{"design": "tiers", "link": "same region: 1 ms, 1 Gbit/s", "caller": "folder", "words": "one common", "k": 1000, "ms": 26.7}
+{"design": "tiers", "link": "same region: 1 ms, 1 Gbit/s", "caller": "folder", "words": "three common", "k": 1000, "ms": 30.6}
+{"design": "tiers", "link": "same region: 1 ms, 1 Gbit/s", "caller": "folder", "words": "seven", "k": 1000, "ms": 46.1}
+{"design": "tiers", "link": "same region: 1 ms, 1 Gbit/s", "caller": "1000", "words": "one common", "k": 1000, "ms": 31.3}
+{"design": "tiers", "link": "same region: 1 ms, 1 Gbit/s", "caller": "1000", "words": "three common", "k": 1000, "ms": 56.5}
+{"design": "tiers", "link": "same region: 1 ms, 1 Gbit/s", "caller": "1000", "words": "seven", "k": 1000, "ms": 98.1}
+{"design": "tiers", "link": "same region: 1 ms, 1 Gbit/s", "caller": "10000", "words": "one common", "k": 1000, "ms": 139.6}
+{"design": "tiers", "link": "same region: 1 ms, 1 Gbit/s", "caller": "10000", "words": "three common", "k": 1000, "ms": 230.9}
+{"design": "tiers", "link": "same region: 1 ms, 1 Gbit/s", "caller": "10000", "words": "seven", "k": 1000, "ms": 371.0}
+{"design": "tiers", "link": "far: 10 ms, 1 Gbit/s", "caller": "whole", "words": "one common", "k": 1000, "ms": 17.6}
+{"design": "tiers", "link": "far: 10 ms, 1 Gbit/s", "caller": "whole", "words": "three common", "k": 1000, "ms": 251.5}
+{"design": "tiers", "link": "far: 10 ms, 1 Gbit/s", "caller": "whole", "words": "seven", "k": 1000, "ms": 543.1}
+{"design": "tiers", "link": "far: 10 ms, 1 Gbit/s", "caller": "folder", "words": "one common", "k": 1000, "ms": 37.1}
+{"design": "tiers", "link": "far: 10 ms, 1 Gbit/s", "caller": "folder", "words": "three common", "k": 1000, "ms": 44.7}
+{"design": "tiers", "link": "far: 10 ms, 1 Gbit/s", "caller": "folder", "words": "seven", "k": 1000, "ms": 54.9}
+{"design": "tiers", "link": "far: 10 ms, 1 Gbit/s", "caller": "1000", "words": "one common", "k": 1000, "ms": 41.1}
+{"design": "tiers", "link": "far: 10 ms, 1 Gbit/s", "caller": "1000", "words": "three common", "k": 1000, "ms": 65.5}
+{"design": "tiers", "link": "far: 10 ms, 1 Gbit/s", "caller": "1000", "words": "seven", "k": 1000, "ms": 105.1}
+{"design": "tiers", "link": "far: 10 ms, 1 Gbit/s", "caller": "10000", "words": "one common", "k": 1000, "ms": 144.1}
+{"design": "tiers", "link": "far: 10 ms, 1 Gbit/s", "caller": "10000", "words": "three common", "k": 1000, "ms": 218.8}
+{"design": "tiers", "link": "far: 10 ms, 1 Gbit/s", "caller": "10000", "words": "seven", "k": 1000, "ms": 372.1}
+{"design": "kernel", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "whole", "words": "one common", "k": 1000, "ms": 3.7}
+{"design": "kernel", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "whole", "words": "three common", "k": 1000, "ms": 85.9}
+{"design": "kernel", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "whole", "words": "seven", "k": 1000, "ms": 172.2}
+{"design": "kernel", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "folder", "words": "one common", "k": 1000, "ms": 10.9}
+{"design": "kernel", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "folder", "words": "three common", "k": 1000, "ms": 15.1}
+{"design": "kernel", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "folder", "words": "seven", "k": 1000, "ms": 17.4}
+{"design": "kernel", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "1000", "words": "one common", "k": 1000, "ms": 19.5}
+{"design": "kernel", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "1000", "words": "three common", "k": 1000, "ms": 28.2}
+{"design": "kernel", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "1000", "words": "seven", "k": 1000, "ms": 32.7}
+{"design": "kernel", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "10000", "words": "one common", "k": 1000, "ms": 62.0}
+{"design": "kernel", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "10000", "words": "three common", "k": 1000, "ms": 104.4}
+{"design": "kernel", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "10000", "words": "seven", "k": 1000, "ms": 110.2}
+{"design": "kernel", "link": "same region: 1 ms, 1 Gbit/s", "caller": "whole", "words": "one common", "k": 1000, "ms": 5.3}
+{"design": "kernel", "link": "same region: 1 ms, 1 Gbit/s", "caller": "whole", "words": "three common", "k": 1000, "ms": 199.0}
+{"design": "kernel", "link": "same region: 1 ms, 1 Gbit/s", "caller": "whole", "words": "seven", "k": 1000, "ms": 305.7}
+{"design": "kernel", "link": "same region: 1 ms, 1 Gbit/s", "caller": "folder", "words": "one common", "k": 1000, "ms": 15.2}
+{"design": "kernel", "link": "same region: 1 ms, 1 Gbit/s", "caller": "folder", "words": "three common", "k": 1000, "ms": 22.9}
+{"design": "kernel", "link": "same region: 1 ms, 1 Gbit/s", "caller": "folder", "words": "seven", "k": 1000, "ms": 22.8}
+{"design": "kernel", "link": "same region: 1 ms, 1 Gbit/s", "caller": "1000", "words": "one common", "k": 1000, "ms": 24.2}
+{"design": "kernel", "link": "same region: 1 ms, 1 Gbit/s", "caller": "1000", "words": "three common", "k": 1000, "ms": 38.3}
+{"design": "kernel", "link": "same region: 1 ms, 1 Gbit/s", "caller": "1000", "words": "seven", "k": 1000, "ms": 43.9}
+{"design": "kernel", "link": "same region: 1 ms, 1 Gbit/s", "caller": "10000", "words": "one common", "k": 1000, "ms": 71.8}
+{"design": "kernel", "link": "same region: 1 ms, 1 Gbit/s", "caller": "10000", "words": "three common", "k": 1000, "ms": 129.2}
+{"design": "kernel", "link": "same region: 1 ms, 1 Gbit/s", "caller": "10000", "words": "seven", "k": 1000, "ms": 142.3}
+{"design": "kernel", "link": "far: 10 ms, 1 Gbit/s", "caller": "whole", "words": "one common", "k": 1000, "ms": 24.0}
+{"design": "kernel", "link": "far: 10 ms, 1 Gbit/s", "caller": "whole", "words": "three common", "k": 1000, "ms": 253.3}
+{"design": "kernel", "link": "far: 10 ms, 1 Gbit/s", "caller": "whole", "words": "seven", "k": 1000, "ms": 368.1}
+{"design": "kernel", "link": "far: 10 ms, 1 Gbit/s", "caller": "folder", "words": "one common", "k": 1000, "ms": 42.1}
+{"design": "kernel", "link": "far: 10 ms, 1 Gbit/s", "caller": "folder", "words": "three common", "k": 1000, "ms": 50.2}
+{"design": "kernel", "link": "far: 10 ms, 1 Gbit/s", "caller": "folder", "words": "seven", "k": 1000, "ms": 52.0}
+{"design": "kernel", "link": "far: 10 ms, 1 Gbit/s", "caller": "1000", "words": "one common", "k": 1000, "ms": 61.8}
+{"design": "kernel", "link": "far: 10 ms, 1 Gbit/s", "caller": "1000", "words": "three common", "k": 1000, "ms": 74.5}
+{"design": "kernel", "link": "far: 10 ms, 1 Gbit/s", "caller": "1000", "words": "seven", "k": 1000, "ms": 80.2}
+{"design": "kernel", "link": "far: 10 ms, 1 Gbit/s", "caller": "10000", "words": "one common", "k": 1000, "ms": 109.0}
+{"design": "kernel", "link": "far: 10 ms, 1 Gbit/s", "caller": "10000", "words": "three common", "k": 1000, "ms": 162.8}
+{"design": "kernel", "link": "far: 10 ms, 1 Gbit/s", "caller": "10000", "words": "seven", "k": 1000, "ms": 174.7}
+{"design": "compiled", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "whole", "words": "one common", "k": 1000, "ms": 9.3}
+{"design": "compiled", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "whole", "words": "three common", "k": 1000, "ms": 49.1}
+{"design": "compiled", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "whole", "words": "seven", "k": 1000, "ms": 66.8}
+{"design": "compiled", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "folder", "words": "one common", "k": 1000, "ms": 3.9}
+{"design": "compiled", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "folder", "words": "three common", "k": 1000, "ms": 8.7}
+{"design": "compiled", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "folder", "words": "seven", "k": 1000, "ms": 9.3}
+{"design": "compiled", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "1000", "words": "one common", "k": 1000, "ms": 8.5}
+{"design": "compiled", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "1000", "words": "three common", "k": 1000, "ms": 12.3}
+{"design": "compiled", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "1000", "words": "seven", "k": 1000, "ms": 13.9}
+{"design": "compiled", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "10000", "words": "one common", "k": 1000, "ms": 28.0}
+{"design": "compiled", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "10000", "words": "three common", "k": 1000, "ms": 49.1}
+{"design": "compiled", "link": "same zone: 0.5 ms, 5 Gbit/s", "caller": "10000", "words": "seven", "k": 1000, "ms": 49.7}
+{"design": "compiled", "link": "same region: 1 ms, 1 Gbit/s", "caller": "whole", "words": "one common", "k": 1000, "ms": 11.3}
+{"design": "compiled", "link": "same region: 1 ms, 1 Gbit/s", "caller": "whole", "words": "three common", "k": 1000, "ms": 50.3}
+{"design": "compiled", "link": "same region: 1 ms, 1 Gbit/s", "caller": "whole", "words": "seven", "k": 1000, "ms": 67.0}
+{"design": "compiled", "link": "same region: 1 ms, 1 Gbit/s", "caller": "folder", "words": "one common", "k": 1000, "ms": 4.7}
+{"design": "compiled", "link": "same region: 1 ms, 1 Gbit/s", "caller": "folder", "words": "three common", "k": 1000, "ms": 10.7}
+{"design": "compiled", "link": "same region: 1 ms, 1 Gbit/s", "caller": "folder", "words": "seven", "k": 1000, "ms": 10.0}
+{"design": "compiled", "link": "same region: 1 ms, 1 Gbit/s", "caller": "1000", "words": "one common", "k": 1000, "ms": 9.0}
+{"design": "compiled", "link": "same region: 1 ms, 1 Gbit/s", "caller": "1000", "words": "three common", "k": 1000, "ms": 12.8}
+{"design": "compiled", "link": "same region: 1 ms, 1 Gbit/s", "caller": "1000", "words": "seven", "k": 1000, "ms": 15.5}
+{"design": "compiled", "link": "same region: 1 ms, 1 Gbit/s", "caller": "10000", "words": "one common", "k": 1000, "ms": 30.8}
+{"design": "compiled", "link": "same region: 1 ms, 1 Gbit/s", "caller": "10000", "words": "three common", "k": 1000, "ms": 49.8}
+{"design": "compiled", "link": "same region: 1 ms, 1 Gbit/s", "caller": "10000", "words": "seven", "k": 1000, "ms": 53.1}
+{"design": "compiled", "link": "far: 10 ms, 1 Gbit/s", "caller": "whole", "words": "one common", "k": 1000, "ms": 20.5}
+{"design": "compiled", "link": "far: 10 ms, 1 Gbit/s", "caller": "whole", "words": "three common", "k": 1000, "ms": 59.8}
+{"design": "compiled", "link": "far: 10 ms, 1 Gbit/s", "caller": "whole", "words": "seven", "k": 1000, "ms": 74.2}
+{"design": "compiled", "link": "far: 10 ms, 1 Gbit/s", "caller": "folder", "words": "one common", "k": 1000, "ms": 14.5}
+{"design": "compiled", "link": "far: 10 ms, 1 Gbit/s", "caller": "folder", "words": "three common", "k": 1000, "ms": 19.0}
+{"design": "compiled", "link": "far: 10 ms, 1 Gbit/s", "caller": "folder", "words": "seven", "k": 1000, "ms": 19.9}
+{"design": "compiled", "link": "far: 10 ms, 1 Gbit/s", "caller": "1000", "words": "one common", "k": 1000, "ms": 18.6}
+{"design": "compiled", "link": "far: 10 ms, 1 Gbit/s", "caller": "1000", "words": "three common", "k": 1000, "ms": 22.4}
+{"design": "compiled", "link": "far: 10 ms, 1 Gbit/s", "caller": "1000", "words": "seven", "k": 1000, "ms": 24.4}
+{"design": "compiled", "link": "far: 10 ms, 1 Gbit/s", "caller": "10000", "words": "one common", "k": 1000, "ms": 42.0}
+{"design": "compiled", "link": "far: 10 ms, 1 Gbit/s", "caller": "10000", "words": "three common", "k": 1000, "ms": 59.5}
+{"design": "compiled", "link": "far: 10 ms, 1 Gbit/s", "caller": "10000", "words": "seven", "k": 1000, "ms": 63.0}
