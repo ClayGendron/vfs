@@ -11,7 +11,7 @@ from pathlib import Path
 import psycopg
 PORTS = {"textsearch": 15503, "paradedb": 15501, "vectorchord": 15502}
 class Vfs:
-    def __init__(self, at, schema, name): from vfs_engine import Engine; self.e = Engine(schema); _, *rest = name.split("-"); self.how = {"exact": True} if rest == ["exact"] else {"below": 0} | dict(zip(("postings", "scored"), map(int, rest))) if rest else {}
+    def __init__(self, at, schema, name): from vfs_engine import Engine; self.e = Engine(schema); _, *rest = name.split("-"); self.how = {"exact": True} if rest == ["exact"] else {"below": 0, "keep": max([1000, *map(int, rest[1:])])} | dict(zip(("postings", "scored"), map(int, rest))) if rest else {}
     def search(self, words, k): return self.e.search(words[:64], k, **self.how)
 class Tantivy:
     def __init__(self, at, schema, name): import tantivy as t; self.t = t; b = t.SchemaBuilder(); b.add_text_field("body", stored=False, tokenizer_name="whitespace", index_option="freq"); self.schema = b.build(); self.at = at / "tantivy"; self.on = at
@@ -77,11 +77,11 @@ if __name__ == "__main__":
     k, rounds = int(sys.argv[4]), int(sys.argv[5]); asks = [json.loads(x) for x in open(at / "queries.jsonl")]; folder = at / ("times" if len(sys.argv) > 6 else "runs"); folder.mkdir(exist_ok=True)
     if len(sys.argv) > 6: asks = random.Random(5).sample(asks, min(int(sys.argv[6]), len(asks)))
     for name in names:
-        e = made(at, schema, name); hasattr(e, "open") and e.open(); ms = []; [e.search(a["words"], k) for a in asks[:100]]
+        e = made(at, schema, name); hasattr(e, "open") and e.open(); ms, mb = [], []; [e.search(a["words"], k) for a in asks[:100]]
         with open(folder / f"{name}.{k}", "w") as o:
             for a in asks:
                 if rounds > 1: e.search(a["words"], k)
                 some = []
                 for _ in range(rounds): t = time.perf_counter(); got = e.search(a["words"], k); some.append((time.perf_counter() - t) * 1e3)
-                ms.append(statistics.median(some)); o.write(f"{a['id']}\t{ms[-1]:.3f}\t{' '.join(f'{c}:{s}' for c, s in got)}\n")
-        ms.sort(); print(json.dumps({"engine": name, "k": k, "searches": len(ms), "middle ms": round(ms[len(ms) // 2], 2), "95 of 100 ms": round(ms[int(len(ms) * .95)], 2), "slowest ms": round(ms[-1], 1)}), flush=True)
+                ms.append(statistics.median(some)); mb.append(e.e.sent / 1e6 if hasattr(e, "e") else 0); o.write(f"{a['id']}\t{ms[-1]:.3f}\t{' '.join(f'{c}:{s}' for c, s in got)}\n")
+        ms.sort(); print(json.dumps({"engine": name, "k": k, "searches": len(ms), "middle ms": round(ms[len(ms) // 2], 2), "95 of 100 ms": round(ms[int(len(ms) * .95)], 2), "slowest ms": round(ms[-1], 1)} | ({"middle mb": round(statistics.median(mb), 2), "most mb": round(max(mb), 2)} if mb[0] else {})), flush=True)

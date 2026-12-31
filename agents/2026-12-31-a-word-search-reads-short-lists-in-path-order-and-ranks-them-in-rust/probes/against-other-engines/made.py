@@ -40,7 +40,7 @@ else:
         for _ in range(rounds): t = time.perf_counter(); got = [c for c, _ in e.search(words.split(), k, *span, **how)]; ms.append((time.perf_counter() - t) * 1e3)
         by.setdefault(int(name.split(".")[0]), []).append((statistics.median(ms), max(ms), e.sent / 1e6, e.asked, best.get(name), got, e.exact, true[name]))
     for n, rows in by.items():
-        line = {"caller": who or "everything", "words": n, "k": k, **how, "ms": round(statistics.median(r[0] for r in rows), 1), "slowest search ms": round(max(r[0] for r in rows), 1), "mb sent": round(statistics.median(r[2] for r in rows), 1), "statements": max(r[3] for r in rows), "every posting read": sum(r[6] for r in rows)}
+        line = {"caller": who or "everything", "words": n, "k": k, **how, "ms": round(statistics.median(r[0] for r in rows), 1), "slowest search ms": round(max(r[0] for r in rows), 1), "mb sent": round(statistics.median(r[2] for r in rows), 1), "most mb sent": round(max(r[2] for r in rows), 1), "statements": max(r[3] for r in rows), "every posting read": sum(r[6] for r in rows)}
         n = how.get("scored", 1000); line |= {"true first 10": round(statistics.mean(len(set(r[7][:10]) & set(r[5][:n])) / 10 for r in rows), 3), "true first 100": round(statistics.mean(len(set(r[7][:100]) & set(r[5])) / 100 for r in rows), 3)}
         if best: line |= {"lucene ms": round(statistics.median(r[4][0] for r in rows), 1), "lucene slowest ms": round(max(r[4][0] for r in rows), 1)}
         print(json.dumps(line), flush=True)
