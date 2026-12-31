@@ -1,0 +1,29 @@
+{"collection": "scifact", "documents": 5183, "queries": 1109, "words a query, median": 11, "most": 31, "15 words or more": 278}
+{"collection": "scifact", "queries": "all", "n": 1109, "ranked by its rarest": 3, "ndcg@10": 0.587, "recall@10": 0.716, "first ten in common": 0.457, "same first": 0.592}
+{"collection": "scifact", "queries": "all", "n": 1109, "ranked by its rarest": 4, "ndcg@10": 0.613, "recall@10": 0.748, "first ten in common": 0.559, "same first": 0.678}
+{"collection": "scifact", "queries": "all", "n": 1109, "ranked by its rarest": 5, "ndcg@10": 0.63, "recall@10": 0.758, "first ten in common": 0.646, "same first": 0.749}
+{"collection": "scifact", "queries": "all", "n": 1109, "ranked by its rarest": 6, "ndcg@10": 0.647, "recall@10": 0.772, "first ten in common": 0.721, "same first": 0.816}
+{"collection": "scifact", "queries": "all", "n": 1109, "ranked by its rarest": 8, "ndcg@10": 0.662, "recall@10": 0.793, "first ten in common": 0.848, "same first": 0.905}
+{"collection": "scifact", "queries": "all", "n": 1109, "ranked by its rarest": 10, "ndcg@10": 0.664, "recall@10": 0.793, "first ten in common": 0.926, "same first": 0.952}
+{"collection": "scifact", "queries": "all", "n": 1109, "ranked by its rarest": 12, "ndcg@10": 0.67, "recall@10": 0.798, "first ten in common": 0.965, "same first": 0.986}
+{"collection": "scifact", "queries": "all", "n": 1109, "ranked by its rarest": 16, "ndcg@10": 0.669, "recall@10": 0.797, "first ten in common": 0.993, "same first": 0.994}
+{"collection": "scifact", "queries": "all", "n": 1109, "ranked by its rarest": "every word", "ndcg@10": 0.67, "recall@10": 0.796, "first ten in common": 1.0, "same first": 1}
+{"collection": "scifact", "queries": "15 words or more", "n": 278, "ranked by its rarest": 3, "ndcg@10": 0.622, "recall@10": 0.741, "first ten in common": 0.391, "same first": 0.626}
+{"collection": "scifact", "queries": "15 words or more", "n": 278, "ranked by its rarest": 4, "ndcg@10": 0.651, "recall@10": 0.807, "first ten in common": 0.458, "same first": 0.673}
+{"collection": "scifact", "queries": "15 words or more", "n": 278, "ranked by its rarest": 5, "ndcg@10": 0.662, "recall@10": 0.817, "first ten in common": 0.506, "same first": 0.691}
+{"collection": "scifact", "queries": "15 words or more", "n": 278, "ranked by its rarest": 6, "ndcg@10": 0.673, "recall@10": 0.815, "first ten in common": 0.554, "same first": 0.723}
+{"collection": "scifact", "queries": "15 words or more", "n": 278, "ranked by its rarest": 8, "ndcg@10": 0.712, "recall@10": 0.846, "first ten in common": 0.663, "same first": 0.835}
+{"collection": "scifact", "queries": "15 words or more", "n": 278, "ranked by its rarest": 10, "ndcg@10": 0.728, "recall@10": 0.857, "first ten in common": 0.759, "same first": 0.867}
+{"collection": "scifact", "queries": "15 words or more", "n": 278, "ranked by its rarest": 12, "ndcg@10": 0.743, "recall@10": 0.872, "first ten in common": 0.862, "same first": 0.946}
+{"collection": "scifact", "queries": "15 words or more", "n": 278, "ranked by its rarest": 16, "ndcg@10": 0.739, "recall@10": 0.866, "first ten in common": 0.972, "same first": 0.975}
+{"collection": "scifact", "queries": "15 words or more", "n": 278, "ranked by its rarest": "every word", "ndcg@10": 0.742, "recall@10": 0.862, "first ten in common": 1.0, "same first": 1}
+{"collection": "vfs_native", "documents": 200, "queries": 40, "words a query, median": 5.5, "most": 8, "15 words or more": 0}
+{"collection": "vfs_native", "queries": "all", "n": 40, "ranked by its rarest": 3, "ndcg@10": 0.725, "recall@10": 0.724, "first ten in common": 0.828, "same first": 0.9}
+{"collection": "vfs_native", "queries": "all", "n": 40, "ranked by its rarest": 4, "ndcg@10": 0.747, "recall@10": 0.742, "first ten in common": 0.92, "same first": 0.975}
+{"collection": "vfs_native", "queries": "all", "n": 40, "ranked by its rarest": 5, "ndcg@10": 0.76, "recall@10": 0.757, "first ten in common": 0.975, "same first": 0.975}
+{"collection": "vfs_native", "queries": "all", "n": 40, "ranked by its rarest": 6, "ndcg@10": 0.76, "recall@10": 0.759, "first ten in common": 0.99, "same first": 0.975}
+{"collection": "vfs_native", "queries": "all", "n": 40, "ranked by its rarest": 8, "ndcg@10": 0.764, "recall@10": 0.767, "first ten in common": 1.0, "same first": 1}
+{"collection": "vfs_native", "queries": "all", "n": 40, "ranked by its rarest": 10, "ndcg@10": 0.764, "recall@10": 0.767, "first ten in common": 1.0, "same first": 1}
+{"collection": "vfs_native", "queries": "all", "n": 40, "ranked by its rarest": 12, "ndcg@10": 0.764, "recall@10": 0.767, "first ten in common": 1.0, "same first": 1}
+{"collection": "vfs_native", "queries": "all", "n": 40, "ranked by its rarest": 16, "ndcg@10": 0.764, "recall@10": 0.767, "first ten in common": 1.0, "same first": 1}
+{"collection": "vfs_native", "queries": "all", "n": 40, "ranked by its rarest": "every word", "ndcg@10": 0.764, "recall@10": 0.767, "first ten in common": 1.0, "same first": 1}

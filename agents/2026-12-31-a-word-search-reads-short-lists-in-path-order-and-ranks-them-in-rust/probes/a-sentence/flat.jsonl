@@ -1,0 +1,36 @@
+{"caller": "whole", "search": "a sentence of 1", "every word ms": 1, "every word mb": 0.0, "leading": 1, "scored too": 0, "find ms": 1, "score ms": 0, "both ms": 1, "both mb": 0.0}
+{"caller": "whole", "search": "a sentence of 3", "every word ms": 28, "every word mb": 1.8, "leading": 3, "scored too": 0, "find ms": 28, "score ms": 0, "both ms": 28, "both mb": 1.8}
+{"caller": "whole", "search": "a sentence of 6", "every word ms": 60, "every word mb": 4.4, "leading": 5, "scored too": 1, "find ms": 36, "score ms": 16, "both ms": 52, "both mb": 3.6}
+{"caller": "whole", "search": "a sentence of 10", "every word ms": 207, "every word mb": 27.1, "leading": 6, "scored too": 4, "find ms": 42, "score ms": 32, "both ms": 74, "both mb": 6.0}
+{"caller": "whole", "search": "a sentence of 14", "every word ms": 441, "every word mb": 49.2, "leading": 7, "scored too": 5, "find ms": 49, "score ms": 33, "both ms": 82, "both mb": 7.6}
+{"caller": "whole", "search": "a sentence of 18", "every word ms": 1137, "every word mb": 70.9, "leading": 8, "scored too": 4, "find ms": 49, "score ms": 24, "both ms": 73, "both mb": 7.8}
+{"caller": "whole", "search": "a sentence of 22", "every word ms": 1279, "every word mb": 75.5, "leading": 11, "scored too": 1, "find ms": 60, "score ms": 11, "both ms": 71, "both mb": 7.5}
+{"caller": "whole", "search": "what is common", "every word ms": 107, "every word mb": 19.6, "leading": 3, "scored too": 0, "find ms": 107, "score ms": 0, "both ms": 107, "both mb": 19.6}
+{"caller": "whole", "search": "what is very common", "every word ms": 380, "every word mb": 56.8, "leading": 3, "scored too": 0, "find ms": 383, "score ms": 0, "both ms": 383, "both mb": 56.8}
+{"caller": "folder", "search": "a sentence of 1", "every word ms": 3, "every word mb": 0.0, "leading": 1, "scored too": 0, "find ms": 3, "score ms": 0, "both ms": 3, "both mb": 0.0}
+{"caller": "folder", "search": "a sentence of 3", "every word ms": 4, "every word mb": 0.1, "leading": 3, "scored too": 0, "find ms": 3, "score ms": 0, "both ms": 3, "both mb": 0.1}
+{"caller": "folder", "search": "a sentence of 6", "every word ms": 20, "every word mb": 0.6, "leading": 5, "scored too": 1, "find ms": 4, "score ms": 17, "both ms": 20, "both mb": 0.5}
+{"caller": "folder", "search": "a sentence of 10", "every word ms": 59, "every word mb": 1.5, "leading": 6, "scored too": 4, "find ms": 4, "score ms": 32, "both ms": 36, "both mb": 1.5}
+{"caller": "folder", "search": "a sentence of 14", "every word ms": 132, "every word mb": 2.4, "leading": 7, "scored too": 5, "find ms": 5, "score ms": 34, "both ms": 38, "both mb": 1.6}
+{"caller": "folder", "search": "a sentence of 18", "every word ms": 194, "every word mb": 3.5, "leading": 8, "scored too": 4, "find ms": 5, "score ms": 24, "both ms": 29, "both mb": 1.1}
+{"caller": "folder", "search": "a sentence of 22", "every word ms": 238, "every word mb": 4.0, "leading": 11, "scored too": 1, "find ms": 5, "score ms": 10, "both ms": 15, "both mb": 0.4}
+{"caller": "folder", "search": "what is common", "every word ms": 13, "every word mb": 0.7, "leading": 3, "scored too": 0, "find ms": 13, "score ms": 0, "both ms": 13, "both mb": 0.7}
+{"caller": "folder", "search": "what is very common", "every word ms": 50, "every word mb": 1.7, "leading": 3, "scored too": 0, "find ms": 47, "score ms": 0, "both ms": 47, "both mb": 1.7}
+{"caller": "10000", "search": "a sentence of 1", "every word ms": 33, "every word mb": 0.7, "leading": 1, "scored too": 0, "find ms": 35, "score ms": 0, "both ms": 35, "both mb": 0.7}
+{"caller": "10000", "search": "a sentence of 3", "every word ms": 43, "every word mb": 2.7, "leading": 3, "scored too": 0, "find ms": 39, "score ms": 0, "both ms": 39, "both mb": 2.7}
+{"caller": "10000", "search": "a sentence of 6", "every word ms": 103, "every word mb": 6.3, "leading": 5, "scored too": 1, "find ms": 53, "score ms": 17, "both ms": 69, "both mb": 4.8}
+{"caller": "10000", "search": "a sentence of 10", "every word ms": 202, "every word mb": 13.2, "leading": 6, "scored too": 4, "find ms": 46, "score ms": 31, "both ms": 77, "both mb": 5.8}
+{"caller": "10000", "search": "a sentence of 14", "every word ms": 296, "every word mb": 19.7, "leading": 7, "scored too": 5, "find ms": 54, "score ms": 35, "both ms": 89, "both mb": 6.9}
+{"caller": "10000", "search": "a sentence of 18", "every word ms": 967, "every word mb": 86.5, "leading": 8, "scored too": 4, "find ms": 55, "score ms": 23, "both ms": 78, "both mb": 7.2}
+{"caller": "10000", "search": "a sentence of 22", "every word ms": 986, "every word mb": 93.8, "leading": 11, "scored too": 1, "find ms": 60, "score ms": 11, "both ms": 70, "both mb": 6.9}
+{"caller": "10000", "search": "what is common", "every word ms": 103, "every word mb": 5.4, "leading": 3, "scored too": 0, "find ms": 103, "score ms": 0, "both ms": 103, "both mb": 5.4}
+{"caller": "10000", "search": "what is very common", "every word ms": 218, "every word mb": 8.5, "leading": 3, "scored too": 0, "find ms": 217, "score ms": 0, "both ms": 217, "both mb": 8.5}
+{"caller": "all but 1,000 folders", "search": "a sentence of 1", "every word ms": 39, "every word mb": 0.5, "leading": 1, "scored too": 0, "find ms": 42, "score ms": 0, "both ms": 42, "both mb": 0.5}
+{"caller": "all but 1,000 folders", "search": "a sentence of 3", "every word ms": 55, "every word mb": 2.3, "leading": 3, "scored too": 0, "find ms": 53, "score ms": 0, "both ms": 53, "both mb": 2.3}
+{"caller": "all but 1,000 folders", "search": "a sentence of 6", "every word ms": 91, "every word mb": 5.5, "leading": 5, "scored too": 1, "find ms": 65, "score ms": 16, "both ms": 81, "both mb": 4.4}
+{"caller": "all but 1,000 folders", "search": "a sentence of 10", "every word ms": 256, "every word mb": 29.2, "leading": 6, "scored too": 4, "find ms": 68, "score ms": 33, "both ms": 101, "both mb": 6.9}
+{"caller": "all but 1,000 folders", "search": "a sentence of 14", "every word ms": 447, "every word mb": 51.5, "leading": 7, "scored too": 5, "find ms": 81, "score ms": 33, "both ms": 114, "both mb": 8.7}
+{"caller": "all but 1,000 folders", "search": "a sentence of 18", "every word ms": 834, "every word mb": 75.4, "leading": 8, "scored too": 4, "find ms": 79, "score ms": 24, "both ms": 102, "both mb": 9.1}
+{"caller": "all but 1,000 folders", "search": "a sentence of 22", "every word ms": 1038, "every word mb": 81.4, "leading": 11, "scored too": 1, "find ms": 92, "score ms": 10, "both ms": 102, "both mb": 8.8}
+{"caller": "all but 1,000 folders", "search": "what is common", "every word ms": 130, "every word mb": 22.6, "leading": 3, "scored too": 0, "find ms": 129, "score ms": 0, "both ms": 129, "both mb": 22.6}
+{"caller": "all but 1,000 folders", "search": "what is very common", "every word ms": 421, "every word mb": 57.7, "leading": 3, "scored too": 0, "find ms": 407, "score ms": 0, "both ms": 407, "both mb": 57.7}

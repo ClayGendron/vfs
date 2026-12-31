@@ -1,0 +1,3 @@
+{"collection": "scifact", "queries": "all", "n": 1109, "exact ndcg@10": 0.671, "rule ndcg@10": 0.669, "first ten in common": 0.904, "better": 37, "worse": 38}
+{"collection": "scifact", "queries": "15 words or more", "n": 278, "exact ndcg@10": 0.741, "rule ndcg@10": 0.736, "first ten in common": 0.805, "better": 18, "worse": 22}
+{"collection": "vfs_native", "queries": "all", "n": 40, "exact ndcg@10": 0.764, "rule ndcg@10": 0.76, "first ten in common": 0.983, "better": 4, "worse": 2}

@@ -1,0 +1,3 @@
+{"words": 4, "chunks": 1024, "mb": 2.1, "read ms": 15.2, "count ms": 16.8}
+{"words": 12, "chunks": 1024, "mb": 2.1, "read ms": 15.1, "count ms": 19.9}
+{"words": 64, "chunks": 1024, "mb": 2.1, "read ms": 14.8, "count ms": 21.1}

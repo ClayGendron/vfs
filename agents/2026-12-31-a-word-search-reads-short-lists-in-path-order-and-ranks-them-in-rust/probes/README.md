@@ -15,6 +15,11 @@ Each script stands beside its output. They run on the harness of [the research](
 | [three_ways_become_one_set.py](who-may-read/three_ways_become_one_set.py) | Whether posture rows, grants and owners become one set of ranges that admits what `Rights.admits` admits. It needs no database | [output](who-may-read/three_ways_become_one_set.txt): 630,000 files judged, none wrong |
 | [up_to_sixteen_words.py](many-words/up_to_sixteen_words.py) | 8 to 20 common words, on the corpus `w20` | [output](many-words/up_to_sixteen_words.jsonl): under 0.7 s, 125 MB sent and 38 MB held up to 16 words |
 | [slices_of_a_question.py](many-words/slices_of_a_question.py) | How large one question to the store grows | [output](many-words/slices_of_a_question.jsonl): up to 138,458 slices, and up to 104 MB |
+| [sentence.py](a-sentence/sentence.py) | Makes a corpus of 100,000,000 chunks whose words are as common as those of a real sentence | the schema `sentence` |
+| [flat.py](a-sentence/flat.py) | A sentence of 1 to 22 words: every word at once, against rare words first | [output](a-sentence/flat.jsonl): 1 to 1,279 ms, against 71 to 82 from ten words on, for a caller of everything, before the sample |
+| [counting.py](a-sentence/counting.py) | Counting common words exactly for a caller of part | [output](a-sentence/counting.jsonl): up to 561 ms over 10,000 folders |
+| [sample_by_text.py](a-sentence/sample_by_text.py) | Counting words in the text of 1,024 chunks | [output](a-sentence/sample_by_text.jsonl): 32 to 36 ms for 4 to 64 words |
+| [fewer_words.py](a-sentence/fewer_words.py), [rare_words_lead.py](a-sentence/rare_words_lead.py), [the_rule.py](a-sentence/the_rule.py) | What each shorter way does to the quality of labelled searches | [one](a-sentence/fewer_words.jsonl), [two](a-sentence/rare_words_lead.jsonl), [three](a-sentence/the_rule.jsonl) |
 | [base_in_pieces.py](a-base-in-pieces/base_in_pieces.py) | The base built as 64 or 128 pieces in path order | [64](a-base-in-pieces/base_in_pieces.jsonl) and [128](a-base-in-pieces/base_in_pieces_128.jsonl). The rows for `seven` differ because the cut base was given no table of rare words, and two of the seven are rare |
 | [pieces_heavy.py](a-base-in-pieces/pieces_heavy.py) | The same without those two words | [output](a-base-in-pieces/pieces_heavy.jsonl): 264 of 264 the same |
 

@@ -1,0 +1,24 @@
+{"caller": "folder", "words": 1, "first": "billing", "ms": 2.4}
+{"caller": "folder", "words": 1, "first": "the", "ms": 14.5}
+{"caller": "folder", "words": 1, "first": "when", "ms": 7.8}
+{"caller": "folder", "words": 3, "first": "the", "ms": 17.7}
+{"caller": "folder", "words": 6, "first": "the", "ms": 66.5}
+{"caller": "folder", "words": 9, "first": "the", "ms": 111.0}
+{"caller": "1000", "words": 1, "first": "billing", "ms": 7.1}
+{"caller": "1000", "words": 1, "first": "the", "ms": 15.1}
+{"caller": "1000", "words": 1, "first": "when", "ms": 10.9}
+{"caller": "1000", "words": 3, "first": "the", "ms": 27.8}
+{"caller": "1000", "words": 6, "first": "the", "ms": 45.6}
+{"caller": "1000", "words": 9, "first": "the", "ms": 57.5}
+{"caller": "10000", "words": 1, "first": "billing", "ms": 29.0}
+{"caller": "10000", "words": 1, "first": "the", "ms": 94.8}
+{"caller": "10000", "words": 1, "first": "when", "ms": 52.4}
+{"caller": "10000", "words": 3, "first": "the", "ms": 203.6}
+{"caller": "10000", "words": 6, "first": "the", "ms": 282.6}
+{"caller": "10000", "words": 9, "first": "the", "ms": 561.3}
+{"caller": "all but 1,000 folders", "words": 1, "first": "billing", "ms": 35.7}
+{"caller": "all but 1,000 folders", "words": 1, "first": "the", "ms": 2122.9}
+{"caller": "all but 1,000 folders", "words": 1, "first": "when", "ms": 570.2}
+{"caller": "all but 1,000 folders", "words": 3, "first": "the", "ms": 105.0}
+{"caller": "all but 1,000 folders", "words": 6, "first": "the", "ms": 377.3}
+{"caller": "all but 1,000 folders", "words": 9, "first": "the", "ms": 420.2}
