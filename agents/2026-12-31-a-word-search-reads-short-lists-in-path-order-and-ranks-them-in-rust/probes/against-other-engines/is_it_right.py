@@ -25,7 +25,7 @@ for i in range(many):
     if eng.exact: ok = got == ref.search(terms, k, runs)
     else:
         # The chunks scored from their text have the exact score, in order. The rest follow, none twice and none hidden.
-        s = ref.scores(terms, runs, set(json.loads(re.search(r"counted (\[.*?\])", eng.said)[1]))); n = min(how.get("scored", 1000), len(got)); see = ref.seen(runs); ok = all(s[c] == x for c, x in got[:n]) and [c for c, _ in got[:n]] == [c for _, c in sorted((-s[c], c) for c, _ in got[:n])] and all(see[c] and s[c] > 0 for c, _ in got) and len({c for c, _ in got}) == len(got) and [x for _, x in got] == sorted((x for _, x in got), reverse=True)
-        if how.get("postings", 0) == 10**9 and how.get("scored") == 1000 == how.get("keep"): best = [c for c, _ in ref.best(s, min(k, 10))]; near.append(len(set(best) & {c for c, _ in got[:10]}) / max(1, len(best)))
+        s = ref.scores(terms, runs, set(json.loads(re.findall(r"counted (\[.*?\])", eng.said)[-1]))); n = min(how.get("scored", 1000), len(got)); see = ref.seen(runs); ok = all(s[c] == x for c, x in got[:n]) and [c for c, _ in got[:n]] == [c for _, c in sorted((-s[c], c) for c, _ in got[:n])] and all(see[c] and s[c] > 0 for c, _ in got) and len({c for c, _ in got}) == len(got) and [x for _, x in got] == sorted((x for _, x in got), reverse=True)
+        if how.get("postings", 0) == 10**9 and how.get("scored") == 1000 == how.get("keep"): best = [c for c, _ in ref.best(s, min(k, 10))]; near.append(len(set(best) & {c for c, _ in got[:10]}) / len(best) if best else 1.0)
     if not ok: wrong.append((kind, how, k, terms, runs and len(runs), len(got)))
 print(json.dumps({"searches": sum(tally.values()), "wrong": len(wrong), "of each kind": {f"{a}, {b}": n for (a, b), n in sorted(tally.items())}, "with a budget for everything, first ten in common": near and round(sum(near) / len(near), 3)})); [print(str(w)[:400]) for w in wrong[:6]]

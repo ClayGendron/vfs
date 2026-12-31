@@ -1,6 +1,6 @@
 //! The made corpus of 22 words over N chunks, drawn number for number as the corpus maker of the research draws it, written for two engines.
 //!
-//!   made N SEED DIR QUANTILES WORDS     WORDS: a line a word, its name, its share of the chunks, and the chance that it is met once more
+//!   made N SEED DIR QUANTILES WORDS [PIECES [FROM]]     PIECES: in how many pieces the base is built, 1 unless said. FROM: a word of fewer postings in a piece is not held by weight there, 4,096 unless said. WORDS: a line a word, its name, its share of the chunks, and the chance that it is met once more
 //!
 //! In DIR: the tables of the design as COPY files (ten chunks a file, ten files a folder), only the postings by weight beside the plain lists,
 //! and docs.bin for Lucene: a chunk's length (u16), how many of the words it holds (u8), and for each its number and how often (u8, u8).
@@ -29,7 +29,7 @@ fn main() {
         docs.write_all(&(dl as u16).to_le_bytes()).unwrap(); docs.write_all(&[(held.len() / 2) as u8]).unwrap(); docs.write_all(&held).unwrap();
     }
     docs.flush().unwrap(); drop(docs);
-    let mut b = Build::new(total as f64 / n as f64, 4096, &[0, 0, (n - 1) / 16000]); b.only_strong = true; b.lengths(&lens); let (mut store, mut wordy, mut df) = (out("store.copy"), out("words.copy"), out("corpus_words.txt"));
+    let ranges = n.div_ceil(16000); let each = ranges.div_ceil(a.get(6).map_or(1, |x| x.parse().unwrap())); let segs: Vec<u32> = (0..ranges.div_ceil(each)).flat_map(|i| [i, i * each, ((i + 1) * each).min(ranges) - 1]).collect(); let mut b = Build::new(total as f64 / n as f64, a.get(7).map_or(4096, |x| x.parse().unwrap()), &segs); b.only_strong = true; b.lengths(&lens); let (mut store, mut wordy, mut df) = (out("store.copy"), out("words.copy"), out("corpus_words.txt"));
     let mut order: Vec<usize> = (0..words.len()).collect(); order.sort_by_key(|&i| &words[i].0);
     for i in order {
         let l = std::mem::take(&mut lists[i]); writeln!(df, "{}\t{}", words[i].0, l.len()).unwrap(); b.list(&words[i].0, l.into_iter().map(|(c, tf)| Posting { chunk: c, tf, dl: lens[c as usize - 1] }).collect());

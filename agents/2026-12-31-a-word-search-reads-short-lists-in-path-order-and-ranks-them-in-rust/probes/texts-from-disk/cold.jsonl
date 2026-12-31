@@ -1,0 +1,8 @@
+{"way": "one after the other", "texts": 300, "from": "disk", "ms": 41.3, "slowest ms": 46.6}
+{"way": "one after the other", "texts": 300, "from": "memory", "ms": 1.8, "slowest ms": 2.0}
+{"way": "one after the other", "texts": 1000, "from": "disk", "ms": 123.7, "slowest ms": 125.9}
+{"way": "one after the other", "texts": 1000, "from": "memory", "ms": 4.8, "slowest ms": 5.1}
+{"way": "read ahead", "texts": 300, "from": "disk", "ms": 32.6, "slowest ms": 44.8}
+{"way": "read ahead", "texts": 300, "from": "memory", "ms": 1.4, "slowest ms": 1.8}
+{"way": "read ahead", "texts": 1000, "from": "disk", "ms": 86.8, "slowest ms": 102.8}
+{"way": "read ahead", "texts": 1000, "from": "memory", "ms": 4.4, "slowest ms": 5.6}

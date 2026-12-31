@@ -22,7 +22,7 @@ ASK = {1: (b"k_open", b"select * from k_open($1::text[], $2::boolean, $3::text[]
        3: (b"k_wide", b"select k_read($1::int[], $2::int[], $3::int[], $4::int[], g.a, g.b), null::bytea from unnest($5::int[], $6::int[]) g(a, b) union all select null, k_tiers($7::text[], $8::boolean)", 8),
        4: (b"k_texts", b"select chunk, content from chunk_text where chunk = any ($1::int[])", 1)}
 ASK[5] = ASK[4]
-POSTINGS, KEEP, SCORED, EXACT, SLICES, TIERS = 10_000_000, 1000, 300, 1_000_000, 20_000, 1_000_000
+POSTINGS, KEEP, SCORED, EXACT, SLICES, TIERS = 20_000_000, 1000, 1000, 1_000_000, 20_000, 1_000_000
 
 class Engine:
     def __init__(self, schema: str) -> None:

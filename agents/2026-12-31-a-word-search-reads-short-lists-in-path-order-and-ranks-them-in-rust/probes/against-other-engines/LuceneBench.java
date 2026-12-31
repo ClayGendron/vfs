@@ -18,7 +18,7 @@ import org.apache.lucene.store.MMapDirectory;
  *   index DIR words|english     words: the words vfs cut. english: the text itself, through Lucene's own English analyzer.
  *   search DIR words|english K ROUNDS ASKS     ASKS: a line a search, its id, a tab, its words or text, and a tab and folders for a caller of part
  *
- * -Dk1= and -Db= give a search other settings: 0.9 and 0.4 are those of the published BEIR figures.
+ * -Dk1= and -Db= give a search other settings: 0.9 and 0.4 are those of the published BEIR figures. -Drepeat=true counts a word of the search as often as it stands there, as those do.
  * A line a search comes out: id, middle time in ms, and the chunks best first with their scores.
  */
 public class LuceneBench {
@@ -46,9 +46,10 @@ public class LuceneBench {
         System.out.printf("{\"engine\": \"lucene, %s\", \"chunks\": %d, \"build s\": %.1f, \"index mb\": %.1f}%n", how, n, (System.nanoTime() - t) / 1e9, size / 1e6);
     }
     static Query query(String how, String text, String folders) throws IOException {
-        LinkedHashSet<String> words = new LinkedHashSet<>();
+        Collection<String> words = Boolean.getBoolean("repeat") ? new ArrayList<>() : new LinkedHashSet<>();
         try (TokenStream s = analyzer(how).tokenStream("body", text)) { CharTermAttribute a = s.addAttribute(CharTermAttribute.class); s.reset(); while (s.incrementToken()) words.add(a.toString()); s.end(); }
-        BooleanQuery.Builder b = new BooleanQuery.Builder(); for (String w : words) b.add(new TermQuery(new Term("body", w)), BooleanClause.Occur.SHOULD);
+        Map<String, Integer> often = new LinkedHashMap<>(); for (String w : words) often.merge(w, 1, Integer::sum);
+        BooleanQuery.Builder b = new BooleanQuery.Builder(); often.forEach((w, n) -> { Query q = new TermQuery(new Term("body", w)); b.add(n == 1 ? q : new BoostQuery(q, n), BooleanClause.Occur.SHOULD); });
         if (folders == null) return b.build();
         List<org.apache.lucene.util.BytesRef> under = new ArrayList<>(); for (String f : folders.split(" ")) under.add(new org.apache.lucene.util.BytesRef(f));
         return new BooleanQuery.Builder().add(b.build(), BooleanClause.Occur.MUST).add(new TermInSetQuery("under", under), BooleanClause.Occur.FILTER).build();

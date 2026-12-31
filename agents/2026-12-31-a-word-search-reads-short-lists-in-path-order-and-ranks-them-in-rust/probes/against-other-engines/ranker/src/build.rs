@@ -132,13 +132,16 @@ impl Build {
             }
         }
     }
-    /// The lengths of one whole segment, straight from memory in place of a stream.
+    /// The lengths of every chunk, straight from memory in place of a stream.
     pub fn lengths(&mut self, all: &[u16]) {
-        for (r, v) in all.chunks(16000).enumerate() { let b: Vec<u8> = v.iter().flat_map(|d| d.to_le_bytes()).collect(); let a = self.put(&b); let s = &mut self.segs[0]; if s.last == 0 { s.lens = a; s.last = s.first - 1; } s.last += v.len() as u32; self.lens.insert(r as u32, v.to_vec()); }
+        for (r, v) in all.chunks(16000).enumerate() { let b: Vec<u8> = v.iter().flat_map(|d| d.to_le_bytes()).collect(); let a = self.put(&b); let s = self.seg_of(r as u32 * 16000 + 1); let s = &mut self.segs[s]; if s.last == 0 { s.lens = a; s.last = s.first - 1; } s.last += v.len() as u32; self.lens.insert(r as u32, v.to_vec()); }
         self.end(0);
     }
-    /// One word's postings in the first segment, straight from memory.
-    pub fn list(&mut self, term: &str, list: Vec<Posting>) { self.term = term.as_bytes().to_vec(); self.seg = 0; self.list = list; self.end_term(); }
+    /// One word's postings, straight from memory: a list in each segment that holds it.
+    pub fn list(&mut self, term: &str, mut list: Vec<Posting>) {
+        for s in 1..self.segs.len() { let at = list.partition_point(|p| p.chunk < self.segs[s].first); let rest = list.split_off(at); self.term = term.as_bytes().to_vec(); self.seg = s - 1; self.list = std::mem::replace(&mut list, rest); self.end_term(); }
+        self.term = term.as_bytes().to_vec(); self.seg = self.segs.len() - 1; self.list = list; self.end_term();
+    }
     /// A stream has ended: whatever it left open is written.
     pub fn end(&mut self, what: u32) {
         match what {

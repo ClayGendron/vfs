@@ -1,13 +1,13 @@
 """How well each run ranks: the chunks of a run become files by each file's best chunk, and the file a search is about is looked for among them.
 
-    quality.py DIR RUN,... [BASE]     nDCG@10, the share of searches whose file is among the first 10 and 100, and against BASE the difference in nDCG@10 with a 95% interval from 2,000 resamples of the searches
+    quality.py DIR RUN,... [BASE]     a run is a file of DIR/runs, or times/NAME for one of DIR/times. nDCG@10, the share of searches whose file is among the first 10 and 100, and against BASE the difference in nDCG@10 with a 95% interval from 2,000 resamples of the searches
 """
 import json, math, random, sys
 from pathlib import Path
 at, runs = Path(sys.argv[1]), sys.argv[2].split(","); asks = {a["id"]: a for a in map(json.loads, open(at / "queries.jsonl"))}; path = [""] + [l.split("\t", 1)[0] for l in open(at / "words.txt")]
 def judged(run):
     out = {}
-    for line in open(at / "runs" / run):
+    for line in open(at / (run if "/" in run else f"runs/{run}")):
         i, _, *got = line.rstrip("\n").split("\t"); a = asks[i]; files = list(dict.fromkeys(path[int(x.split(":")[0])] for x in (got[0].split(" ") if got and got[0] else []))); files = [f for f in files if f != a.get("drop")]
         want = a["want"]; gain = lambda g, n: (2 ** g - 1) / math.log2(n + 2); top = sum(gain(g, n) for n, g in enumerate(sorted(want.values(), reverse=True)[:10])); rel = {f for f, g in want.items() if g > 0}
         out[i] = (sum(gain(want.get(f, 0), n) for n, f in enumerate(files[:10])) / top, len(rel & set(files[:10])) / min(10, len(rel)), len(rel & set(files[:100])) / min(100, len(rel)), next((1 / (n + 1) for n, f in enumerate(files[:10]) if f in rel), 0.0), files[:10])
