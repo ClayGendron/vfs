@@ -1,0 +1,62 @@
+{"design": "finer", "real files": "plain", "cases": 60, "seed": 105, "right, visible": 60, "right, corpus": 60}
+{"design": "finer", "real files": "passes", "cases": 60, "seed": 105, "right, visible": 60, "right, corpus": 60}
+{"postgres": 15, "design": "ranges", "real files": "plain", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 15, "design": "ranges", "real files": "passes", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 15, "design": "tiers", "real files": "plain", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 15, "design": "tiers", "real files": "passes", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 15, "design": "kernel", "real files": "plain", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 15, "design": "kernel", "real files": "passes", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 15, "design": "finer", "real files": "plain", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 15, "design": "finer", "real files": "passes", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 16, "design": "ranges", "real files": "plain", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 16, "design": "ranges", "real files": "passes", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 16, "design": "tiers", "real files": "plain", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 16, "design": "tiers", "real files": "passes", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 16, "design": "kernel", "real files": "plain", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 16, "design": "kernel", "real files": "passes", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 16, "design": "finer", "real files": "plain", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 16, "design": "finer", "real files": "passes", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 17, "design": "ranges", "real files": "plain", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 17, "design": "ranges", "real files": "passes", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 17, "design": "tiers", "real files": "plain", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 17, "design": "tiers", "real files": "passes", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 17, "design": "kernel", "real files": "plain", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 17, "design": "kernel", "real files": "passes", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 17, "design": "finer", "real files": "plain", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 17, "design": "finer", "real files": "passes", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 19, "design": "ranges", "real files": "plain", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 19, "design": "ranges", "real files": "passes", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 19, "design": "tiers", "real files": "plain", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 19, "design": "tiers", "real files": "passes", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 19, "design": "kernel", "real files": "plain", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 19, "design": "kernel", "real files": "passes", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 19, "design": "finer", "real files": "plain", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"postgres": 19, "design": "finer", "real files": "passes", "cases": 30, "seed": 106, "right, visible": 30, "right, corpus": 30}
+{"design": "compiled", "asks": 130, "seed": 23, "right, corpus": 130, "right, visible": 130}
+{"design": "kernel", "asks": 130, "seed": 22, "right, visible": 130, "right, corpus": 130}
+{"design": "tiers", "asks": 130, "seed": 21, "right, visible": 130, "right, corpus": 130}
+{"design": "compiled", "real files": "many", "asks": 60, "seed": 33, "right, corpus": 60, "right, visible": 60}
+{"design": "kernel", "real files": "many", "asks": 60, "seed": 32, "right, visible": 60, "right, corpus": 60}
+{"design": "tiers", "real files": "many", "asks": 60, "seed": 31, "right, visible": 60, "right, corpus": 60}
+{"design": "joined", "real files": "passes", "asks": 90, "seed": 51, "right, visible": 90, "right, corpus": 90}
+{"design": "joined", "real files": "many", "asks": 50, "seed": 52, "right, corpus": 50, "right, visible": 50}
+{"design": "compiled", "real files": "plain", "cases": 60, "seed": 101, "right, visible": 60, "right, corpus": 60}
+{"design": "compiled", "real files": "passes", "cases": 60, "seed": 101, "right, visible": 60, "right, corpus": 60}
+{"design": "scattered", "real files": "plain", "cases": 60, "seed": 102, "right, visible": 60, "right, corpus": 60}
+{"design": "scattered", "real files": "passes", "cases": 60, "seed": 102, "right, visible": 60, "right, corpus": 60}
+{"design": "kernel", "real files": "plain", "cases": 60, "seed": 103, "right, visible": 60, "right, corpus": 60}
+{"design": "kernel", "real files": "passes", "cases": 60, "seed": 103, "right, visible": 60, "right, corpus": 60}
+{"design": "tiers", "real files": "plain", "cases": 60, "seed": 104, "right, visible": 60, "right, corpus": 60}
+{"design": "tiers", "real files": "passes", "cases": 60, "seed": 104, "right, visible": 60, "right, corpus": 60}
+{"design": "joined", "real files": "plain", "cases": 60, "seed": 107, "right, visible": 60, "right, corpus": 60}
+{"design": "joined", "real files": "passes", "cases": 60, "seed": 107, "right, visible": 60, "right, corpus": 60}
+{"design": "ranges", "asks": 100, "seed": 7, "right, visible": 100, "right, corpus": 100}
+{"design": "compiled", "asks": 100, "seed": 7, "right, visible": 100, "right, corpus": 100}
+{"design": "scattered", "asks": 100, "seed": 7, "right, visible": 100, "right, corpus": 100}
+{"design": "scattered", "asks": 100, "seed": 8, "right, visible": 100, "right, corpus": 100}
+{"design": "kernel", "asks": 100, "seed": 7, "right, visible": 100, "right, corpus": 100}
+{"design": "kernel", "asks": 100, "seed": 8, "right, visible": 100, "right, corpus": 100}
+{"design": "tiers", "asks": 100, "seed": 7, "right, visible": 100, "right, corpus": 100}
+{"design": "tiers", "asks": 100, "seed": 8, "right, visible": 100, "right, corpus": 100}
+{"design": "finer", "asks": 100, "seed": 7, "right, visible": 100, "right, corpus": 100}
+{"path": "forced through the tiers", "design": "kernel", "real files": "many", "asks": 70, "seed": 41, "right, corpus": 70, "right, visible": 70}

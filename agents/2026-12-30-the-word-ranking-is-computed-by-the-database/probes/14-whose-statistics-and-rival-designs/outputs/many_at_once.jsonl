@@ -1,0 +1,12 @@
+{"design": "ranges", "corpus": "c100m", "at once": 1, "searches a second": 1.1, "ms": 60.9, "ms_95th": 2321.3, "longest": 2321}
+{"design": "ranges", "corpus": "c100m", "at once": 4, "searches a second": 6.2, "ms": 251.5, "ms_95th": 2326.5, "longest": 2916}
+{"design": "ranges", "corpus": "c100m", "at once": 16, "searches a second": 7.8, "ms": 1234.1, "ms_95th": 10486.7, "longest": 13120}
+{"design": "tiers", "corpus": "c100m", "at once": 1, "searches a second": 8.6, "ms": 36.4, "ms_95th": 434.2, "longest": 451}
+{"design": "tiers", "corpus": "c100m", "at once": 4, "searches a second": 49.1, "ms": 26.0, "ms_95th": 293.7, "longest": 455}
+{"design": "tiers", "corpus": "c100m", "at once": 16, "searches a second": 51.9, "ms": 107.3, "ms_95th": 1184.8, "longest": 2084}
+{"design": "kernel", "corpus": "c100m", "at once": 1, "searches a second": 37.8, "ms": 9.2, "ms_95th": 87.1, "longest": 130}
+{"design": "kernel", "corpus": "c100m", "at once": 4, "searches a second": 114.2, "ms": 13.1, "ms_95th": 116.5, "longest": 191}
+{"design": "kernel", "corpus": "c100m", "at once": 16, "searches a second": 117.0, "ms": 49.1, "ms_95th": 498.3, "longest": 640}
+{"design": "compiled", "corpus": "c100m", "at once": 1, "searches a second": 76.8, "ms": 5.8, "ms_95th": 42.7, "longest": 54}
+{"design": "compiled", "corpus": "c100m", "at once": 4, "searches a second": 330.2, "ms": 5.3, "ms_95th": 40.4, "longest": 58}
+{"design": "compiled", "corpus": "c100m", "at once": 16, "searches a second": 322.6, "ms": 19.1, "ms_95th": 178.1, "longest": 303}

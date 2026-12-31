@@ -12,7 +12,9 @@ It falls short in three places. The first two are on Postgres and the third is o
 2. **What a scattered caller pays, in requirement 5.** The statistics are right for every caller. Their cost follows the number of separate places a caller can read, not only the amount. One grant over 1,000,000 chunks reads 3,642 pages in 93 milliseconds. Ten thousand grants over the same amount read 460,408 pages in 4.8 seconds, which is more than a caller who reads everything pays.
 3. **What passes through the process on SQLite, in requirements 1 and 6.** SQLite has no server, so its counterpart is a compiled kernel meant to run in the calling process. It was measured as a small program of its own. Blocks of postings pass through it, 16 ranges at a time, and it peaks at 18 MB. It sends 48, 567 and 715 small statements for a caller of everything, 1,000 grants and 10,000 grants at 10,000,000 chunks.
 
-The recommendation is to build this shape. Today the same three-word search brings 233,078 blocks and 119.5 MB to the host, and the host's process peaks at 1,274 MB. The new shape brings 1,001 rows. EXECUTED
+**A later round found a faster shape and settled what to count.** `rival-designs.md` holds it. Five rivals to this shape were built and timed. The one to build in its place, `joined`, keeps the same rules and is typically nine times faster for searches of up to seven words. Above twelve words it is this shape. The same document shows that counting the whole corpus in place of what the caller may read saves little or nothing, and gives away exact counts of hidden files. The rest of this memo stands as it was written before that round. EXECUTED
+
+The recommendation of this memo alone is to build this shape. Today the same three-word search brings 233,078 blocks and 119.5 MB to the host, and the host's process peaks at 1,274 MB. The new shape brings 1,001 rows. EXECUTED
 
 Asking for fewer chunks is a large saving that needs no new shape. For a rare word with two common ones, `k` = 1,000 reads 173,516 pages in 2.1 seconds. A `k` of 100 reads 19,444 pages in 0.3 to 0.5 seconds. EXECUTED
 
@@ -239,11 +241,11 @@ The prototype gives the size of the parts: 217 lines of SQL for the tables and t
 2. **Whether a very common word is searched at all.** Leaving out words found in most chunks bounds the worst search. It also changes answers, and today every word counts.
 3. **Exact counts of the dead, or counts corrected at the rebuild.** Requirement 5 asks for the statistics of exactly what a caller can read, and exact counts give them. For a caller who reads everything they add about half a second to a search of one common word after a day's changes. Correcting them once a day is cheaper, and the statistics are then up to a day out of date.
 4. **pgvector as an engine for arithmetic.** It is already required and present, so nothing new is installed. But the ranking would then depend on operators meant for embeddings, across every version vfs supports.
-5. **A compiled extension for servers that allow one.** It would probably be faster. It would also be a second engine to keep equal to the first, and managed servers could not use it.
+5. **A compiled extension for servers that allow one.** It is faster: `rival-designs.md` times one, with no search over 0.1 seconds. It would also be a second engine to keep equal to the first, and managed servers could not use it.
 6. **The size of the index.** About 40% more bytes at the reference scale buys the arithmetic. INFERRED. Keeping today's blocks as well, for a referee, would cost both.
 7. **The average length the stored bounds assume.** They assume 256 words a chunk. Fixing it means a bound never has to be written again. An average far from it leaves the answer right and makes the skipping weaker. Setting it at each rebuild keeps the skipping strong, and then every bound is rewritten each time.
-8. **What a caller with many scattered grants pays.** Accepting it keeps the statistics exact. A limit on grants, or a rough count above some number of them, would bound the cost and break requirement 5 for those callers.
+8. **What a caller with many scattered grants pays.** The rivals in `rival-designs.md` bring it down from 3.9 seconds to 0.33 and keep the statistics exact, so this choice may fall away. For this shape: Accepting it keeps the statistics exact. A limit on grants, or a rough count above some number of them, would bound the cost and break requirement 5 for those callers.
 
 ## In one line
 
-Postgres can rank by words itself with what vfs already installs, in one statement, and in 30 MB for callers of up to 10,000 grants. What stays slow is a search of several common words or a caller with thousands of scattered grants.
+Postgres can rank by words itself with what vfs already installs, in one statement, and in 30 MB for callers of up to 10,000 grants. What stays slow in this shape is a search of several common words or a caller with thousands of scattered grants, and `rival-designs.md` holds a faster one.
