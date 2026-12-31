@@ -186,7 +186,7 @@ The reference deployment asks for about 20 verb calls a second at its peak, and 
 
 ## Very large searches
 
-Real files, `k` = 1,000, `visible`. Memory is the most the server's process held, and the host's where it is over 5 MB. EXECUTED, `big_asks.jsonl`
+Real files, `k` = 1,000, `visible`. Memory is the most the server's process held, and the host's where it is over 5 MB. The host's is counted from a process that had already searched, so it is on the low side; `which-design-to-run-at-enterprise-scale.md` counts it from a new one. EXECUTED, `big_asks.jsonl`
 
 | Words | Files granted | `ranges` | `finer` | `tiers` | `joined` | `kernel` | `compiled` |
 |---|---|---|---|---|---|---|---|

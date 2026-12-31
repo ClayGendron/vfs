@@ -17,4 +17,4 @@
 - **A pass of its own (`index_pass`, `passes.py`).** Base alone, then 40 passes one by one: median 7 ms and 91 KB each at c10m_day, 112 ms and 2.2 MB on real words (`passes`). The base's store and word rows have the same md5 before and after.
 - **Own corpora** (`src/bin/big.rs`, `big.py`): `kernel_big` 100,000,000 chunks in the harness's spread, `kernel_other` 10,000,000 with densities 35% to 0.03% and words clumped by folder. Dropped after measuring.
 - **Slip.** `fuzz.py` first built the baseline's functions in a new schema `ranges__c1m_day`, outside the names allowed. Left standing, because others may use it. Later runs used `kernel_ranges__...`.
-- **Not done.** Other server versions (their servers were not running). A cache of bounds. A pass landing during a search. A rebuild bounded in memory: it holds two bytes a chunk (200 MB at 100M) and one word's postings.
+- **Not done.** Other server versions (their servers were not running). A cache of bounds. A pass landing during a search. A rebuild bounded in memory: it holds two bytes a chunk (200 MB at 100M) and one word's postings, 345 to 363 MB in all (585 to 598 before lengths and lists left as they came).

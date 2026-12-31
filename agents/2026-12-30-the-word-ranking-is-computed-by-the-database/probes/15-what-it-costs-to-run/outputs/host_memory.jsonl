@@ -1,0 +1,76 @@
+{"corpus": "c100m", "caller": "whole", "words": "one common", "k": 10, "before_mb": 38, "rise_mb": 0.7}
+{"corpus": "c100m", "caller": "whole", "words": "one common", "k": 1000, "before_mb": 38, "rise_mb": 0.9}
+{"corpus": "c100m", "caller": "whole", "words": "a rare and two common", "k": 10, "before_mb": 38, "rise_mb": 1.0}
+{"corpus": "c100m", "caller": "whole", "words": "a rare and two common", "k": 1000, "before_mb": 38, "rise_mb": 4.6}
+{"corpus": "c100m", "caller": "whole", "words": "three common", "k": 10, "before_mb": 38, "rise_mb": 5.1}
+{"corpus": "c100m", "caller": "whole", "words": "three common", "k": 1000, "before_mb": 38, "rise_mb": 4.2}
+{"corpus": "c100m", "caller": "whole", "words": "seven", "k": 10, "before_mb": 38, "rise_mb": 12.8}
+{"corpus": "c100m", "caller": "whole", "words": "seven", "k": 1000, "before_mb": 38, "rise_mb": 9.8}
+{"corpus": "c100m", "caller": "folder", "words": "one common", "k": 10, "before_mb": 38, "rise_mb": 4.9}
+{"corpus": "c100m", "caller": "folder", "words": "one common", "k": 1000, "before_mb": 38, "rise_mb": 4.8}
+{"corpus": "c100m", "caller": "folder", "words": "a rare and two common", "k": 10, "before_mb": 38, "rise_mb": 7.7}
+{"corpus": "c100m", "caller": "folder", "words": "a rare and two common", "k": 1000, "before_mb": 38, "rise_mb": 7.8}
+{"corpus": "c100m", "caller": "folder", "words": "three common", "k": 10, "before_mb": 38, "rise_mb": 10.2}
+{"corpus": "c100m", "caller": "folder", "words": "three common", "k": 1000, "before_mb": 38, "rise_mb": 10.2}
+{"corpus": "c100m", "caller": "folder", "words": "seven", "k": 10, "before_mb": 38, "rise_mb": 11.0}
+{"corpus": "c100m", "caller": "folder", "words": "seven", "k": 1000, "before_mb": 38, "rise_mb": 11.1}
+{"corpus": "c100m", "caller": "1000", "words": "one common", "k": 10, "before_mb": 38, "rise_mb": 2.5}
+{"corpus": "c100m", "caller": "1000", "words": "one common", "k": 1000, "before_mb": 39, "rise_mb": 2.5}
+{"corpus": "c100m", "caller": "1000", "words": "a rare and two common", "k": 10, "before_mb": 38, "rise_mb": 3.5}
+{"corpus": "c100m", "caller": "1000", "words": "a rare and two common", "k": 1000, "before_mb": 38, "rise_mb": 3.2}
+{"corpus": "c100m", "caller": "1000", "words": "three common", "k": 10, "before_mb": 39, "rise_mb": 3.9}
+{"corpus": "c100m", "caller": "1000", "words": "three common", "k": 1000, "before_mb": 38, "rise_mb": 4.0}
+{"corpus": "c100m", "caller": "1000", "words": "seven", "k": 10, "before_mb": 38, "rise_mb": 4.2}
+{"corpus": "c100m", "caller": "1000", "words": "seven", "k": 1000, "before_mb": 38, "rise_mb": 4.2}
+{"corpus": "c100m", "caller": "10000", "words": "one common", "k": 10, "before_mb": 40, "rise_mb": 7.2}
+{"corpus": "c100m", "caller": "10000", "words": "one common", "k": 1000, "before_mb": 41, "rise_mb": 7.5}
+{"corpus": "c100m", "caller": "10000", "words": "a rare and two common", "k": 10, "before_mb": 41, "rise_mb": 11.9}
+{"corpus": "c100m", "caller": "10000", "words": "a rare and two common", "k": 1000, "before_mb": 41, "rise_mb": 12.0}
+{"corpus": "c100m", "caller": "10000", "words": "three common", "k": 10, "before_mb": 41, "rise_mb": 17.2}
+{"corpus": "c100m", "caller": "10000", "words": "three common", "k": 1000, "before_mb": 41, "rise_mb": 17.3}
+{"corpus": "c100m", "caller": "10000", "words": "seven", "k": 10, "before_mb": 40, "rise_mb": 18.9}
+{"corpus": "c100m", "caller": "10000", "words": "seven", "k": 1000, "before_mb": 40, "rise_mb": 18.9}
+{"corpus": "w20", "caller": "whole", "words": "3 common", "k": 10, "before_mb": 38, "rise_mb": 4.6}
+{"corpus": "w20", "caller": "whole", "words": "3 common", "k": 1000, "before_mb": 38, "rise_mb": 5.8}
+{"corpus": "w20", "caller": "whole", "words": "6 common", "k": 10, "before_mb": 38, "rise_mb": 5.5}
+{"corpus": "w20", "caller": "whole", "words": "6 common", "k": 1000, "before_mb": 38, "rise_mb": 9.3}
+{"corpus": "w20", "caller": "whole", "words": "12 common", "k": 10, "before_mb": 38, "rise_mb": 8.8}
+{"corpus": "w20", "caller": "whole", "words": "12 common", "k": 1000, "before_mb": 38, "rise_mb": 11.5}
+{"corpus": "w20", "caller": "whole", "words": "20 common", "k": 10, "before_mb": 38, "rise_mb": 29.8}
+{"corpus": "w20", "caller": "whole", "words": "20 common", "k": 1000, "before_mb": 38, "rise_mb": 40.6}
+{"corpus": "w20", "caller": "folder", "words": "3 common", "k": 10, "before_mb": 38, "rise_mb": 9.0}
+{"corpus": "w20", "caller": "folder", "words": "3 common", "k": 1000, "before_mb": 38, "rise_mb": 9.2}
+{"corpus": "w20", "caller": "folder", "words": "6 common", "k": 10, "before_mb": 38, "rise_mb": 3.9}
+{"corpus": "w20", "caller": "folder", "words": "6 common", "k": 1000, "before_mb": 38, "rise_mb": 4.0}
+{"corpus": "w20", "caller": "folder", "words": "12 common", "k": 10, "before_mb": 38, "rise_mb": 5.4}
+{"corpus": "w20", "caller": "folder", "words": "12 common", "k": 1000, "before_mb": 38, "rise_mb": 6.1}
+{"corpus": "w20", "caller": "folder", "words": "20 common", "k": 10, "before_mb": 38, "rise_mb": 7.5}
+{"corpus": "w20", "caller": "folder", "words": "20 common", "k": 1000, "before_mb": 38, "rise_mb": 9.4}
+{"corpus": "w20", "caller": "1000", "words": "3 common", "k": 10, "before_mb": 39, "rise_mb": 3.9}
+{"corpus": "w20", "caller": "1000", "words": "3 common", "k": 1000, "before_mb": 38, "rise_mb": 3.9}
+{"corpus": "w20", "caller": "1000", "words": "6 common", "k": 10, "before_mb": 39, "rise_mb": 5.1}
+{"corpus": "w20", "caller": "1000", "words": "6 common", "k": 1000, "before_mb": 39, "rise_mb": 5.4}
+{"corpus": "w20", "caller": "1000", "words": "12 common", "k": 10, "before_mb": 38, "rise_mb": 9.5}
+{"corpus": "w20", "caller": "1000", "words": "12 common", "k": 1000, "before_mb": 39, "rise_mb": 9.4}
+{"corpus": "w20", "caller": "1000", "words": "20 common", "k": 10, "before_mb": 39, "rise_mb": 13.8}
+{"corpus": "w20", "caller": "1000", "words": "20 common", "k": 1000, "before_mb": 39, "rise_mb": 14.0}
+{"corpus": "w20", "caller": "10000", "words": "3 common", "k": 10, "before_mb": 41, "rise_mb": 15.1}
+{"corpus": "w20", "caller": "10000", "words": "3 common", "k": 1000, "before_mb": 40, "rise_mb": 15.1}
+{"corpus": "w20", "caller": "10000", "words": "6 common", "k": 10, "before_mb": 40, "rise_mb": 25.2}
+{"corpus": "w20", "caller": "10000", "words": "6 common", "k": 1000, "before_mb": 40, "rise_mb": 25.0}
+{"corpus": "w20", "caller": "10000", "words": "12 common", "k": 10, "before_mb": 40, "rise_mb": 40.3}
+{"corpus": "w20", "caller": "10000", "words": "12 common", "k": 1000, "before_mb": 40, "rise_mb": 40.4}
+{"corpus": "w20", "caller": "10000", "words": "20 common", "k": 10, "before_mb": 40, "rise_mb": 57.3}
+{"corpus": "w20", "caller": "10000", "words": "20 common", "k": 1000, "before_mb": 40, "rise_mb": 57.3}
+{"corpus": "c100m", "at once": 1, "running at most": 1, "searches": 188, "ms": 25, "ms_95th": 106, "before_mb": 41, "rise_mb": 22.3, "still held after_mb": 16.3}
+{"corpus": "c100m", "at once": 4, "running at most": 4, "searches": 565, "ms": 29, "ms_95th": 150, "before_mb": 41, "rise_mb": 73.2, "still held after_mb": 33.2}
+{"corpus": "c100m", "at once": 16, "running at most": 16, "searches": 567, "ms": 133, "ms_95th": 632, "before_mb": 42, "rise_mb": 253.1, "still held after_mb": 172.7}
+{"corpus": "c100m", "at once": 16, "running at most": 4, "searches": 543, "ms": 34, "ms_95th": 175, "before_mb": 42, "rise_mb": 105.0, "still held after_mb": 105.0}
+{"corpus": "w20", "at once": 1, "running at most": 1, "searches": 37, "ms": 120, "ms_95th": 1037, "before_mb": 41, "rise_mb": 65.2, "still held after_mb": 35.1}
+{"corpus": "w20", "at once": 4, "running at most": 4, "searches": 93, "ms": 207, "ms_95th": 1490, "before_mb": 41, "rise_mb": 204.7, "still held after_mb": 111.1}
+{"corpus": "w20", "at once": 16, "running at most": 16, "searches": 144, "ms": 587, "ms_95th": 3277, "before_mb": 42, "rise_mb": 584.4, "still held after_mb": 374.9}
+{"corpus": "w20", "at once": 16, "running at most": 4, "searches": 114, "ms": 250, "ms_95th": 9684, "before_mb": 42, "rise_mb": 237.4, "still held after_mb": 209.8}
+{"writes lengths": "all at once, as first built", "corpus": "c100m", "rebuild": "c100m", "seconds": 14.6, "before_mb": 38, "rise_mb": 585.4}
+{"writes lengths": "all at once, as first built", "corpus": "w20", "rebuild": "w20", "seconds": 21.2, "before_mb": 38, "rise_mb": 597.8}
+{"writes lengths": "as they come", "corpus": "c100m", "rebuild": "c100m", "seconds": 14.4, "before_mb": 38, "rise_mb": 344.6}
+{"writes lengths": "as they come", "corpus": "w20", "rebuild": "w20", "seconds": 21.6, "before_mb": 38, "rise_mb": 363.0}

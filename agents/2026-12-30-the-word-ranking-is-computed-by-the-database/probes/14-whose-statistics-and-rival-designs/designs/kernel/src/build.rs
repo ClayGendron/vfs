@@ -99,6 +99,8 @@ impl Build {
                 0 => { // range_no, n, dls
                     let (r, n) = (be32(get(0)), be32(get(1)) as usize);
                     let v: Vec<u16> = get(2)[4..].chunks(2).take(n).map(|x| half(u16::from_be_bytes([x[0], x[1]]))).collect();
+                    let b: Vec<u8> = v.iter().flat_map(|d| d.to_le_bytes()).collect(); let a = self.put(&b); let s = self.seg_of(r * 16000 + 1); let s = &mut self.segs[s];
+                    if s.last == 0 { s.lens = a; s.last = s.first - 1; } s.last += n as u32;
                     self.lens.insert(r, v);
                 }
                 1 => { // range_no, held: the dead, each with its length plus one
@@ -137,14 +139,7 @@ impl Build {
                 for d in 0..65536 { sum += by[d]; while i < 8 && sum * 8 >= all * i as u64 { self.edges[i] = d as u32 + 1; i += 1; } }
                 self.class = classes(&self.edges);
                 }
-                for s in 0..self.segs.len() {
-                    let (mut at, mut n) = (None, 0u32);
-                    for r in self.segs[s].first_range..=self.segs[s].last_range {
-                        let b: Vec<u8> = self.lens.get(&r).map(|v| v.iter().flat_map(|d| d.to_le_bytes()).collect()).unwrap_or_default();
-                        n += b.len() as u32 / 2; let a = self.put(&b); at.get_or_insert(a);
-                    }
-                    self.segs[s].lens = at.unwrap(); self.segs[s].last = self.segs[s].first + n - 1;
-                }
+                let here = self.base + self.stream.len() as u64; for s in &mut self.segs { if s.last == 0 { s.last = s.first - 1; s.lens = here; } }
             }
             1 => self.end_grid(),
             2 | 3 => { self.end_term(); self.term.clear(); }
@@ -179,7 +174,7 @@ impl Build {
             let q: Vec<u16> = list.iter().map(|p| (near(p.tf as f64, p.dl as f64, self.avg) * 65535.0) as u16).collect();
             let df = list.len(); let (first, last) = (list[0].chunk, list[df - 1].chunk);
             // The postings in chunk order: blocks of 64, and a list of blocks before every 64 of them.
-            let mut d = vec![]; let mut supers = vec![];
+            let (mut supers, mut end, mut d_addr) = (vec![], 0u32, None);
             for (i, s) in list.chunks(SUPER).enumerate() {
                 let next_super = list.get((i + 1) * SUPER).map_or(last + 1, |p| p.chunk);
                 let (mut dir, mut body) = (vec![], vec![]); let mut before = s[0].chunk;
@@ -196,14 +191,15 @@ impl Build {
                     put_var(&mut dir, b[0].chunk - before); before = b[0].chunk;
                     body[start + 1] = (body.len() - esc) as u8; put_var(&mut dir, (body.len() - start) as u32);
                 }
-                supers.push((s[0].chunk, d.len() as u32, dir.len() as u16)); d.extend(dir); d.extend(body);
+                supers.push((s[0].chunk, end, dir.len() as u16)); end += (dir.len() + body.len()) as u32; let a = self.put(&dir); d_addr.get_or_insert(a); self.put(&body);
             }
-            let end = d.len() as u32; let d_addr = self.put(&d);
+            let d_addr = d_addr.unwrap();
             // The best postings, best first, whole.
             let h_n = df.min(8192).min((df / 16).max(256));
-            let mut best: Vec<u32> = (0..df as u32).collect();
-            if h_n < df { best.select_nth_unstable_by(h_n, |&a, &b| q[b as usize].cmp(&q[a as usize]).then(a.cmp(&b))); best.truncate(h_n); }
-            best.sort_by(|&a, &b| q[b as usize].cmp(&q[a as usize]).then(a.cmp(&b)));
+            let mut by = vec![0u32; 65536]; for &x in &q { by[x as usize] += 1; }
+            let (mut least, mut held) = (65535, by[65535] as usize); while held < h_n { least -= 1; held += by[least] as usize; }
+            let mut best: Vec<u32> = (0..df as u32).filter(|&i| q[i as usize] as usize >= least).collect();
+            best.sort_by(|&a, &b| q[b as usize].cmp(&q[a as usize]).then(a.cmp(&b))); best.truncate(h_n);
             let mut h = vec![]; for &i in &best { let p = list[i as usize]; h.extend(p.chunk.to_le_bytes()); h.extend(p.tf.to_le_bytes()); h.extend(p.dl.to_le_bytes()); }
             let h_addr = self.put(&h);
             if df >= self.tiers_from && (df as u64) * 512 >= (last - first + 1) as u64 { tdir = Some(self.tiers(&list, &q)); }

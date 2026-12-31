@@ -87,14 +87,36 @@ A new corpus of 100,000,000 chunks holds 20 common words, each in 2 to 12 chunks
 | 20 | 1,187 | 2,222 | **14,981** | 389 | 165 | **16,122** |
 
 - **`joined` breaks here.** Above twelve words it hands over to `ranges`, and the search goes from 3 seconds to 10. vfs stops a search at 10.
-- **`kernel` holds its time but not its bytes.** For a caller of everything it sent 34 MB for 3 of these words, 91 for 6 and 143 for 20. Behind a link of 1 Gbit/s that adds about 1.2 seconds to the last. The host never held more than 44 MB, because it works on the bytes as they come. EXECUTED for the bytes, `bytes_of_many_words.jsonl`; INFERRED for the 1.2 seconds
+- **`kernel` holds its time but not its bytes.** For a caller of everything it sent 34 MB for 3 of these words, 91 for 6 and 143 for 20. Behind a link of 1 Gbit/s that adds about 1.2 seconds to the last. The host took at most 57 MB for one search, because it works on the bytes as they come. EXECUTED for the bytes, `bytes_of_many_words.jsonl`, and for the memory; INFERRED for the 1.2 seconds
 - **`compiled` slows down for a caller of everything**, and passes `kernel` on the way.
 
 ### Daily upkeep
 
-- `kernel` built its tables for 100,000,000 chunks in 16 to 21 seconds, and a partial pass of its own took 7 to 112 milliseconds. Its index on real files is 110 MB, against 161 for `ranges`. It lost a mark because the rebuild holds about 200 MB in memory. EXECUTED
+- `kernel` built its tables for 100,000,000 chunks in 16 to 21 seconds, and a partial pass of its own took 7 to 112 milliseconds. Its index on real files is 110 MB, against 161 for `ranges`. It lost a mark because the rebuild takes about 350 MB of memory. EXECUTED
 - `compiled` built in 8 to 14 seconds, with an index as small. It lost a mark because it has no checksum, so a damaged page can give a wrong answer without an error. EXECUTED
 - `joined` took 332 seconds for the 20 words, needs 30% more room than `ranges`, and has no partial pass. EXECUTED
+
+### Memory in vfs's own process
+
+100,000,000 chunks. A figure is the rise over a process of about 40 MB that holds Python, the driver and the connections. The system's own record of the peak was used, with a new process for each search. Earlier figures in `rival-designs.md` counted from a process that had already searched, and so were too low. EXECUTED, `host_memory.jsonl`
+
+| What runs | Memory |
+|---|---|
+| One search of one to seven words | 1 to 19 MB |
+| One search of 12 common words | 5 to 40 MB |
+| One search of 20 common words | 8 to 57 MB |
+| 4 callers at once, up to seven words | 73 MB |
+| 16 callers at once, up to seven words | 253 MB |
+| 16 callers, four searches running at most, up to seven words | 105 MB |
+| 16 callers at once, 3 to 20 common words | 584 MB |
+| 16 callers, four searches running at most, 3 to 20 common words | 237 MB |
+| The nightly rebuild | 345 to 363 MB |
+
+- **A search does not hold what it reads.** Whole-corpus searches of 20 words read 143 MB and take 41 MB.
+- **What a search takes grows with the words and with the grants, and hardly with `k`.** So a limit on the words that are ranked also limits the memory.
+- **A limit on searches running at once costs little.** With up to seven words, 16 callers got 543 searches done in eight seconds with four running at most, and 567 without a limit. The machine has four cores, and the server ran on them too. With long searches it cost a fifth: 114 against 144. The trial's limit was not first come, first served, so its waiting times mean nothing.
+- **The rebuild took 585 to 598 MB as first built.** It kept every length until the last one was read, and copied them all twice on the way out. It now writes them as they come. The index is the same to the byte, after a whole build at 100,000,000 chunks and after 40 partial passes on real files.
+- **The rest of the rebuild is mostly two bytes a chunk**, 200 MB here, because each posting needs the length of its chunk. A temporary file or a rebuild in parts would bound it. Neither is built. INFERRED
 
 ### Code to own, and what a fault takes down
 
@@ -114,13 +136,13 @@ The pages of Azure, Neon and Databricks list the extensions each provides. None 
 
 1. **A limit on the bytes of one search.** 143 MB is too much. Fewer than 1,000 rows, a cap on the common words that are ranked, or a budget that ends the search with a notice would each bound it. This is the one open risk of its worst case.
 2. **One snapshot for each search.** Its statements must run in one read-only transaction, so that a nightly rebuild cannot land between them. Partial passes were tested and are safe without it.
-3. **A rebuild bounded in memory.**
+3. **A limit on the searches running at once in a process**, first come, first served, and a rebuild whose memory does not grow with the corpus.
 4. **The same kernel run over SQLite**, to prove that one body of code serves both.
 5. **A trial on real text at full size.** The large corpora hold words made to order.
 
 ## A choice for a ruling
 
-`kernel` breaks the first requirement in `memo.md`, that only about `k` rows reach the host. The reason for that requirement was the 119.5 MB and the 1,274 MB of host memory that a search takes today. `kernel` brings the same search to 18 MB and 12 MB. Taking it means changing the requirement from "about `k` rows" to "a bounded number of bytes and a bounded amount of memory".
+`kernel` breaks the first requirement in `memo.md`, that only about `k` rows reach the host. The reason for that requirement was the 119.5 MB that a search takes today, and the 1,274 MB at which vfs's process peaks. With `kernel` the same search sends 18 MB, and the process peaks at about 43 MB. Taking it means changing the requirement from "about `k` rows" to "a bounded number of bytes and a bounded amount of memory".
 
 ## In one line
 
