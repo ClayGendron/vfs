@@ -6,7 +6,7 @@ A draft, written on 2026-12-31 against `dev` at `0b0dbfda`. It is not reviewed, 
 
 - **A search over 100,000,000 chunks answers in a fraction of a second** for a caller who reads everything, one folder, ten thousand folders, or everything but ten thousand private folders.
 - **A longer query takes hardly longer.** Past a few words the time stays nearly level.
-- **It ranks close to an exact ranking.** On labelled searches over real text its first tens score within 0.01 of nDCG of an exact ranking by every word. Long searches of a store past 50,000,000 chunks may lose a little more, up to 0.02. In a small store they are that ranking. In a large one a few rows may differ. Answers are the same on SQLite and Postgres.
+- **It ranks close to an exact ranking.** On labelled searches over real text its first tens score within 0.01 of nDCG of an exact ranking by every word. In a small store they are that ranking. In a large one a few rows may differ. Answers are the same on SQLite and Postgres.
 - **Every number a caller sees counts only what that caller may read at that moment.** A file moved, rewritten, deleted or hidden a second ago is not counted from its old place.
 - **A search holds a bounded amount of memory in vfs, whatever it is asked:** some tens of megabytes, and 128 at most. The word half of a rebuild holds one piece at a time, where today it holds the whole index.
 - **Nothing is installed in the database.** Plain tables and plain statements are enough, so a managed Postgres serves it.
@@ -317,7 +317,7 @@ EXECUTED with [that one change](probes/who-may-read/best_for_part.diff) at 100,0
 
 1. The distinct words of a query are taken in its order, 64 at most (`MAX_COUNTED_TERMS`).
 2. A caller of everything knows how common each word is: the store says it. A caller of part does not, so the text of `SAMPLED_CHUNKS`, 1,024, of their own chunks is read, evenly spaced over their runs, and the words in it are counted with `overlay_postings`, which the overlay has today. A count never goes above the word's count in the whole store.
-3. The tiers of all words are put in one order, by what a posting in them is worth: the word's `idf` times the weight in the middle of the tier. They are read from the top until the budget is spent. **The budget is a fifth as many postings as the store has chunks,** at least the first limit and at most `SearchLimits.postings`, 10,000,000. So a store of up to 50,000,000 chunks has a fifth read, and the reference deployment a tenth. A tier too large for what is left closes its word, and smaller ones of other words still follow. A word with no tiers is one tier.
+3. The tiers of all words are put in one order, by what a posting in them is worth: the word's `idf` times the weight in the middle of the tier. They are read from the top until the budget is spent. **The budget is a fifth as many postings as the store has chunks,** at least the first limit and at most `SearchLimits.postings`, 20,000,000. So a store of up to 100,000,000 chunks, the reference deployment, has a fifth read, and a larger one less. A tier too large for what is left closes its word, and smaller ones of other words still follow. A word with no tiers is one tier.
 4. A word whose postings were all read is now counted exactly among the caller's chunks.
 5. Each chunk the caller may read gets the sum of its tiers. The best 1,000 are **found** (`FOUND_CHUNKS`).
 6. The text of those 1,000 is read, and every word of the query scores them by decision 18. The order among the found is the exact one. For a caller of part it rests on the counts of steps 2 and 4.
@@ -330,9 +330,10 @@ Reason: a common word is long, but nearly all of its postings are worth almost n
 
 EXECUTED ([how it compares on real text](how-it-compares-on-real-text.md)):
 
-- **It ranks close to an exact ranking.** Six labelled collections of real text, up to 5,233,329 passages, with the budget cut in proportion. With a fifth, the greatest loss of nDCG@10 against scoring every posting was 0.0008 over all searches of a collection, and 0.0019 for the searches of 15 words or more of the hardest one. With a tenth it was 0.0056 and 0.0134. The other five collections lost at most 0.0017 with a tenth, over all their searches.
-- **Its time grows slowly.** On 5,233,329 real passages, k = 1,000, the middle search took 12 ms at 4 to 7 words and 15 at 25 or more. Lucene took 7 and 29 inside its own process, and ParadeDB 13 and 47. With 20,000,000 postings there and not a fifth the design took 20 and 57, so the budget follows the size of the store. At 100,000,000 made-up chunks in 128 pieces, k = 1,000, a caller of everything waited 57 ms for two words, 70 for eight and 94 for 22. Lucene on the same chunks took 26, 97 and 545 inside its own process. The slowest search of any kind of caller took 188 ms.
-- **It finds the true first ten.** Over 220 searches, 2,180 of the 2,200 were among the 1,000 chunks scored. The worst group of five searches had 90% of them. Of the true first hundred 84% were at worst, and 65% for a caller of 10,000 scattered folders with 22 words. The corpus has no text, so handbook pages stood in for it, and the last order was not checked there.
+- **It ranks close to an exact ranking.** Six labelled collections of real text, up to 5,233,329 passages, with the budget cut in proportion. With a fifth, the greatest loss of nDCG@10 against scoring every posting was 0.0008 over all searches of a collection, and 0.0019 for the searches of 15 words or more of the hardest one. With a tenth, which is what a store of 200,000,000 chunks would have read, it was 0.0056 and 0.0134. The other five collections lost at most 0.0017 with a tenth, over all their searches.
+- **Its time grows slowly.** On 5,233,329 real passages, k = 1,000, the middle search took 12 ms at 4 to 7 words and 15 at 25 or more. Lucene took 7 and 29 inside its own process, and ParadeDB 13 and 47. With 20,000,000 postings there and not a fifth the design took 20 and 57, so the budget follows the size of the store. At 100,000,000 made-up chunks in 128 pieces, k = 1,000, a caller of everything waited 78 ms for two words, 99 for eight and 130 for 22. Lucene on the same chunks took 26, 97 and 545 inside its own process. The slowest search of any kind of caller took 188 ms.
+- **It holds up with many searches at once,** decision 22: 21 searches a second on a machine of four cores that ran the database and the host together, where the reference peak is 2.
+- **It finds the true first ten.** Over 220 searches, all but one of the 2,200 were among the 1,000 chunks scored. Of the true first hundred 86% were, at worst. The corpus has no text, so handbook pages stood in for it, and the last order was not checked there.
 - **For ten rows it is slower than Lucene:** 13 ms against 7 on the real passages. It does nearly the same work for ten rows as for 1,000.
 
 The sample reads nothing the caller may not read, and neither does any choice made from it. To take the counts from the whole store would be free, and would tell a caller about hidden text.
@@ -349,9 +350,9 @@ The first limit ends no search: it is spent by plan, and the answer is whole. Fo
 
 | Limit | Setting | Default | What it was set from |
 |---|---|---|---|
-| Postings read to find, a fifth of the store's chunks and at most | `postings` | 10,000,000 | choices 1 and 3 |
-| Bytes a search may be sent | `sent_bytes` | 32 MiB | the budget sent at most 20 MB in 220 searches; the rest is room for deltas and changed files |
-| Bytes a search may hold | `held_bytes` | 128 MiB | three times the 38 MB that 16 common words added at most, before the budget; not measured again |
+| Postings read to find, a fifth of the store's chunks and at most | `postings` | 20,000,000 | choices 1 and 3 |
+| Bytes a search may be sent | `sent_bytes` | 64 MiB | the budget sent at most 32 MB in 220 searches; the rest is room for deltas and changed files |
+| Bytes a search may hold | `held_bytes` | 128 MiB | three times the 38 MB that 16 common words added at most, before the budget. With it a search added up to 74 MB to its process, the connection and the texts among them |
 | Time | `WALL_TIME_BUDGET`, as today | 10 seconds | |
 
 The clock must be read inside a step. In the search of 30 words the database was idle for most of 87 seconds, so neither the server's timeout nor a check between statements would have ended it.
@@ -360,7 +361,7 @@ The bytes of a question are known before it is asked, and so are the places a st
 
 Refusing the search was the other side. It was not taken, because every other stage keeps what it reached when its wall ends it (READ, part 4, decision 16), and because an agent can use ten good rows and a warning.
 
-The budget, the two byte limits and the places of decision 22 are one frozen value, `SearchLimits(postings, sent_bytes, held_bytes, at_once)`, that `DatabaseStorage` takes as the keyword `search_limits`, its defaults the figures here. A host in another region than its database lowers the first. The ruling this rests on is choice 1.
+The budget, the two byte limits and the places of decision 22 are one frozen value, `SearchLimits(postings, sent_bytes, held_bytes, at_once)`, that `DatabaseStorage` takes as the keyword `search_limits`, its defaults the figures here. A host with a slow link to its database, 1 Gbit/s or another region, lowers the first to 10,000,000: a search then sends at most 20 MB. The ruling this rests on is choice 1.
 
 Whether a limit was met can depend on hidden postings, since a tier's bytes hold them too. The record gives the reason and no number.
 
@@ -368,7 +369,30 @@ Whether a limit was met can depend on hidden postings, since a tier's bytes hold
 
 `SearchLimits.at_once`, 4, is a queue in the order of arrival, one for each storage. A search waits for its turn before it opens its first question to the store and gives it up when the ranking ends. The wall runs while it waits.
 
-Reason: sixteen searches at once held 253 MB for normal words and 584 MB for many common ones. Four at a time, with the rest waiting, held 105 and 237 MB and kept 96% and about 80% of the throughput (EXECUTED, the research). That was before the budget of decision 20 and was not measured again. At the reference peak of two searches a second, four places are never full.
+Reason: sixteen searches at once held 253 MB for normal words and 584 MB for many common ones. Four at a time, with the rest waiting, held 105 and 237 MB and kept 96% and about 80% of the throughput (EXECUTED, the research). That was before the budget of decision 20.
+
+With the budget, at 100,000,000 chunks, every search of 4 to 22 words and spending all of it, each client a process of its own, and the database on the same four cores as the clients (EXECUTED, [output](probes/many-searches-at-once/at_once.jsonl)):
+
+| At once | Searches a second | Middle and 95th of 100 | The same with 10,000,000 postings |
+|---|---|---|---|
+| 1 | 7 | 130 and 189 ms | 10 a second, 94 and 137 ms |
+| 2 | 13 | 141 and 224 ms | 20 a second, 97 and 136 ms |
+| 4 | 21 | 182 and 279 ms | 31 a second, 125 and 175 ms |
+| 8 | 23 | 342 and 536 ms | 32 a second, 247 and 401 ms |
+
+Past four at once this machine has no core left, so more places only add waiting. A search costs about 50 ms of the database's processor and 110 of the host's. So one core of the database serves about 20 searches a second, and hosts are added beside each other (INFERRED).
+
+**The link between the database and the host is the first thing to fill.** Searches that arrive at random times and wait for one of four places, with the time counted from the arrival (EXECUTED through [a link of a set speed](probes/many-searches-at-once/link.py), [output](probes/many-searches-at-once/over_a_link.jsonl)):
+
+| Link | Searches a second | 20,000,000 postings, up to 32 MB | 10,000,000 postings, up to 20 MB |
+|---|---|---|---|
+| none, one machine | 2 | 138 and 191 ms | not run |
+| none, one machine | 10 | 150 and 294 ms | 108 and 165 ms |
+| 5 Gbit/s | 2 | 170 and 236 ms | not run |
+| 5 Gbit/s | 10 | 215 and 511 ms | 139 and 243 ms |
+| 1 Gbit/s | 2 | 651 and 1,185 ms | 291 and 469 ms |
+
+The reference peak is 2 searches a second: 20 calls, of which under a tenth are searches. That is about 60 MB a second, half of a link of 1 Gbit/s and a tenth of one of 5. At 20 a second, ten times the peak, a link of 5 Gbit/s is full, and one of 10 or 25 is needed (INFERRED). The size of the store adds nothing to this, since the budget has a greatest number.
 
 ### 23. A damaged index is an error for the search and never for the process
 
@@ -403,7 +427,7 @@ Every loop of the engine is over a count that was checked. One changed byte made
 2. **The index is written.** The tables, the displaced rows, the builds and the publish, beside today's index. A test searches both and compares.
 3. **The switch.** `search_rows` reads the new index. The four old tables go, with `score_blocks`, `select_blocks`, `candidate_ids`, `encode_block`, `decode_summary` and the accumulator behind them, and the tests and harnesses that call them.
 
-Between 2 and 3 stands one trial: a corpus of real text of at least 10,000,000 chunks, built and searched with recorded queries, on Postgres and in part on SQLite. It passes when every sampled answer equals the oracle's, no search meets a limit of decision 21 but the first, the postings read level off as words are added, the first tens of labelled queries are as good as those of an exact scoring within 0.01 of nDCG over all of them and 0.02 for those of 15 words or more, and the size of the index per chunk is within a quarter of the 610 bytes the arithmetic below assumes. All large runs so far used words made to order.
+Between 2 and 3 stands one trial: a corpus of real text of at least 10,000,000 chunks, built and searched with recorded queries, on Postgres and in part on SQLite. It passes when every sampled answer equals the oracle's, no search meets a limit of decision 21 but the first, the postings read level off as words are added, the first tens of labelled queries are as good as those of an exact scoring within 0.01 of nDCG, over all of them and over those of 15 words or more, and the size of the index per chunk is within a quarter of the 610 bytes the arithmetic below assumes. All large runs so far used words made to order.
 
 Each step leaves `dev` green.
 
@@ -430,14 +454,15 @@ Per search, at the reference deployment: 10,000,000 files, 100,000,000 chunks, a
 | What | How much | Bound |
 |---|---|---|
 | Rows of `vfs_lex_words` | words × segments that hold them: 15 × 226 = 3,390 for a sentence of fifteen, up to 64 × 226 = 14,464 | the 64 words of decision 20 |
-| Bytes from the store | under 3 MB for one word and for a caller of one folder tree with few words; 5 to 8 MB for that caller with many; 12 to 20 MB for a search that spends the budget (EXECUTED) | decisions 20 and 21 |
+| Bytes from the store | under 3 MB for one word and for a caller of one folder tree with few words; 5 to 8 MB for that caller with many; 20 to 32 MB for a search that spends the budget (EXECUTED) | decisions 20 and 21 |
 | Texts of chunks | 1,000, and 1,024 more for a caller of part: about 1.5 MB each | decision 20 |
 | Displaced files | one row each: 1,250 to 2,500 in working hours, about 20 ms; up to 45,000 inside the nightly batch, about 300 ms | the time between two passes |
 | Seeks for the caller's ranges | two for each range and segment, once; then none until a pass or a change of rights | `PlaceCache` |
-| Memory in vfs | 1 to 19 MB for up to seven words, up to 38 MB for sixteen (EXECUTED, before the budget) | decision 21 |
-| Statements | 5 to 21 where the prototype took 2 to 10 round trips, before the budget. The budgeted search asked 3 to 5 times, and under the cap of 4 MiB its 20 MB are at least 5 statements (INFERRED) | decision 17 |
+| Memory in vfs | 1 to 19 MB for up to seven words, up to 38 MB for sixteen (EXECUTED, before the budget). With the budget up to 74 MB added to the process, about 300 MB for four at once (INFERRED) |
+| Processor | about 50 ms in the database and 110 in the host for a search that spends the budget (EXECUTED) | decision 20 | decision 21 |
+| Statements | 5 to 21 where the prototype took 2 to 10 round trips, before the budget. The budgeted search asked 3 to 5 times, and under the cap of 4 MiB its 32 MB are at least 8 statements (INFERRED) | decision 17 |
 
-Per day, at 15,000 searches: at most about 300 GB from the database to vfs, 3.5 MB a second, if every search spent the whole budget. Those of callers who read one tree send two fifths of that at most. It assumes the two stand in one region.
+Per day, at 15,000 searches: at most about 500 GB from the database to vfs, 6 MB a second, if every search spent the whole budget. Those of callers who read one tree send a quarter of that at most. It assumes the two stand in one region.
 
 - **Per write.** One keyed upsert for each existing file changed, in the statement batches the write already has: about 1,000,000 a day, on rows of the writer's own files, so there is no hot row. A move of a folder writes one for each file beneath it, beside the row it already rewrites for each.
 - **Per partial pass.** The texts of the files changed or moved, the dead lists those numbers fall in, and one lookup of the runs again for each caller seen. The prototype's passes took 7 to 112 ms and 0.1 to 2.2 MB without the reading of text (EXECUTED).
@@ -509,7 +534,7 @@ Each is written first and seen failing. Postgres is `ENGINE_LEGS` of `tests/supp
 
 **`tests/storage/database/test_lexical.py`:** `test_a_rebuild_holds_one_piece`: a budget of 64 KB, the builder's own count of bytes held stays under it and a declared slack, and the base has more than ten pieces.
 
-The heavy ones are marked `slow`. `tests/ranking` records its baselines again, and its quality pins must hold. It gains one: decision 20 against an exact ranking on labelled sentences of 15 words or more, with the budget cut to a tenth of the store, as it is at full size, and to a fifth. An earlier rule passed on SciFact alone and was wrong, so the set holds pages of a wiki as well.
+The heavy ones are marked `slow`. `tests/ranking` records its baselines again, and its quality pins must hold. It gains one: decision 20 against an exact ranking on labelled sentences of 15 words or more, with the budget cut to a fifth of the store, as it is at full size. An earlier rule passed on SciFact alone and was wrong, so the set holds pages of a wiki as well.
 
 ## Scope
 
@@ -548,7 +573,7 @@ Out:
 - **A store too large for memory.** Lists and texts were read from memory. Alone, 1,000 texts took 4 ms from memory. From the disk of the machine used they took 87 with reading ahead and 124 one after the other (EXECUTED, [output](probes/texts-from-disk/cold.jsonl)). A caller of part reads as many again for the sample. If that is too slow on the disks of the deployment, the lists by number can score the found chunks in place of their texts; that way was not built.
 - **The budget with real text at 100,000,000 chunks.** Quality was measured on real text up to 5,233,329 passages, with the budget cut in proportion. Time and the true first ten at full size were measured on the made corpus.
 - **SQLite with the budget.** The way of decision 20 ran on Postgres alone.
-- **The budget's memory, and many budgeted searches at once.** The figures for both are of the search before it.
+- **Four budgeted searches in one process.** Many at once were run as a process each. In one process they share its memory and the offload pool. A batch of writes or a pass of the index beside them was not run either.
 - **The quality of the budget for a caller of part on real text.** Their rows, scores and order were checked, and their true first ten on the made corpus.
 - **The second set of runs,** decision 14, was not run.
 - **The lookup of changed files** was run by path, as a stand-in, and not by the two joins of decision 8. The joins read the entry's row as well, so they cost more; twice is a fair guess (INFERRED).
@@ -560,17 +585,17 @@ Out:
 
 ## Choices to confirm
 
-1. **May a search send up to about 33 MB to vfs, and not only about as many rows as it returns?** Ruled on 2026-12-31: less than that. The budget went from 20,000,000 postings to 10,000,000, which sent at most 20 MB, and the wall from 64 MiB to 32. That a search sends megabytes at all stands. It is what lets the ranking run outside the database, with nothing installed in it. It is right where vfs and its database stand in one region. The other side ranks inside Postgres in SQL and stored functions. The best such design took 112 ms of the server's processor a search where the prototype took 30, and answered in 152 ms in one zone where the prototype took 55 (EXECUTED, the research). It has nothing to offer SQLite. On a link 10 ms long the prototype was ahead in the mean, 121 ms against 158, and each was ahead in half of the searches. These figures are of searches before the budget and were not run again.
+1. **May a search send up to about 32 MB to vfs, and not only about as many rows as it returns?** Ruled on 2027-01-01: yes, if it holds up with many searches at once. It does: on one machine at ten times the reference peak, and over a link of 5 Gbit/s at five times (decision 22). The wall is 64 MiB. An earlier ruling, of 2026-12-31, had cut it to 20 MB; that stays as the setting for a slow link. It is what lets the ranking run outside the database, with nothing installed in it. It is right where vfs and its database stand in one region. The other side ranks inside Postgres in SQL and stored functions. The best such design took 112 ms of the server's processor a search where the prototype took 30, and answered in 152 ms in one zone where the prototype took 55 (EXECUTED, the research). It has nothing to offer SQLite. On a link 10 ms long the prototype was ahead in the mean, 121 ms against 158, and each was ahead in half of the searches. These figures are of searches before the budget and were not run again.
 2. **A search that meets a limit answers what it has, with a warning.** The other side is a refusal. Side taken: the answer, as at the wall today. A refusal can replace it without touching a stored row.
-3. **How large is the budget, and how many texts are scored?** Settled by the ruling of choice 1: a fifth of the store's chunks, at most 10,000,000 postings, and 1,000 texts. What was weighed, at 100,000,000 chunks and on the long searches of the hardest collection (EXECUTED):
+3. **How large is the budget, and how many texts are scored?** Settled by the ruling of choice 1: a fifth of the store's chunks, at most 20,000,000 postings, and 1,000 texts. What was weighed, at 100,000,000 chunks and on the long searches of the hardest collection (EXECUTED):
 
    | Postings | Most sent | 22 words, a caller of everything | Of the true first ten | nDCG@10 lost |
    |---|---|---|---|---|
    | 5,000,000 | 13 MB | 77 ms | 96%, at worst 70% | 0.018 |
-   | **10,000,000** | **20 MB** | **94 ms** | **99%, at worst 90%** | **0.013** |
-   | 20,000,000 | 32 MB | 128 ms | all but one of 2,200 | 0.002 |
+   | 10,000,000 | 20 MB | 94 ms | 99%, at worst 90% | 0.013 |
+   | **20,000,000** | **32 MB** | **128 ms** | **all but one of 2,200** | **0.002** |
 
-   More texts win back a part. With 10,000,000 postings and 3,000 texts the loss is 0.007 in place of 0.013, for about 3 MB more, twice the time to score and three times the reads from a disk ([output](probes/against-other-engines/results/share_by_size.jsonl)). That was not taken. The budget is a setting and the number of texts a constant, and neither changes a stored row.
+   At 10,000,000 more texts win back a part. With 10,000,000 postings and 3,000 texts the loss is 0.007 in place of 0.013, for about 3 MB more, twice the time to score and three times the reads from a disk ([output](probes/against-other-engines/results/share_by_size.jsonl)). That was not taken. 200,000,000 chunks would want 40,000,000 postings for the same share, and about twice the bytes (INFERRED), so the number is looked at again when a store grows past 100,000,000. The budget is a setting and the number of texts a constant, and neither changes a stored row.
 4. **This replaces most of part 4 before 0.1.0.** The other side builds part 4 first, as the smaller change, and throws it away later. Side taken: the first step here touches nothing of part 4, so the choice can wait until that step is reviewed. If the trial of decision 25 fails, part 4 is built as written.
 5. **The text of a file that changed is left out of the counts at once, for every caller.** The other side counts it until the next pass, for callers who may read the file. It would save about 20 ms a search in working hours and 300 ms inside the nightly batch. It would leave moved files alone to be cut out, since only those can leak. Side taken: left out, as part 4 rules for a caller of part.
 6. **The base in pieces of 512 MiB.** The other side merges runs on a scratch disk. Side taken: pieces, which need no disk. The number of pieces is a setting of the build, and a search ranked exactly does not depend on it. One with a budget may find a few other rows: for two words, 95% of the true first hundred from one piece and 88% from 128.
